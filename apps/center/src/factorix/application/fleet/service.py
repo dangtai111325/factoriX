@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import asyncio
 import hashlib
 import json
@@ -13,6 +15,7 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.fleet.clock import HeartbeatClock, error_bound
@@ -1941,6 +1944,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "applied_policy_revision": int(row["applied_policy_revision"]),
         "desired_policy_hash": row.get("desired_policy_hash") or "",
         "pending_rotation": pending_rot,
+        "model_evaluations_v1": True,
     }
 
 
@@ -2220,6 +2224,23 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             session, local_tenant=local_tenant, origin=as_uuid(profile["installation_id"]),
             trust=trust, token=token, heartbeat=hb_body,
         )
+        if hb_body.get("model_evaluations_v1") is True and not new_eff and not hb_body.get("pending_rotation"):
+            from factorix.application.replication.model_evaluations import PATH, send_page
+
+            async def send_fields(payload):
+                status, _, _ = await fetch_peer_json(
+                    str(trust["peer_endpoint"]),PATH,method="POST",json_body=payload,
+                    headers={"Authorization":f"Bearer {token}"},
+                    expected_fingerprint=str(trust["peer_tls_fingerprint"]),timeout_s=4.0,
+                )
+                return status
+
+            # Isolate the optional transfer from health, pairing and policy acknowledgements.
+            try:
+                async with session.begin_nested():
+                    await send_page(session,local_tenant,trust,export_proof,send_fields)
+            except (AppError, OSError, TimeoutError, SQLAlchemyError):
+                logging.getLogger(__name__).warning("Scoped model transfer unavailable on this heartbeat.")
         return True
     return False
 

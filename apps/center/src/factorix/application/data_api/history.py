@@ -1,4 +1,4 @@
-"""Authorized signal history. Read a single physical stream, never fall back to a different source."""
+"""Authorized point history. Read a single physical stream, never fall back to a different source."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from factorix.application.integration_access import IntegrationAccess, Principal
 from factorix.domain.quality import Quality
 from factorix.domain.signal_state import canonical_stale_after_ms
 from factorix.modules.historian_sources import gap_stats
-from factorix.modules.history_repository import TDengineHistoryRepository, get_history_provider
+from factorix.modules.history_repository import TDengineHistoryRepository, get_history_provider, get_model_snapshot_provider
 from factorix.platform.errors import AppError
 from factorix.platform.security import hash_token, new_fernet
 from factorix.platform.settings import get_settings
@@ -62,7 +62,12 @@ def _identity(row: dict, dataset: UUID | None) -> tuple:
     return (
         row["id"], row["origin_id"], row["otid"], row["original_id"], row["replica"],
         row["epoch"], row["version"], row["data_type"], row["unit"], row["expected_interval_ms"], dataset,
+        row.get("field_id"), row.get("field_path"), row.get("valid_from"), row.get("schema_revision"),
     )
+
+
+def _fidelity(mode: str) -> str:
+    return {"operational": "operational_full", "recorded": "managed_recorded", "snapshot": "model_snapshots"}[mode]
 
 
 def _binding(
@@ -94,12 +99,25 @@ def _resume(binding: str, token: str, request: HistoryRequest) -> datetime:
         raise _invalid_cursor() from None
 
 
+async def _model_points(provider, tenant_id, row, start, end, limit, *, newest, session):
+    from factorix.application.data_api.model_history import model_snapshot_points
+
+    return await model_snapshot_points(provider, tenant_id, row, start, end, limit, newest=newest, session=session)
+
+
 async def _points(
-    provider: TDengineHistoryRepository, session: AsyncSession, tenant_id: UUID,
+    provider: TDengineHistoryRepository | None, session: AsyncSession, tenant_id: UUID,
     row: dict, item: SeriesInput, dataset: UUID | None, start: datetime, end: datetime, limit: int,
     *, newest: bool = False,
 ) -> list[HistoryPoint]:
     """Read one extra event to distinguish a full page from a truncated page."""
+    if item.mode == "snapshot":
+        snapshots = get_model_snapshot_provider()
+        if snapshots is None:
+            raise _provider_error()
+        return await _model_points(snapshots, tenant_id, row, start, end, limit + 1, newest=newest)
+    if provider is None:
+        raise _provider_error()
     sid = row["id"]
     epoch = row["epoch"]
     if row["replica"]:
@@ -123,7 +141,7 @@ async def _points(
         mode=item.mode, dataset_id=dataset, active_epoch=epoch, value_type=row["data_type"],
         session=session, strict_epoch=True, order="newest" if newest else "oldest",
     )
-    fidelity = "managed_recorded" if item.mode == "recorded" else "operational_full"
+    fidelity = _fidelity(item.mode)
     if page.downsampled or page.fidelity != fidelity or (page.next_cursor and len(page.items) <= limit):
         raise _provider_error()
     if any(
@@ -196,41 +214,54 @@ class HistoryReader:
         self.snapshot = snapshot
         self.reader = SignalReader(session, access)
 
-    async def _sources(self, principal: Principal, request: HistoryRequest) -> dict:
+    async def _resolve(self, principal: Principal, ids: list[UUID]) -> tuple[dict[UUID, dict], dict]:
         app = await self.access.revalidate(principal)
-        ids = list(dict.fromkeys(UUID(item.point_id) for item in request.series))
         rows = await self.reader._rows(app, "history.read", ids=ids, count=len(ids))
         by_id = {row["id"]: row for row in rows}
+        modes = await self.reader.history_sources(app, rows)
+        missing = [sid for sid in ids if sid not in by_id]
+        if missing and any(g.source_kind in {"model", "model_field"} for g in app.scope.grants):
+            from factorix.application.data_api.model_reader import ModelReader
+
+            fields = await ModelReader(self.session, self.access).history_targets(principal, missing)
+            by_id.update(fields)
+            for sid, field in fields.items():
+                modes[sid] = {"snapshot": None} if not field["replica"] and get_model_snapshot_provider() else {}
         if set(by_id) != set(ids):
             raise _unavailable()
-        modes = await self.reader.history_sources(app, rows)
+        return by_id, modes
+
+    async def _sources(self, principal: Principal, request: HistoryRequest) -> dict:
+        ids = list(dict.fromkeys(UUID(item.point_id) for item in request.series))
+        by_id, modes = await self._resolve(principal, ids)
         sources = {}
         for item in request.series:
             sid = UUID(item.point_id)
             if item.mode not in modes[sid]:
                 raise AppError(422, "HISTORY_MODE_UNAVAILABLE", "This source does not provide the requested mode.")
+            if item.mode == "snapshot" and request.start < by_id[sid]["valid_from"]:
+                raise AppError(422, "HISTORY_BEFORE_REVISION", "Use a window within the current field revision.")
             sources[(item.point_id, item.mode)] = (by_id[sid], modes[sid][item.mode])
         return sources
 
     async def availability(self, principal: Principal, point_id: str) -> HistoryAvailability:
-        app = await self.access.revalidate(principal)
         try:
             sid = UUID(point_id)
         except (ValueError, TypeError):
             raise _unavailable() from None
         if str(sid) != point_id:
             raise _unavailable()
-        rows = await self.reader._rows(app, "history.read", ids=[sid], count=1)
-        if not rows:
-            raise _unavailable()
-        row = rows[0]
-        modes = (await self.reader.history_sources(app, rows))[sid]
+        source_rows, supported = await self._resolve(principal, [sid])
+        row = source_rows[sid]
+        modes = supported[sid]
         provider = get_history_provider()
         end = datetime.now(timezone.utc)
         start = end - MAX_WINDOW
+        if row.get("valid_from"):
+            start = max(start, row["valid_from"])
         available = []
         reason = None
-        if provider is None:
+        if (get_model_snapshot_provider() if "field_id" in row else provider) is None:
             reason = "PROVIDER_UNAVAILABLE"
         elif not modes:
             reason = "NOT_REPLICATED" if row["replica"] else "UNSUPPORTED"
@@ -238,7 +269,9 @@ class HistoryReader:
             for mode, dataset in modes.items():
                 item = SeriesInput(point_id=point_id, mode=mode)
                 try:
-                    first = await _points(provider, self.session, principal.tenant_id, row, item, dataset, start, end, 1)
+                    first = await _points(
+                        provider, self.session, principal.tenant_id, row, item, dataset, start, end, 1,
+                    ) if start < end else []
                     last = await _points(
                         provider, self.session, principal.tenant_id, row, item, dataset, start, end, 1, newest=True,
                     ) if first else []
@@ -247,15 +280,13 @@ class HistoryReader:
                 if first and (not last or not start <= first[0].timestamp <= last[-1].timestamp < end):
                     raise _changed()
                 available.append(AvailabilityMode(
-                    mode=mode, fidelity="managed_recorded" if mode == "recorded" else "operational_full",
+                    mode=mode, fidelity=_fidelity(mode),
                     first_sample=first[0].timestamp if first else None, last_sample=last[-1].timestamp if last else None,
                 ))
             if not any(entry.first_sample for entry in available):
                 reason = "NO_SAMPLES"
-        current = await self.reader._rows(app, "history.read", ids=[sid], count=1)
-        if not current or _identity(row, None) != _identity(current[0], None):
-            raise _changed()
-        if (await self.reader.history_sources(app, current))[sid] != modes:
+        current, current_modes = await self._resolve(principal, [sid])
+        if _identity(row, None) != _identity(current[sid], None) or current_modes[sid] != modes:
             raise _changed()
         await self.access.revalidate(principal)
         return HistoryAvailability(
@@ -285,8 +316,6 @@ class HistoryReader:
     async def query(self, principal: Principal, request: HistoryRequest) -> HistoryResponse:
         sources = await self._sources(principal, request)
         provider = get_history_provider()
-        if provider is None:
-            raise _provider_error()
         output = []
         size = 0
         for item in request.series:
@@ -315,7 +344,7 @@ class HistoryReader:
             gaps = gap_stats([point.timestamp for point in points], anchor, page_to, threshold)
             series = HistorySeries(
                 point_id=item.point_id, origin_id=str(row["origin_id"]), epoch=row["epoch"], mode=item.mode,
-                fidelity="managed_recorded" if item.mode == "recorded" else "operational_full",
+                fidelity=_fidelity(item.mode),
                 unit=row["unit"], page_from=anchor, page_to=page_to, points=points,
                 good_count=sum(point.quality == Quality.GOOD and point.value is not None for point in points),
                 gaps=Gaps(**gaps, threshold_ms=threshold), next_cursor=_cursor(binding, page_to) if more else None,

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_type_hints
+from contextlib import asynccontextmanager
+from starlette.routing import compile_path
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security
@@ -22,6 +23,14 @@ from factorix.application.data_api.assets import (
 from factorix.application.data_api.contracts_v1 import (
     ErrorResponse, LatestBatch, LatestBatchRequest, LatestValue, Page, PointMetadata,
 )
+from factorix.application.data_api.dashboards import Dashboard, DashboardQuery, DashboardReader, DashboardSource
+from factorix.application.data_api.model_contracts import ModelSummary, ModelField, ModelSchema, ModelEvaluation
+from factorix.application.data_api.model_reader import ModelReader
+from factorix.application.data_api.monitoring import (
+    MonitoringQuery, MonitoringPageQuery, MonitoringReader, EdgeStatus, ConnectionStatus,
+    SystemHealth, Statistics, StorageStatus, SyncStatus,
+)
+from factorix.application.data_api.points import PointReader
 from factorix.application.data_api.history import HistoryReader, HistoryRequest, HistoryResponse
 from factorix.application.data_api.history_contracts import (
     MAX_LIMIT, MAX_ROWS, MAX_SERIES, MAX_WINDOW, AggregateRequest, AggregateResponse,
@@ -36,6 +45,7 @@ from factorix.transport.http.deps import db_session
 from factorix.transport.http.integration_transport import require_protected_transport
 
 from . import paging
+from .stream import STREAM_LIMITS, integration_stream
 
 
 class Info(BaseModel):
@@ -51,15 +61,25 @@ class ListQuery(BaseModel):
     q: str = Field(default="", max_length=256)
     origin_id: UUID | None = None
     asset_id: UUID | None = None
-    source_type: Literal["signal"] = "signal"
+    source_type: Literal["signal", "model_field"] | None = None
     sort: Literal["id"] = "id"
     limit: int = Field(default=50, ge=1, le=200)
     cursor: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
+class SignalQuery(ListQuery):
+    source_type: Literal["signal"] = "signal"
+
+
+class ModelQuery(OriginQuery):
+    q: str = Field(default="", max_length=256)
+    origin_id: UUID | None = None
+
+
 def public_info(role: str) -> dict:
-    return Info(role=role, capabilities=["assets.read", "signals.read", "values.read", "history.read"],
-                limits={"page_default": 50, "page_max": 200, "latest_batch_max": 200,
+    return Info(role=role, capabilities=["assets.read", "signals.read", "values.read", "history.read",
+                                         "models.read", "dashboards.read", "monitoring.read"],
+                limits={**STREAM_LIMITS, "page_default": 50, "page_max": 200, "latest_batch_max": 200,
                         "history_series_max": MAX_SERIES, "history_limit_max": MAX_LIMIT,
                         "history_rows_max": MAX_ROWS, "history_days_max": MAX_WINDOW.days}).model_dump()
 
@@ -157,244 +177,300 @@ async def authenticated(request: Request,
 Auth = Annotated[Context, Depends(authenticated)]
 
 
+# Explorer runs only registered read handlers. It cannot construct a network request
+# or reach any administrative endpoint. FastAPI and preview share the input models.
+_reads: list[tuple] = []
+
+
+def read(path: str, operation: str, *, post: bool = False, permission: str | None = None):
+    def register(handler):
+        method = "POST" if post else "GET"
+        args_type = get_type_hints(handler).get("args")
+        regex, _, _ = compile_path(path)
+
+        async def guard(request: Request):
+            if (post or args_type is None) and request.query_params:
+                raise _invalid()
+
+        public_api.add_api_route(
+            path, handler, methods=[method], operation_id=operation,
+            dependencies=[Depends(guard)],
+            openapi_extra={"x-required-permission": permission} if permission else None,
+        )
+        _reads.append((method, regex, args_type, handler))
+        return handler
+    return register
+
+
 async def preview(session: AsyncSession, access: IntegrationAccess, principal: Principal,
                   method: str, path: str, query: dict[str, Any], body: dict | None) -> dict:
-    """Dispatch the allowlisted read operation directly, using the same grants and response as HTTP."""
     if method not in {"GET", "POST"} or not isinstance(query, dict) or (method == "GET" and body is not None):
         raise _invalid()
-    if method == "GET" and path in {"/info", "/capabilities", "/openapi.json"}:
-        if query:
+    for verb, regex, model, handler in _reads:
+        if verb != method or not (match := regex.fullmatch(path)):
+            continue
+        if (method == "POST" or model is None) and query:
             raise _invalid()
-        app = await access.revalidate(principal)
-        if path == "/openapi.json":
-            return public_schema()
-        result = public_info(access.repository.role)
-        result["capabilities"] = [p for p in result["capabilities"] if p in app.scope.permissions]
-        return result
-
-    reader = SignalReader(session, access)
-    parts = path.split("/")
-    is_asset = parts[:2] == ["", "assets"] and len(parts) in {3, 4} and bool(parts[2])
-    if method == "GET" and is_asset:
-        try:
-            asset_id = UUID(parts[2])
-        except ValueError:
-            raise _not_found() from None
-        operation = parts[3] if len(parts) == 4 else "detail"
-        if operation in {"detail", "ancestors"}:
-            if query:
-                raise _invalid()
-            assets = AssetReader(session, access)
-            if operation == "ancestors":
-                ancestors = await assets.ancestors(principal, str(asset_id))
-                return Page[Asset](items=ancestors, next_cursor=None).model_dump(mode="json")
-            item = await assets.metadata(principal, str(asset_id))
-            if not item:
-                raise _not_found()
-            return item.model_dump(mode="json")
-        if operation not in {"children", "points", "relations"}:
-            raise _not_found()
-        if operation != "relations":
-            key = "parent_id" if operation == "children" else "asset_id"
-            if key in query:
-                raise _invalid()
-            query = {**query, key: asset_id}
-    if method == "GET" and (is_asset or path in {"/points", "/signals", "/search", "/assets", "/origins", "/asset-types"}):
-        if path == "/asset-types":
-            query_type = OriginQuery
-            read = AssetReader(session, access).types
-            result_type = Page[AssetType]
-        elif is_asset and parts[3] == "relations":
-            query_type = OriginQuery
-            read = partial(AssetReader(session, access).relations, asset_id=str(asset_id))
-            result_type = Page[AssetRelation]
-        elif path == "/origins":
-            query_type = OriginQuery
-            read = AssetReader(session, access).origins
-            result_type = Page[Origin]
-        elif path == "/assets" or (is_asset and parts[3] == "children"):
-            query_type = AssetQuery
-            read = AssetReader(session, access).search
-            result_type = Page[Asset]
-        else:
-            query_type = ListQuery
-            read = reader.search
-            result_type = Page[PointMetadata]
-        try:
-            args = query_type.model_validate(query)
-        except ValidationError as exc:
-            raise _invalid() from exc
-        await access.revalidate(principal)
-        snapshot = await paging.catalog_snapshot(session, principal.tenant_id)
-        binding = paging.context(principal, path, args.model_dump(mode="json", exclude={"cursor"}), snapshot)
-        after = paging.decode(args.cursor, binding) if args.cursor else None
-        filters = args.model_dump(exclude={"cursor", "source_type", "sort"})
-        items, tail = await read(principal, after=after, **filters)
-        if args.cursor or tail:
-            if await paging.catalog_snapshot(session, principal.tenant_id) != snapshot:
-                raise AppError(409, "INVALID_CURSOR", "Catalog changed. Restart at the first page.")
-        return result_type(items=items, next_cursor=paging.encode(tail, binding) if tail else None).model_dump(mode="json")
-
-    single_history = (method == "GET" and parts[:2] == ["", "points"]
-                      and parts[3:] in (["history"], ["history", "availability"]))
-    batch_history = method == "POST" and path in {"/history/query", "/history/aggregate"}
-    if query and not (single_history and len(parts) == 4):
-        raise _invalid()
-    if single_history or batch_history:
-        await access.revalidate(principal)
-        snapshot = await paging.catalog_snapshot(session, principal.tenant_id)
-        history_reader = HistoryReader(session, access, snapshot=snapshot)
-        try:
-            if single_history and len(parts) == 5:
-                result = await history_reader.availability(principal, parts[2])
-            elif single_history:
-                history = HistoryQuery.model_validate(query).request(parts[2])
-                result = (await history_reader.query(principal, history)).series[0]
-            elif path == "/history/aggregate":
-                result = await history_reader.aggregate(principal, AggregateRequest.model_validate(body))
-            else:
-                result = await history_reader.query(principal, HistoryRequest.model_validate(body))
-        except ValidationError as exc:
-            raise _invalid() from exc
-        if await paging.catalog_snapshot(session, principal.tenant_id) != snapshot:
-            raise AppError(409, "HISTORY_CHANGED", "Catalog changed. Restart the query.")
-        await access.revalidate(principal)
-        return result.model_dump(mode="json", by_alias=True)
-    if method == "POST" and path == "/points/latest":
-        try:
-            request = LatestBatchRequest.model_validate(body)
-        except ValidationError as exc:
-            raise _invalid() from exc
-        return (await reader.latest(principal, request)).model_dump(mode="json")
-    if method == "GET" and parts[:2] == ["", "signals"] and len(parts) == 3 and parts[2]:
-        point = await reader.metadata(principal, parts[2])
-        if point is not None:
-            return point.model_dump(mode="json")
-    if method == "GET" and parts[:2] == ["", "points"] and len(parts) in {3, 4} and parts[2]:
-        if len(parts) == 3:
-            point = await reader.metadata(principal, parts[2])
-            if point is not None:
-                return point.model_dump(mode="json")
-        elif parts[3] == "latest":
-            item = (await reader.latest(principal, LatestBatchRequest(point_ids=[parts[2]]))).items[0]
-            if item.status == "OK":
-                return item.model_dump(mode="json", exclude={"status"})
+        kwargs = match.groupdict()
+        if model is not None:
+            try:
+                kwargs["args"] = model.model_validate(body if method == "POST" else query)
+            except ValidationError as exc:
+                raise _invalid() from exc
+        result = await handler(Context(session, access, principal), **kwargs)
+        return result.model_dump(mode="json", by_alias=True) if isinstance(result, BaseModel) else result
     raise _not_found()
 
 
-async def _dispatch(ctx: Context, method: str, path: str, query: dict, body: dict | None = None) -> dict:
-    return await preview(ctx.session, ctx.access, ctx.principal, method, path, query, body)
+def _required(item):
+    if item is None:
+        raise _not_found()
+    return item
 
 
-@public_api.get("/info", response_model=Info, operation_id="dataInfo")
-async def info(ctx: Auth, request: Request):
-    return await _dispatch(ctx, "GET", "/info", dict(request.query_params))
+def _identifier(raw: str) -> UUID:
+    try:
+        return UUID(raw)
+    except ValueError:
+        raise _not_found() from None
 
 
-@public_api.get("/capabilities", response_model=Info, operation_id="dataCapabilities")
-async def capabilities(ctx: Auth, request: Request):
-    return await _dispatch(ctx, "GET", "/capabilities", dict(request.query_params))
+async def _page(ctx: Context, path: str, args: BaseModel, operation, response_type, **extra):
+    principal = ctx.principal
+    await ctx.access.revalidate(principal)
+    revision = await paging.catalog_snapshot(ctx.session, principal.tenant_id)
+    binding = paging.context(principal, path, args.model_dump(mode="json", exclude={"cursor"}), revision)
+    after = paging.decode(args.cursor, binding) if args.cursor else None
+    filters = args.model_dump(exclude={"cursor", "sort"})
+    items, tail = await operation(principal, after=after, **filters, **extra)
+    if (args.cursor or tail) and await paging.catalog_snapshot(ctx.session, principal.tenant_id) != revision:
+        raise AppError(409, "INVALID_CURSOR", "Catalog changed. Restart at the first page.")
+    return Page[response_type](items=items, next_cursor=paging.encode(tail, binding) if tail else None)
 
 
-@public_api.get("/openapi.json", operation_id="dataOpenapi")
-async def schema(ctx: Auth, request: Request):
-    return await _dispatch(ctx, "GET", "/openapi.json", dict(request.query_params))
+@read("/info", "dataInfo")
+@read("/capabilities", "dataCapabilities")
+async def info(ctx: Auth) -> Info:
+    app = await ctx.access.revalidate(ctx.principal)
+    result = public_info(ctx.access.repository.role)
+    result["capabilities"] = [p for p in result["capabilities"] if p in app.scope.permissions]
+    return Info(**result)
 
 
-@public_api.get("/asset-types", response_model=Page[AssetType], operation_id="listAssetTypes")
-async def asset_types(ctx: Auth, args: Annotated[OriginQuery, Query()]):
-    return await _dispatch(ctx, "GET", "/asset-types", args.model_dump(exclude_unset=True))
+@read("/openapi.json", "dataOpenapi")
+async def schema(ctx: Auth) -> dict:
+    await ctx.access.revalidate(ctx.principal)
+    return public_schema()
 
 
-@public_api.get("/assets/{asset_id}/relations", response_model=Page[AssetRelation], operation_id="listAssetRelations")
-async def relations(ctx: Auth, asset_id: str, args: Annotated[OriginQuery, Query()]):
-    return await _dispatch(ctx, "GET", f"/assets/{asset_id}/relations", args.model_dump(exclude_unset=True))
+@read("/origins", "listOrigins")
+async def origins(ctx: Auth, args: Annotated[OriginQuery, Query()]) -> Page[Origin]:
+    return await _page(ctx, "/origins", args, AssetReader(ctx.session, ctx.access).origins, Origin)
 
 
-@public_api.get("/points/{point_id}/history/availability", response_model=HistoryAvailability,
-                operation_id="getHistoryAvailability")
-async def history_availability(ctx: Auth, request: Request, point_id: str):
-    return await _dispatch(ctx, "GET", f"/points/{point_id}/history/availability", dict(request.query_params))
+@read("/asset-types", "listAssetTypes", permission="assets.read")
+async def asset_types(ctx: Auth, args: Annotated[OriginQuery, Query()]) -> Page[AssetType]:
+    return await _page(ctx, "/asset-types", args, AssetReader(ctx.session, ctx.access).types, AssetType)
 
 
-@public_api.get("/points/{point_id}/history", response_model=HistorySeries, operation_id="getPointHistory")
-async def point_history(ctx: Auth, point_id: str, args: Annotated[HistoryQuery, Query()]):
-    return await _dispatch(ctx, "GET", f"/points/{point_id}/history", args.model_dump(by_alias=True))
+@read("/assets", "listAssets", permission="assets.read")
+async def assets(ctx: Auth, args: Annotated[AssetQuery, Query()]) -> Page[Asset]:
+    return await _page(ctx, "/assets", args, AssetReader(ctx.session, ctx.access).search, Asset)
 
 
-@public_api.post("/history/aggregate", response_model=AggregateResponse, operation_id="aggregateHistory")
-async def aggregate_history(ctx: Auth, request: Request, body: AggregateRequest):
-    return await _dispatch(ctx, "POST", "/history/aggregate", dict(request.query_params), body.model_dump(by_alias=True))
+@read("/assets/{asset_id}", "getAsset", permission="assets.read")
+async def asset(ctx: Auth, asset_id: str) -> Asset:
+    return _required(await AssetReader(ctx.session, ctx.access).metadata(ctx.principal, str(_identifier(asset_id))))
 
 
-@public_api.get("/origins", response_model=Page[Origin], operation_id="listOrigins")
-async def origins(ctx: Auth, args: Annotated[OriginQuery, Query()]):
-    return await _dispatch(ctx, "GET", "/origins", args.model_dump(exclude_unset=True))
+@read("/assets/{asset_id}/ancestors", "getAssetAncestors", permission="assets.read")
+async def ancestors(ctx: Auth, asset_id: str) -> Page[Asset]:
+    items = await AssetReader(ctx.session, ctx.access).ancestors(ctx.principal, str(_identifier(asset_id)))
+    return Page[Asset](items=items, next_cursor=None)
 
 
-@public_api.get("/assets", response_model=Page[Asset], operation_id="listAssets")
-async def assets(ctx: Auth, args: Annotated[AssetQuery, Query()]):
-    return await _dispatch(ctx, "GET", "/assets", args.model_dump(exclude_unset=True))
+@read("/assets/{asset_id}/children", "listAssetChildren", permission="assets.read")
+async def children(ctx: Auth, asset_id: str, args: Annotated[OriginQuery, Query()]) -> Page[Asset]:
+    return await _page(ctx, f"/assets/{asset_id}/children", args, AssetReader(ctx.session, ctx.access).search,
+                       Asset, parent_id=_identifier(asset_id))
 
 
-@public_api.get("/assets/{asset_id}", response_model=Asset, operation_id="getAsset")
-async def asset(ctx: Auth, request: Request, asset_id: str):
-    return await _dispatch(ctx, "GET", "/assets/" + asset_id, dict(request.query_params))
+@read("/assets/{asset_id}/points", "listAssetPoints", permission="assets.read")
+async def asset_points(ctx: Auth, asset_id: str, args: Annotated[OriginQuery, Query()]) -> Page[PointMetadata]:
+    return await _page(ctx, f"/assets/{asset_id}/points", args, SignalReader(ctx.session, ctx.access).search,
+                       PointMetadata, asset_id=_identifier(asset_id))
 
 
-@public_api.get("/assets/{asset_id}/ancestors", response_model=Page[Asset], operation_id="getAssetAncestors")
-async def ancestors(ctx: Auth, request: Request, asset_id: str):
-    return await _dispatch(ctx, "GET", f"/assets/{asset_id}/ancestors", dict(request.query_params))
+@read("/assets/{asset_id}/relations", "listAssetRelations", permission="assets.read")
+async def relations(ctx: Auth, asset_id: str, args: Annotated[OriginQuery, Query()]) -> Page[AssetRelation]:
+    return await _page(ctx, f"/assets/{asset_id}/relations", args, AssetReader(ctx.session, ctx.access).relations,
+                       AssetRelation, asset_id=str(_identifier(asset_id)))
 
 
-@public_api.get("/assets/{asset_id}/children", response_model=Page[Asset], operation_id="listAssetChildren")
-async def children(ctx: Auth, asset_id: str, args: Annotated[OriginQuery, Query()]):
-    return await _dispatch(ctx, "GET", f"/assets/{asset_id}/children", args.model_dump(exclude_unset=True))
+@read("/signals", "listSignals", permission="signals.read")
+async def signals(ctx: Auth, args: Annotated[SignalQuery, Query()]) -> Page[PointMetadata]:
+    return await _page(ctx, "/signals", args, PointReader(ctx.session, ctx.access).search, PointMetadata)
 
 
-@public_api.get("/assets/{asset_id}/points", response_model=Page[PointMetadata], operation_id="listAssetPoints")
-async def asset_points(ctx: Auth, asset_id: str, args: Annotated[OriginQuery, Query()]):
-    return await _dispatch(ctx, "GET", f"/assets/{asset_id}/points", args.model_dump(exclude_unset=True))
+@read("/signals/{signal_id}", "getSignal", permission="signals.read")
+async def signal(ctx: Auth, signal_id: str) -> PointMetadata:
+    return _required(await SignalReader(ctx.session, ctx.access).metadata(ctx.principal, signal_id))
 
 
-@public_api.get("/signals", response_model=Page[PointMetadata], operation_id="listSignals")
-async def signals(ctx: Auth, args: Annotated[ListQuery, Query()]):
-    return await _dispatch(ctx, "GET", "/signals", args.model_dump(exclude_unset=True))
+@read("/points", "listDataPoints")
+async def points(ctx: Auth, args: Annotated[ListQuery, Query()]) -> Page[PointMetadata]:
+    return await _page(ctx, "/points", args, PointReader(ctx.session, ctx.access).search, PointMetadata)
 
 
-@public_api.get("/signals/{signal_id}", response_model=PointMetadata, operation_id="getSignal")
-async def signal(ctx: Auth, request: Request, signal_id: str):
-    return await _dispatch(ctx, "GET", "/signals/" + signal_id, dict(request.query_params))
+@read("/search", "searchDataPoints")
+async def search(ctx: Auth, args: Annotated[ListQuery, Query()]) -> Page[PointMetadata]:
+    return await _page(ctx, "/search", args, PointReader(ctx.session, ctx.access).search, PointMetadata)
 
 
-@public_api.get("/points", response_model=Page[PointMetadata], operation_id="listDataPoints")
-async def points(ctx: Auth, args: Annotated[ListQuery, Query()]):
-    return await _dispatch(ctx, "GET", "/points", args.model_dump(exclude_unset=True))
+@read("/points/latest", "readLatestBatch", post=True, permission="values.read")
+async def batch(ctx: Auth, args: LatestBatchRequest) -> LatestBatch:
+    return await PointReader(ctx.session, ctx.access).latest(ctx.principal, args)
 
 
-@public_api.get("/search", response_model=Page[PointMetadata], operation_id="searchDataPoints")
-async def search(ctx: Auth, args: Annotated[ListQuery, Query()]):
-    return await _dispatch(ctx, "GET", "/search", args.model_dump(exclude_unset=True))
+@read("/points/{point_id}", "getDataPoint")
+async def point(ctx: Auth, point_id: str) -> PointMetadata:
+    return _required(await PointReader(ctx.session, ctx.access).metadata(ctx.principal, point_id))
 
 
-@public_api.post("/history/query", response_model=HistoryResponse, operation_id="queryHistory")
-async def query_history(ctx: Auth, request: Request, body: HistoryRequest):
-    return await _dispatch(ctx, "POST", "/history/query", dict(request.query_params), body.model_dump(by_alias=True))
+@read("/points/{point_id}/latest", "readLatestPoint", permission="values.read")
+async def latest(ctx: Auth, point_id: str) -> LatestValue:
+    item = (await batch(ctx, LatestBatchRequest(point_ids=[point_id]))).items[0]
+    if item.status != "OK":
+        raise _not_found()
+    return LatestValue.model_validate(item.model_dump(exclude={"status"}))
 
 
-@public_api.post("/points/latest", response_model=LatestBatch, operation_id="readLatestBatch")
-async def batch(ctx: Auth, request: Request, body: LatestBatchRequest):
-    return await _dispatch(ctx, "POST", "/points/latest", dict(request.query_params), body.model_dump())
+@asynccontextmanager
+async def _history(ctx: Context):
+    await ctx.access.revalidate(ctx.principal)
+    revision = await paging.catalog_snapshot(ctx.session, ctx.principal.tenant_id)
+    yield HistoryReader(ctx.session, ctx.access, snapshot=revision)
+    if await paging.catalog_snapshot(ctx.session, ctx.principal.tenant_id) != revision:
+        raise AppError(409, "HISTORY_CHANGED", "Catalog changed. Restart the query.")
+    await ctx.access.revalidate(ctx.principal)
 
 
-@public_api.get("/points/{point_id}", response_model=PointMetadata, operation_id="getDataPoint")
-async def point(ctx: Auth, request: Request, point_id: str):
-    return await _dispatch(ctx, "GET", "/points/" + point_id, dict(request.query_params))
+@read("/history/query", "queryHistory", post=True, permission="history.read")
+async def query_history(ctx: Auth, args: HistoryRequest) -> HistoryResponse:
+    async with _history(ctx) as reader:
+        return await reader.query(ctx.principal, args)
 
 
-@public_api.get("/points/{point_id}/latest", response_model=LatestValue, operation_id="readLatestPoint")
-async def latest(ctx: Auth, request: Request, point_id: str):
-    return await _dispatch(ctx, "GET", "/points/" + point_id + "/latest", dict(request.query_params))
+@read("/history/aggregate", "aggregateHistory", post=True, permission="history.read")
+async def aggregate_history(ctx: Auth, args: AggregateRequest) -> AggregateResponse:
+    async with _history(ctx) as reader:
+        return await reader.aggregate(ctx.principal, args)
 
+
+@read("/points/{point_id}/history/availability", "getHistoryAvailability", permission="history.read")
+async def history_availability(ctx: Auth, point_id: str) -> HistoryAvailability:
+    async with _history(ctx) as reader:
+        return await reader.availability(ctx.principal, point_id)
+
+
+@read("/points/{point_id}/history", "getPointHistory", permission="history.read")
+async def point_history(ctx: Auth, point_id: str, args: Annotated[HistoryQuery, Query()]) -> HistorySeries:
+    try:
+        query = args.request(point_id)
+    except ValidationError as exc:
+        raise _invalid() from exc
+    return (await query_history(ctx, query)).series[0]
+
+
+@read("/models", "listModels", permission="models.read")
+async def models(ctx: Auth, args: Annotated[ModelQuery, Query()]) -> Page[ModelSummary]:
+    return await _page(ctx, "/models", args, ModelReader(ctx.session, ctx.access).search, ModelSummary)
+
+
+@read("/models/{model_id}", "getModel", permission="models.read")
+async def model(ctx: Auth, model_id: str) -> ModelSummary:
+    return _required(await ModelReader(ctx.session, ctx.access).metadata(ctx.principal, model_id))
+
+
+@read("/models/{model_id}/fields", "listModelFields", permission="models.read")
+async def fields(ctx: Auth, model_id: str, args: Annotated[OriginQuery, Query()]) -> Page[ModelField]:
+    return await _page(ctx, f"/models/{model_id}/fields", args, ModelReader(ctx.session, ctx.access).fields,
+                       ModelField, model_id=model_id)
+
+
+@read("/models/{model_id}/schema", "getModelSchema", permission="models.read")
+async def model_schema(ctx: Auth, model_id: str) -> ModelSchema:
+    return await ModelReader(ctx.session, ctx.access).schema(ctx.principal, model_id)
+
+
+@read("/models/{model_id}/latest", "getModelLatest", permission="values.read")
+async def model_latest(ctx: Auth, model_id: str) -> ModelEvaluation:
+    return _required(await ModelReader(ctx.session, ctx.access).latest(ctx.principal, model_id))
+
+
+@read("/dashboards", "listDashboards", permission="dashboards.read")
+async def dashboards(ctx: Auth, args: Annotated[DashboardQuery, Query()]) -> Page[Dashboard]:
+    return await _page(ctx, "/dashboards", args, DashboardReader(ctx.session, ctx.access).search, Dashboard)
+
+
+@read("/dashboards/{dashboard_id}", "getDashboard", permission="dashboards.read")
+async def dashboard(ctx: Auth, dashboard_id: str) -> Dashboard:
+    return _required(await DashboardReader(ctx.session, ctx.access).metadata(ctx.principal, dashboard_id))
+
+
+@read("/dashboards/{dashboard_id}/sources", "dashboardSources", permission="dashboards.read")
+async def dashboard_sources(ctx: Auth, dashboard_id: str) -> Page[DashboardSource]:
+    items = await DashboardReader(ctx.session, ctx.access).sources(ctx.principal, dashboard_id)
+    return Page[DashboardSource](items=items, next_cursor=None)
+
+
+@read("/system/health", "getSystemHealth", permission="monitoring.read")
+async def system_health(ctx: Auth, args: Annotated[MonitoringQuery, Query()]) -> SystemHealth:
+    return await MonitoringReader(ctx.session, ctx.access).health(ctx.principal, origin_id=args.origin_id)
+
+
+@read("/system/statistics", "getSystemStatistics", permission="monitoring.read")
+async def statistics(ctx: Auth, args: Annotated[MonitoringQuery, Query()]) -> Statistics:
+    return await MonitoringReader(ctx.session, ctx.access).statistics(ctx.principal, origin_id=args.origin_id)
+
+
+@read("/system/storage", "getSystemStorage", permission="monitoring.read")
+async def storage(ctx: Auth, args: Annotated[MonitoringQuery, Query()]) -> StorageStatus:
+    return await MonitoringReader(ctx.session, ctx.access).storage(ctx.principal, origin_id=args.origin_id)
+
+
+@read("/edges", "listEdges", permission="monitoring.read")
+async def edges(ctx: Auth, args: Annotated[MonitoringPageQuery, Query()]) -> Page[EdgeStatus]:
+    return await _page(ctx, "/edges", args, MonitoringReader(ctx.session, ctx.access).edges, EdgeStatus)
+
+
+@read("/edges/{edge_id}/health", "getEdgeHealth", permission="monitoring.read")
+async def edge_health(ctx: Auth, edge_id: str) -> EdgeStatus:
+    return _required(await MonitoringReader(ctx.session, ctx.access).edge(ctx.principal, edge_id))
+
+
+@read("/edges/{edge_id}/sync", "getEdgeSync", permission="monitoring.read")
+async def edge_sync(ctx: Auth, edge_id: str) -> SyncStatus:
+    reader = MonitoringReader(ctx.session, ctx.access)
+    _required(await reader.edge(ctx.principal, edge_id))
+    return await reader.sync(ctx.principal, origin_id=_identifier(edge_id))
+
+
+@read("/connections", "listConnections", permission="monitoring.read")
+async def connections(ctx: Auth, args: Annotated[MonitoringPageQuery, Query()]) -> Page[ConnectionStatus]:
+    return await _page(ctx, "/connections", args, MonitoringReader(ctx.session, ctx.access).connections, ConnectionStatus)
+
+
+@read("/connections/{connection_id}/health", "getConnectionHealth", permission="monitoring.read")
+async def connection_health(ctx: Auth, connection_id: str) -> ConnectionStatus:
+    return _required(await MonitoringReader(ctx.session, ctx.access).connection(ctx.principal, connection_id))
+
+
+@read("/sync/status", "getSyncStatus", permission="monitoring.read")
+async def sync_status(ctx: Auth, args: Annotated[MonitoringQuery, Query()]) -> SyncStatus:
+    return await MonitoringReader(ctx.session, ctx.access).sync(ctx.principal, origin_id=args.origin_id)
+
+
+public_api.websocket("/stream")(integration_stream)
 
 __all__ = ["preview", "public_api", "public_info", "public_schema"]

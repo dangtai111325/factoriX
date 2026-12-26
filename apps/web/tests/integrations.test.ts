@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canAccessIntegrations, integrationTabs } from '../src/features/integrations/navigation';
-import { endpoints, resolvePath, quoteShell } from '../src/features/integrations/explorerModel';
+import { endpoints, endpointPermitted, resolvePath, quoteShell } from '../src/features/integrations/explorerModel';
 
 test('integration navigation is limited to administrators and has unique routes', () => {
   for (const role of [undefined, null, 'VIEWER', 'ENGINEER', 'OPERATOR', 'AUDITOR']) {
@@ -31,4 +31,16 @@ test('path substitution rejects empty and unsafe identifiers', () => {
     assert.throws(() => resolvePath('/points/{id}/latest', { id }));
   }
   assert.equal(quoteShell("a'b"), "'a'\\''b'");
+});
+
+test('Explorer only enables routes covered by the selected application scope', () => {
+  for (const path of ['/assets', '/assets/{asset_id}/relations', '/asset-types', '/origins', '/models',
+    '/dashboards', '/points', '/points/{point_id}/history/availability', '/history/aggregate', '/system/health']) {
+    assert.equal(endpointPermitted(path, []), false, path);
+  }
+  assert.equal(endpointPermitted('/assets/{asset_id}/points', ['assets.read']), false);
+  assert.equal(endpointPermitted('/assets/{asset_id}/points', ['assets.read', 'signals.read']), true);
+  assert.equal(endpointPermitted('/models/{model_id}/latest', ['models.read']), false);
+  assert.equal(endpointPermitted('/system/health', ['assets.read', 'signals.read', 'monitoring.read']), false);
+  assert.equal(endpointPermitted('/history/aggregate', ['history.read']), true);
 });

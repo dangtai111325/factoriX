@@ -7,7 +7,7 @@ import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { useConnectivity } from '../../lib/connectivity';
 import type { InstallationProfile } from '../installation';
-import { listExternalExports, setExternalExport, listAssetExports, setAssetExport, type ExportConsent, type AssetExportConsent } from './applicationsApi';
+import { listExternalExports, setExternalExport, listAssetExports, setAssetExport, listFieldExports, setFieldExport, type FieldExportConsent, type ExportConsent, type AssetExportConsent } from './applicationsApi';
 
 function exportError(error: unknown) {
   if (error instanceof ApiError) {
@@ -18,13 +18,16 @@ function exportError(error: unknown) {
   return 'Could not verify the export permission. Refresh before trying again.';
 }
 
-type Consent = ExportConsent | AssetExportConsent;
-function consentId(item: Consent) { return 'asset_id' in item ? item.asset_id : item.signal_id; }
+type Consent = ExportConsent | AssetExportConsent | FieldExportConsent;
+function consentId(item: Consent) { return 'model_field_id' in item ? item.model_field_id : 'asset_id' in item ? item.asset_id : item.signal_id; }
 
-function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'signal' | 'asset' }) {
+function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'signal' | 'asset' | 'model_field' }) {
   const { lost } = useConnectivity();
   const [query, setQuery] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const cursor = cursors[cursors.length - 1];
   const [rows, setRows] = useState<Consent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -37,8 +40,10 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
     setError('');
     const timer = window.setTimeout(async () => {
       try {
-        const data = kind === 'asset' ? await listAssetExports(query, controller.signal) : await listExternalExports(query, controller.signal);
-        if (!controller.signal.aborted) setRows(data.items);
+        const data = kind === 'model_field' ? await listFieldExports(query, controller.signal, cursor || undefined)
+          : kind === 'asset' ? await listAssetExports(query, controller.signal, cursor || undefined)
+          : await listExternalExports(query, controller.signal, cursor || undefined);
+        if (!controller.signal.aborted) { setRows(data.items); setNextCursor(data.next_cursor || null); }
       } catch (err) {
         if (!controller.signal.aborted) setError(exportError(err));
       } finally {
@@ -49,15 +54,18 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, refresh, kind]);
+  }, [query, refresh, kind, cursor]);
 
   async function apply() {
     if (!selected || lost || error) return;
     try {
-      const result = 'asset_id' in selected ? await setAssetExport(selected, !selected.enabled) : await setExternalExport(selected, !selected.enabled);
+      const result = 'model_field_id' in selected ? await setFieldExport(selected, !selected.enabled)
+        : 'asset_id' in selected ? await setAssetExport(selected, !selected.enabled) : await setExternalExport(selected, !selected.enabled);
       setRows(items => items.map(item => item === selected ? { ...item, enabled: result.enabled } : item));
       const state = result.enabled ? 'Allowed' : 'Withdrawn';
-      setNotice(state + ' on this Edge for ' + selected.label + '. ' +
+      setNotice((!result.enabled && result.center_confirmed === true ? 'Withdrawn. The Center has blocked access.'
+        : !result.enabled && result.center_confirmed === false ? 'Withdrawn on this Edge. Center acknowledgement is pending.'
+        : state + ' on this Edge for ' + selected.label + '.') + ' ' +
         (result.catalog_revision === null ? 'No policy change was needed.' : 'Catalog revision ' + result.catalog_revision + ' queued.') +
         ' Check the Center after synchronization.');
       setSelected(null);
@@ -69,13 +77,13 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
   const unavailable = loading || lost || Boolean(error);
   return (
     <div className="border-t border-[#E3EAF3] p-5 space-y-3 text-[13px] text-[#334568]">
-      <p>Allow the paired Center to grant access to an individual {kind}. Each application needs its own grant. Asset consent excludes children and signals.</p>
+      <p>Allow the paired Center to grant access to an individual {kind === 'model_field' ? 'published model field' : kind}. Each application needs its own grant. Asset consent excludes children and signals.</p>
       <div className="flex gap-2 flex-wrap items-center">
         <label className="relative flex-1 min-w-[12rem]">
           <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
           <input type="search" className="fx-input !pl-9" aria-label={'Search ' + kind + 's for Center export'}
-            value={query} maxLength={256} placeholder={'Search by ' + kind + ' or path'}
-            onChange={event => { setQuery(event.target.value); setNotice(''); setLoading(true); }} />
+            value={query} maxLength={256} placeholder={'Search by ' + (kind === 'model_field' ? 'field' : kind) + ' or path'}
+            onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); setNotice(''); setLoading(true); }} />
         </label>
         <Button variant="outline" disabled={loading} onClick={() => { setRefresh(value => value + 1); setNotice(''); }}>
           Refresh
@@ -108,17 +116,24 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
           ))}
         </ul>
       )}
+      {!unavailable && (cursors.length > 1 || nextCursor) && <div className="flex items-center gap-2">
+        <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
+        <span>Page {cursors.length}</span>
+        <Button size="sm" variant="outline" disabled={!nextCursor} onClick={() => {
+          if (nextCursor) setCursors(old => [...old, nextCursor]);
+        }}>Next</Button>
+      </div>}
       {selected && (
         <ConfirmDialog isOpen wide title={selected.enabled ? 'Withdraw permission?' : 'Allow export through Center?'}
           message={selected.enabled
             ? 'Center applications will lose access to this resource when the updated policy takes effect. Previously delivered data cannot be recalled.'
-            : 'The paired Center may grant applications read access to this ' + kind + '. This permission applies only to the resource below.'}
+            : 'The paired Center may grant applications read access to this ' + (kind === 'model_field' ? 'published model field' : kind) + '. This permission applies only to the resource below.'}
           confirmLabel={selected.enabled ? 'Withdraw' : 'Allow export'} busyLabel="Saving…"
           confirmDisabled={lost || !!error} error={error || (lost ? 'Connection lost. Refresh before retrying.' : null)}
           onConfirm={apply} onCancel={() => setSelected(null)}>
           <dl className="space-y-2 break-words">
             <div><dt className="font-semibold">Edge</dt><dd>{profile.display_name} · {profile.installation_id}</dd></div>
-            <div><dt className="font-semibold">{kind === 'asset' ? 'Asset' : 'Signal'}</dt><dd>{selected.label} · {selected.path}</dd>
+            <div><dt className="font-semibold">{kind === 'asset' ? 'Asset' : kind === 'model_field' ? 'Model field' : 'Signal'}</dt><dd>{selected.label} · {selected.path}</dd>
               <dd className="break-all">{consentId(selected)}</dd></div>
             <div><dt className="font-semibold">Center</dt><dd className="break-all">{selected.peer_installation_id}</dd></div>
             <div><dt className="font-semibold">Current policy</dt>
@@ -132,7 +147,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
 
 export function EdgeExportConsent({ profile }: { profile: InstallationProfile }) {
   const [opened, setOpened] = useState(false);
-  const [kind, setKind] = useState<'signal' | 'asset'>('signal');
+  const [kind, setKind] = useState<'signal' | 'asset' | 'model_field'>('signal');
   return (
     <Card className="p-0">
       <button type="button" className="w-full flex gap-3 items-center p-5 text-left"
@@ -145,8 +160,8 @@ export function EdgeExportConsent({ profile }: { profile: InstallationProfile })
       </button>
       {opened && <>
         <div className="flex gap-2 px-5 pb-3">
-          {(['signal', 'asset'] as const).map(value => <Button key={value} size="sm" variant={kind === value ? 'secondary' : 'outline'}
-            aria-pressed={kind === value} onClick={() => setKind(value)}>{value === 'signal' ? 'Signals' : 'Assets'}</Button>)}
+          {(['signal', 'asset', 'model_field'] as const).map(value => <Button key={value} size="sm" variant={kind === value ? 'secondary' : 'outline'}
+            aria-pressed={kind === value} onClick={() => setKind(value)}>{value === 'signal' ? 'Signals' : value === 'asset' ? 'Assets' : 'Model fields'}</Button>)}
         </div>
         <ExportList key={kind} profile={profile} kind={kind} />
       </>}

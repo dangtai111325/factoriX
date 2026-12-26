@@ -8,7 +8,7 @@ import { useSubmit } from '../../lib/useSubmit';
 import { serverNowMs } from '../../lib/serverClock';
 import { ApplicationScope } from './ApplicationScope';
 import {
-  applicationError, changeScope, createApplication, expiryUtc, issueKey,
+  applicationError, changeScope, createApplication, expiryUtc, issueKey, removesAccess,
   type Application, type Credential, type Scope,
 } from './applicationsApi';
 
@@ -65,6 +65,7 @@ export function ApplicationDialog({ action, close, update }: {
   const [description, setDescription] = useState('');
   const [scope, setScope] = useState<Scope>(app?.scope || { permissions: [], grants: [] });
   const [expiry, setExpiry] = useState('');
+  const [confirmedRemoval, setConfirmedRemoval] = useState(false);
   const [error, setError] = useState('');
   const [token, setToken] = useState('');
   const [discard, setDiscard] = useState(false);
@@ -104,7 +105,8 @@ export function ApplicationDialog({ action, close, update }: {
   useDialogA11y(!discard, ref, cancel);
 
   const editScope = action.type === 'scope' || action.type === 'create';
-  const invalid = (action.type === 'create' && !name.trim()) ||
+  const removing = action.type === 'scope' && removesAccess(action.app.scope, scope);
+  const invalid = (removing && !confirmedRemoval) || (action.type === 'create' && !name.trim()) ||
     (editScope && (!scope.permissions.length || !scope.grants.length)) || (action.type !== 'scope' && !expiry);
   return (
     <>
@@ -136,8 +138,14 @@ export function ApplicationDialog({ action, close, update }: {
                       </label>
                     </>
                   )}
-                  {editScope && <ApplicationScope scope={scope} onChange={setScope} />}
+                  {editScope && <ApplicationScope scope={scope} onChange={next => { setScope(next); setConfirmedRemoval(false); }} />}
                   {action.type === 'scope' && <p>Changes apply to every key for this application.</p>}
+                  {action.type === 'scope' && (!scope.grants.length || !scope.permissions.length) &&
+                    <p className="text-amber-800">Access needs at least one source and permission. To remove all access, disable the application or revoke its keys.</p>}
+                  {removing && <label className="flex items-start gap-2 text-[13px] text-amber-800">
+                    <input type="checkbox" checked={confirmedRemoval} onChange={e => setConfirmedRemoval(e.target.checked)} />
+                    I understand that removed access will stop working for every key after saving.
+                  </label>}
                   {action.type === 'rotate' && (
                     <p className="text-amber-800 break-words">Rotating immediately revokes {action.key.prefix}. Update the client with the new key.</p>
                   )}

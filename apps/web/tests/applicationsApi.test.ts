@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   changeScope, createApplication, expiryUtc, grantIdentity, issueKey, listApplications, revokeKey, searchGrants,
-  listExternalExports, setEnabled, setExternalExport, listAssetExports, setAssetExport, type Application, type Credential, type Grant,
+  removesAccess, listExternalExports, setEnabled, setExternalExport, listAssetExports, setAssetExport, type Application, type Credential, type Grant,
 } from '../src/features/integrations/applicationsApi';
 
 const source: Grant = {
@@ -130,4 +130,12 @@ test('asset sharing is separately confirmed and bound to the exact asset policy'
     ['PUT', path + '/asset-1', { enabled: true, peer_installation_id: 'center-1', origin_epoch: 3, policy_revision: 5 }],
   ]);
   await assert.rejects(setAssetExport({ ...item, peer_installation_id: 'center-2' }, true));
+});
+
+test('scope removal includes narrowed descendants and permissions', () => {
+  const previous = { grants: [{ ...source, include_descendants: true }], permissions: ['values.read'] };
+  assert.equal(removesAccess(previous, previous), false);
+  assert.equal(removesAccess(previous, { ...previous, grants: [source] }), true);
+  assert.equal(removesAccess(previous, { ...previous, grants: [] }), true);
+  assert.equal(removesAccess(previous, { ...previous, permissions: [] }), true);
 });

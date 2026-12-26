@@ -33,6 +33,10 @@ test('cURL examples use placeholders and an environment variable', () => {
   const get = curlExample({ method: 'GET', path: '/points/{point_id}/latest' }, 'https://example.test');
   assert.match(get, /REPLACE_POINT_ID/);
   assert.match(get, /\$FACTORIX_API_KEY/);
+  const model = curlExample({ method: 'GET', path: '/models/{model_id}/schema' }, 'https://example.test');
+  assert.match(model, /REPLACE_MODEL_ID/);
+  const asset = curlExample({ method: 'GET', path: '/assets/{asset_id}' }, 'https://example.test');
+  assert.match(asset, /REPLACE_ASSET_ID/);
   const post = curlExample({ method: 'POST', path: '/points/latest' }, 'https://example.test');
   assert.match(post, /point_ids/);
   assert.match(post, /REPLACE_POINT_ID/);

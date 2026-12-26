@@ -36,7 +36,8 @@ tree AS (
 external AS (
     SELECT x.source_kind, x.source_id, x.origin_installation_id AS origin_id, x.origin_tenant_id AS otid,
            e.current_epoch AS epoch, x.policy_revision, f.label AS origin_name,
-           trust.export_scope_json, p.default_mode, p.rules_json
+           trust.export_scope_json, p.default_mode, p.rules_json,trust.id AS trust_id,
+           x.model_schema_revision,x.model_consent_revision,x.field_policy
       FROM fleet_installations f
       JOIN replica_origin_epochs e ON e.tenant_id=f.tenant_id AND e.origin_installation_id=f.origin_installation_id
           AND e.origin_tenant_id=f.origin_tenant_id
@@ -99,7 +100,8 @@ WHERE (CAST(:ids AS uuid[]) IS NULL OR s.id=ANY(CAST(:ids AS uuid[])))
   AND (CAST(:origin AS uuid) IS NULL OR s.origin_id=CAST(:origin AS uuid))
   AND (CAST(:asset AS uuid) IS NULL OR s.resource_id=CAST(:asset AS uuid))
   AND (CAST(:admin AS boolean) OR s.original_id=ANY(CAST(:signals AS uuid[])) OR t.ancestors && CAST(:assets AS uuid[]))
-  AND (:q='' OR strpos(lower(s.display_name),lower(:q))>0 OR strpos(lower(s.key),lower(:q))>0)
+  AND (:q='' OR strpos(lower(s.display_name),lower(:q))>0 OR strpos(lower(s.key),lower(:q))>0
+       OR (CAST(:admin AS boolean) AND NOT s.replica AND strpos(lower(array_to_string(t.labels,' / ')),lower(:q))>0))
 ORDER BY s.id LIMIT :limit
 """
 

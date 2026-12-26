@@ -571,7 +571,7 @@ async def _activate_staged_snapshot(
         await install_export_snapshot(session, peer=peer, tenant=tenant_id, origin=origin_installation_id,
                                       otid=origin_tenant_id, revision=cat_rev,
                                       scope_revision=int(manifest.get("scope_revision") or 1),
-                                      signals=merged["signals"], assets=merged["resources"])
+                                      signals=merged["signals"], assets=merged["resources"], models=merged["models"])
     return {"status": "APPLIED", "applied_revision": cat_rev, "counts": manifest.get("counts_by_kind") or {}}
 
 

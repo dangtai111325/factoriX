@@ -314,6 +314,27 @@ class TDengineModelSnapshotProvider:
             raise
         return self._decode_snapshot_rows(group_id, rows)
 
+    async def snapshots_at(self, tenant_id: UUID, group_id: UUID, timestamps: Sequence[datetime],
+                           *, epoch: int) -> list[ModelSnapshotRecord]:
+        """Fetch the exact bounded snapshot timestamps attested by the committed evaluation journal."""
+        if not timestamps:
+            return []
+        if len(timestamps) > 1001 or epoch < 1:
+            raise ValueError("Invalid model snapshot page")
+        db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
+        fq = quote_fq_table(db, model_snapshot_subtable_name(group_id))
+        instants = ",".join(str(to_td_timestamp_us(ts)) for ts in timestamps)
+        try:
+            rows = await self._client.query_rows(
+                f"SELECT `ts`, `body_text`, `errors_json`, `error_count`, `data_epoch` FROM {fq} "
+                f"WHERE `data_epoch` = {int(epoch)} AND `ts` IN ({instants}) ORDER BY `ts` ASC"
+            )
+        except TDEngineError as exc:
+            if _is_missing_td_object(exc):
+                return []
+            raise
+        return self._decode_snapshot_rows(group_id, rows)
+
     @staticmethod
     def _decode_snapshot_rows(group_id: UUID, rows: Sequence[dict[str, Any]]) -> list[ModelSnapshotRecord]:
         out: list[ModelSnapshotRecord] = []
@@ -899,8 +920,13 @@ class TDengineHistoryRepository:
         cursor_tuple = _parse_cursor(cursor)
         eff_epoch = active_epoch if active_epoch is not None else await _active_epoch_for(session, tenant_id)
 
-        meta_map = await self._signal_meta_map(session, tenant_id, [signal_id])
-        sig_meta = meta_map.get(signal_id, {})
+        # External readers have already resolved the exact tenant, signal and type.
+        # Avoid a redundant metadata lookup and its legacy TDengine subtable discovery.
+        if strict_epoch and mode == "operational" and value_type:
+            sig_meta = {}
+        else:
+            meta_map = await self._signal_meta_map(session, tenant_id, [signal_id])
+            sig_meta = meta_map.get(signal_id, {})
         eff_vtype = value_type or sig_meta.get("data_type")
         unit = sig_meta.get("unit")
         expected_interval_ms = sig_meta.get("expected_interval_ms")

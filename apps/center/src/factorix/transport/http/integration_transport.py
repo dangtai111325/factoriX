@@ -5,12 +5,12 @@ from __future__ import annotations
 import os
 from ipaddress import ip_address
 
-from fastapi import Request
+from starlette.requests import HTTPConnection
 
 from factorix.platform.errors import AppError
 
 
-def _local_peer(request: Request) -> bool:
+def _local_peer(request: HTTPConnection) -> bool:
     host = request.url.hostname or ""
     if not request.client or (host not in {"localhost", "127.0.0.1", "::1"} and not host.endswith(".localhost")):
         return False
@@ -28,8 +28,9 @@ def _local_peer(request: Request) -> bool:
         return False
 
 
-def require_protected_transport(request: Request) -> None:
+def require_protected_transport(request: HTTPConnection) -> None:
     """Trust the server connection, never forwarded host or client headers."""
-    if request.url.scheme == "https" or (request.url.scheme == "http" and _local_peer(request)):
+    secure, local = ("wss", "ws") if request.scope["type"] == "websocket" else ("https", "http")
+    if request.url.scheme == secure or (request.url.scheme == local and _local_peer(request)):
         return
     raise AppError(403, "HTTPS_REQUIRED", "Use HTTPS or a verified local-only connection.")

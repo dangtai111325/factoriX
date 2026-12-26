@@ -97,7 +97,7 @@ def _requires_snapshot(scope: dict[str, Any], changes: list[dict[str, Any]]) -> 
     # The connection of a signal lives in a derived COLLECTED_VIA relation. Neither
     # entity delta is sufficient to create or retire a binding on its own.
     return _restricted(scope) or any(
-        change["entity_kind"] in {"catalog_snapshot", "signal", "connection"} for change in changes
+        change["entity_kind"] in {"catalog_snapshot", "signal", "connection", "model"} for change in changes
     )
 
 
@@ -315,6 +315,12 @@ async def build_catalog_snapshot(
                 "revision": int(m.get("version") or 1),
             }
         )
+
+    if peer_trust_id is not None and safe_models:
+        from .model_export import mark_model_fields
+
+        await mark_model_fields(session,tenant_id,origin_installation_id,peer_trust_id,catalog_revision,
+                                safe_models,safe_signals,safe_resources)
 
     # Safe cross-entity relations (origin-attributed, allowlist scoped): signal -> connection and
     # signal -> model. Stable relation origin IDs let snapshots/deltas refresh the same mapped rows.

@@ -1,9 +1,9 @@
-export type HistoryMode = 'operational' | 'recorded';
+export type HistoryMode = 'operational' | 'recorded' | 'snapshot';
 export type HistorySeries = { point_id: string; mode: HistoryMode; cursor?: string };
 export type HistoryBody = { from: string; to: string; series: HistorySeries[]; limit: number };
 
 export function historyModes(modes: string[] | undefined): HistoryMode[] {
-  return (['operational', 'recorded'] as const).filter(mode => modes?.includes(mode));
+  return (['operational', 'recorded', 'snapshot'] as const).filter(mode => modes?.includes(mode));
 }
 
 // datetime-local has no zone. Treat the explicitly labelled input as UTC.
@@ -33,9 +33,9 @@ export function validateHistory(from: string, to: string, seriesText: string, li
     const row = item as Record<string, unknown>;
     if (Object.keys(row).some(k => !['point_id', 'mode', 'cursor'].includes(k)) ||
       typeof row.point_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.point_id) ||
-      (row.mode !== 'operational' && row.mode !== 'recorded') ||
+      (row.mode !== 'operational' && row.mode !== 'recorded' && row.mode !== 'snapshot') ||
       (row.cursor !== undefined && (typeof row.cursor !== 'string' || !row.cursor.length || row.cursor.length > 2048))) {
-      throw new Error('Each series needs a canonical point UUID and an operational or recorded mode.');
+      throw new Error('Each series needs a canonical point UUID and a supported operational, recorded, or snapshot mode.');
     }
     const key = row.point_id + ':' + row.mode;
     if (seen.has(key)) throw new Error('Duplicate point and mode.');
@@ -47,4 +47,19 @@ export function validateHistory(from: string, to: string, seriesText: string, li
 
 export function utcInputNow(offsetMs = 0): string {
   return new Date(Date.now() + offsetMs).toISOString().slice(0, 16);
+}
+
+export type AggregateMethod = 'min' | 'max' | 'sum' | 'avg' | 'count';
+export function validateAggregate(from: string, to: string, seriesText: string, limitText: string, method: string, bucketText: string) {
+  const request = validateHistory(from, to, seriesText, limitText);
+  if (!['min', 'max', 'sum', 'avg', 'count'].includes(method)) throw new Error('Choose a supported aggregate method.');
+  const bucket = Number(bucketText);
+  if (!/^\d+$/.test(bucketText) || !Number.isInteger(bucket) || bucket < 1000 || bucket > 86400000) {
+    throw new Error('Bucket size must be 1,000–86,400,000 ms.');
+  }
+  if (request.series.some(series => series.cursor)) throw new Error('Aggregates cannot use cursors.');
+  if (Date.parse(request.to) - Date.parse(request.from) > bucket * Math.floor(5000 / request.series.length)) {
+    throw new Error('Choose a larger bucket or shorter window, up to 5,000 buckets.');
+  }
+  return { ...request, method: method as AggregateMethod, bucket_ms: bucket };
 }

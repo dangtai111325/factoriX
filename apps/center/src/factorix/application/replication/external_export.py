@@ -38,10 +38,10 @@ _BINDINGS = """
 """
 
 
-async def _sources(session, tenant, ctx, *, kind, q, after, source_id, limit):
-    if kind not in {"asset", "signal"}:
+async def _sources(session, tenant, ctx, *, kind, q, after, source_id, limit, ids=None, enabled_only=False):
+    if kind not in {"asset", "signal", "model_field"}:
         raise AppError(422, "INVALID_EXPORT_KIND", "Invalid external export source kind.")
-    params = {**ctx, "tenant": tenant, "kind": kind, "q": q, "after": after, "sid": source_id, "limit": limit}
+    params = {**ctx, "tenant": tenant, "kind": kind, "q": q, "after": after, "sid": source_id, "limit": limit, "ids":ids,"only":enabled_only}
     # Both projections use the original asset tree. Asset grants do not inherit to a child or its signals.
     projection = """
         SELECT t.id,t.name AS display_name,t.code AS key,t.ancestry,t.labels FROM tree t
@@ -50,6 +50,22 @@ async def _sources(session, tenant, ctx, *, kind, q, after, source_id, limit):
           FROM signal_definitions s JOIN tree t ON t.id=s.resource_id
          WHERE s.tenant_id=:tenant AND s.status='ACTIVE'
     """
+    if kind == "model_field":
+        projection = """
+          SELECT i.point_id AS id,g.display_name || ' / ' || i.field_path AS display_name,i.field_path AS key,
+                 COALESCE(t.ancestry,ARRAY[]::uuid[]) AS ancestry,
+                 COALESCE(t.labels,ARRAY[]::text[]) || ARRAY[g.display_name::text,i.field_path] AS labels,
+                 i.model_id,i.field_path,i.data_type,g.version AS schema_revision,p.allow_aggregate_only,
+                 ARRAY(SELECT ref_id FROM model_refs WHERE tenant_id=i.tenant_id AND model_id=i.model_id AND ref_kind='signal') AS deps,
+                 ARRAY(SELECT ref_id FROM model_refs WHERE tenant_id=i.tenant_id AND model_id=i.model_id AND ref_kind='resource') AS assets
+            FROM integration_model_fields i JOIN output_groups g ON g.id=i.model_id AND g.tenant_id=i.tenant_id
+            JOIN integration_model_publications p ON p.tenant_id=i.tenant_id AND p.model_id=i.model_id
+             AND p.field_id=i.field_id AND p.schema_revision=g.version
+            LEFT JOIN tree t ON t.id=g.resource_id
+           WHERE i.tenant_id=:tenant AND i.active AND NOT i.replica AND i.schema_revision=g.version
+             AND g.status='ACTIVE' AND (g.resource_id IS NULL OR t.id IS NOT NULL)
+        """
+    version_check = " AND g.model_schema_revision=s.schema_revision " if kind == "model_field" else ""
     return await fetch_all(session, """
         WITH RECURSIVE tree AS (
             SELECT r.id,r.name,r.code,ARRAY[r.id] AS ancestry,ARRAY[r.name::text] AS labels
@@ -60,15 +76,23 @@ async def _sources(session, tenant, ctx, *, kind, q, after, source_id, limit):
         ), sources AS (""" + projection + """)
         SELECT s.*,g.source_id IS NOT NULL AS enabled FROM sources s
         LEFT JOIN edge_external_export_grants g ON g.source_kind=:kind AND g.source_id=s.id AND
-    """ + _BINDINGS + """
-         WHERE (CAST(:sid AS uuid) IS NULL OR s.id=:sid) AND (CAST(:after AS uuid) IS NULL OR s.id>:after)
-           AND (:q='' OR strpos(lower(s.key),lower(:q))>0 OR strpos(lower(s.display_name),lower(:q))>0)
+    """ + _BINDINGS + version_check + """
+         WHERE (NOT :only OR g.source_id IS NOT NULL) AND (CAST(:ids AS uuid[]) IS NULL OR s.id=ANY(CAST(:ids AS uuid[])))
+           AND (CAST(:sid AS uuid) IS NULL OR s.id=:sid) AND (CAST(:after AS uuid) IS NULL OR s.id>:after)
+           AND (:q='' OR strpos(lower(s.key),lower(:q))>0 OR strpos(lower(s.display_name),lower(:q))>0
+                OR strpos(lower(array_to_string(s.labels,' / ')),lower(:q))>0)
          ORDER BY s.id LIMIT :limit
     """, params)
 
 
 def _shareable(ctx, row, kind):
     chain = [str(item) for item in reversed(row["ancestry"])]
+    if kind == "model_field":
+        return all(resolve_effective_mode(
+            export_scope=ctx["scope"], policy={**ctx, "origin_installation_id": str(ctx["origin"])},
+            resource_id=chain[0] if chain else None, ancestor_resource_ids=chain[1:], source_kind="model",
+            source_id=str(row["model_id"]), field_path=path,
+        )[0] in {"LATEST", "FULL_HISTORY"} for path in (None,row["field_path"],row["field_path"].replace("/", ".")))
     mode, _ = resolve_effective_mode(
         export_scope=ctx["scope"], policy={**ctx, "origin_installation_id": str(ctx["origin"])},
         resource_id=chain[0], ancestor_resource_ids=chain[1:], source_kind="resource" if kind == "asset" else "signal", source_id=str(row["id"]),
@@ -81,19 +105,21 @@ def _summary(ctx, kind, source_id, enabled):
             "origin_epoch": ctx["epoch"], "policy_revision": ctx["policy_revision"]}
 
 
-async def list_owner_grants(session: AsyncSession, *, tenant_id: UUID, q: str = "", limit: int = 50, kind: str = "signal") -> list[dict]:
-    if not 1 <= limit <= 200 or len(q) > 256:
+async def list_owner_grants(session: AsyncSession, *, tenant_id: UUID, q: str = "", limit: int = 50, kind: str = "signal", after: UUID | None = None) -> list[dict]:
+    if not 1 <= limit <= 201 or len(q) > 256:
         raise AppError(422, "INVALID_FILTER", "Invalid owner source search.")
     ctx = await _owner_context(session, tenant_id)
     if ctx is None:
         return []
-    result, after = [], None
+    result = []
     while len(result) < limit:
         rows = await _sources(session, tenant_id, ctx, kind=kind, q=q, after=after, source_id=None, limit=200)
         for row in rows:
             if _shareable(ctx, row, kind):
                 result.append({**_summary(ctx, kind, row["id"], row["enabled"]), "label": row["display_name"],
-                               "path": " / ".join(row["labels"])})
+                               "path": " / ".join(row["labels"]),
+                               **({"model_id":str(row["model_id"]),"field_path":row["field_path"],
+                                   "schema_revision":row["schema_revision"]} if kind=="model_field" else {})})
                 if len(result) == limit:
                     return result
         if len(rows) < 200:
@@ -103,15 +129,17 @@ async def list_owner_grants(session: AsyncSession, *, tenant_id: UUID, q: str = 
 
 
 async def set_owner_grant(
-    session: AsyncSession, *, tenant_id: UUID, signal_id: UUID | None = None, asset_id: UUID | None = None, enabled: bool,
+    session: AsyncSession, *, tenant_id: UUID, signal_id: UUID | None = None, asset_id: UUID | None = None,
+    model_field_id: UUID | None = None, expected_schema_revision: int | None = None, enabled: bool,
     expected_peer_installation_id: UUID, expected_origin_epoch: int, expected_policy_revision: int,
 ) -> dict:
     """Caller must authorize the Edge administrator, audit and commit this transaction."""
     from .catalog_export import record_catalog_change
 
-    if (signal_id is None) == (asset_id is None):
+    selected = [(kind,val) for kind,val in (("signal",signal_id),("asset",asset_id),("model_field",model_field_id)) if val is not None]
+    if len(selected) != 1:
         raise AppError(422, "INVALID_EXTERNAL_EXPORT", "Select exactly one source.")
-    kind, source_id = ("signal", signal_id) if signal_id is not None else ("asset", asset_id)
+    kind, source_id = selected[0]
     if type(enabled) is not bool:
         raise AppError(422, "INVALID_EXTERNAL_EXPORT", "An explicit boolean decision is required.")
     ctx = await _owner_context(session, tenant_id, lock=True)
@@ -121,6 +149,8 @@ async def set_owner_grant(
     rows = await _sources(session, tenant_id, ctx, kind=kind, q="", after=None, source_id=source_id, limit=1)
     if not rows or (enabled and not _shareable(ctx, rows[0], kind)):
         raise AppError(404, "NOT_AVAILABLE", "Source is not available for this peer.")
+    if kind == "model_field" and rows[0]["schema_revision"] != expected_schema_revision:
+        raise AppError(409, "MODEL_REVISION_CHANGED", "The Model changed. Reload before approving.")
     result = {**_summary(ctx, kind, source_id, enabled), "catalog_revision": None}
     if rows[0]["enabled"] == enabled:
         return result
@@ -132,9 +162,9 @@ async def set_owner_grant(
     if enabled:
         await execute(session, """
             INSERT INTO edge_external_export_grants(tenant_id,peer_trust_id,origin_installation_id,
-                peer_installation_id,peer_key_version,origin_epoch,policy_revision,scope_revision,source_kind,source_id,catalog_revision)
-            VALUES (:tenant,:trust,:origin,:recipient,:key_version,:epoch,:policy_revision,:scope_revision,:kind,:source,:rev)
-        """, {**params, "rev": revision})
+                peer_installation_id,peer_key_version,origin_epoch,policy_revision,scope_revision,source_kind,source_id,catalog_revision,model_schema_revision)
+            VALUES (:tenant,:trust,:origin,:recipient,:key_version,:epoch,:policy_revision,:scope_revision,:kind,:source,:rev,:model_rev)
+        """, {**params, "rev": revision, "model_rev":expected_schema_revision})
     result["catalog_revision"] = revision
     return result
 
@@ -175,11 +205,14 @@ def _claims(signals, *, recipient, key_version, scope_revision):
         if fence is not None and fence != current:
             return set(), None
         fence = current
-        ids.add(UUID(str(signal["origin_id"])))
+        try:
+            ids.add(UUID(str(signal["origin_id"])))
+        except (KeyError,ValueError):
+            return set(), None
     return ids, fence
 
 
-async def install_export_snapshot(session, *, peer, tenant, origin, otid, revision, scope_revision, signals, assets=()):
+async def install_export_snapshot(session, *, peer, tenant, origin, otid, revision, scope_revision, signals, assets=(), models=()):
     """Replace the owner's declaration inside the same transaction as catalog activation."""
     from .catalog_export import canonical_hash
 
@@ -203,16 +236,26 @@ async def install_export_snapshot(session, *, peer, tenant, origin, otid, revisi
     if current and peer.get("peer_trust_id") == current["id"] and peer.get("key_version") == current["key_version"]:
         from itertools import chain
 
-        accepted, fence = _claims(chain(signals, assets), recipient=current["recipient"], key_version=current["key_version"],
+        from .model_export import declarations, valid_policy
+
+        fields = declarations(models)
+        accepted, fence = _claims(chain(signals, assets, fields), recipient=current["recipient"], key_version=current["key_version"],
                                   scope_revision=scope_revision)
         if accepted:
-            for kind, entries in (("signal", signals), ("asset", assets)):
+            if any(not valid_policy(f["policy"]) for f in fields) or len({f["origin_id"] for f in fields}) != len(fields):
+                fields = []
+            for kind, entries in (("signal", signals), ("asset", assets), ("model_field",fields)):
                 # UUIDs need not be unique across kinds. Only a marker on this exact entry counts.
                 ids = {UUID(str(entry["origin_id"])) for entry in entries if entry.get("external_export") is not None}
                 if ids:
                     approved[kind] = ids
-    digest = canonical_hash([str(current["id"]), current["key_version"], fence,
-                             {k: sorted(map(str, v)) for k, v in approved.items()}]) if approved else "deny"
+    digest = "deny"
+    if approved:
+        material = [str(current["id"]), current["key_version"], fence,
+                    {k: sorted(map(str, v)) for k, v in approved.items()}]
+        if fields:
+            material.append(sorted(fields,key=lambda f:f["origin_id"]))
+        digest = canonical_hash(material)
     previous = await fetch_one(session, """
         SELECT external_export_snapshot_revision AS revision, external_export_snapshot_digest AS digest
           FROM replica_catalog_state WHERE tenant_id=:tenant AND origin_installation_id=:origin FOR UPDATE
@@ -225,9 +268,15 @@ async def install_export_snapshot(session, *, peer, tenant, origin, otid, revisi
             digest, approved = "deny", {}
     await execute(session, """
         DELETE FROM replica_external_export_grants
-         WHERE tenant_id=:tenant AND origin_installation_id=:origin AND origin_tenant_id=:otid AND source_kind IN ('signal','asset')
+         WHERE tenant_id=:tenant AND origin_installation_id=:origin AND origin_tenant_id=:otid AND source_kind IN ('signal','asset','model_field')
     """, params)
     for kind, ids in approved.items():
+        if kind == "model_field":
+            from .model_export import install_fields
+
+            await install_fields(session,{**params,"trust":current["id"],"kv":current["key_version"],
+                                          "epoch":fence[0],"policy":fence[1],"snapshot":revision},fields)
+            continue
         projection, mapped_kind = ("replica_signals", "signal") if kind == "signal" else ("replica_resources", "resource")
         # Persist bounded original intent only for a real mapped active signal. Visibility separately
         # requires matching epoch, source capability, current policy, heartbeat and application grant.

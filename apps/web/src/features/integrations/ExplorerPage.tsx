@@ -8,11 +8,14 @@ import { serverNowMs } from '../../lib/serverClock';
 import { listApplications, type Application } from './applicationsApi';
 import { activeApplication, explorerBase, preview, type Point } from './explorerApi';
 import { curlExample, safeExample } from './explorerExamples';
-import { endpoints, publicBase, resolvePath, type Endpoint, type Schema } from './explorerModel';
+import { endpoints, endpointGroup, endpointPermitted, publicBase, resolvePath, type Endpoint, type Schema } from './explorerModel';
 import { PointBrowser } from './PointBrowser';
 import { AssetBrowser } from './AssetBrowser';
+import { ModelBrowser } from './ModelBrowser';
+import { DashboardBrowser } from './DashboardBrowser';
+import { MonitoringPanel } from './MonitoringPanel';
 import { HistoryEditor, historyDraft } from './HistoryEditor';
-import { validateHistory, type HistoryMode } from './explorerHistory';
+import { validateHistory, validateAggregate, inputUtc, historyModes, type HistoryMode } from './explorerHistory';
 
 type Info = { version: string; role: string; capabilities: string[]; limits: Record<string, number> };
 type Load = { info: Info; schema: Schema; apps: Application[] };
@@ -29,7 +32,7 @@ function Guide({ canSearch, canRead, canHistory, onBrowse }: { canSearch: boolea
         <li>Choose an application with an active key. Its current grants determine the data returned here.</li>
         {canSearch && <li>Search data points by name or code. Check origin, asset, unit and point ID before selecting a source.</li>}
         {canRead && <li>Read the latest value and check quality, freshness, usable and age before using it.</li>}
-        {canHistory && <li>For history, select a supported mode and a UTC window. Review coverage and gaps, then follow the cursor for each series.</li>}
+        {canHistory && <li>For history, select a supported mode and a UTC window. Review coverage and gaps, then follow the cursor for each series. Aggregates use complete windows without cursors.</li>}
         <li>For an external client, use the base URL and a separately issued application key stored in the client’s secret store. Send it as a Bearer credential.</li>
         <li>Follow the next cursor when listing points. Restart at the first page if the catalog or scope changes.</li>
       </ol>
@@ -79,13 +82,19 @@ export function ExplorerPage() {
   const [values, setValues] = useState<Record<string, string>>({});
   const [body, setBody] = useState('{}');
   const [history, setHistory] = useState(historyDraft);
+  const [aggregateMethod, setAggregateMethod] = useState('avg');
+  const [bucketMs, setBucketMs] = useState('60000');
+  const [singleMode, setSingleMode] = useState<HistoryMode>('operational');
+  const [singleCursor, setSingleCursor] = useState('');
+  const [singleModes, setSingleModes] = useState<HistoryMode[]>([]);
+  const [availabilityMessage, setAvailabilityMessage] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [copied, setCopied] = useState('');
   const request = useRef<AbortController | null>(null);
   const available = useMemo(() => data ? endpoints(data.schema).filter(endpoint =>
-    endpoint.path !== '/history/query' || scopeInfo?.capabilities.includes('history.read')) : [], [data, scopeInfo]);
+    endpointPermitted(endpoint.path, scopeInfo?.capabilities || [])) : [], [data, scopeInfo]);
   const current = available.find(endpoint => endpoint.key === selected);
   const apps = useMemo(() => data?.apps.filter(app => activeApplication(app, now)) || [], [data, now]);
   const app = apps.find(item => item.id === appId);
@@ -93,8 +102,24 @@ export function ExplorerPage() {
   const canAssets = !!scopeInfo?.capabilities.includes('assets.read') &&
     available.some(e => e.key === 'GET /assets') && available.some(e => e.key === 'GET /origins') &&
     available.some(e => e.key === 'GET /assets/{asset_id}/children');
+  const metrics = (['health', 'statistics', 'storage'] as const).filter(metric =>
+    available.some(e => e.key === 'GET /system/' + metric));
+  const canDashboards = available.some(e => e.key === 'GET /dashboards') &&
+    available.some(e => e.key === 'GET /dashboards/{dashboard_id}/sources');
+  const canModels = !!scopeInfo?.capabilities.includes('models.read') &&
+    available.some(e => e.key === 'GET /models') && available.some(e => e.key === 'GET /models/{model_id}/fields');
   const canRead = !!scopeInfo?.capabilities.includes('values.read');
   const canHistory = available.some(endpoint => endpoint.key === 'POST /history/query');
+  const groups = useMemo(() => {
+    const result = new Map<string, Endpoint[]>();
+    for (const endpoint of available) {
+      if (!(endpoint.key + ' ' + (endpoint.operation.summary || '')).toLowerCase().includes(filter.toLowerCase())) continue;
+      const group = endpointGroup(endpoint.path);
+      result.set(group, [...(result.get(group) || []), endpoint]);
+    }
+    return Array.from(result.entries());
+  }, [available, filter]);
+
 
   const resetResult = useCallback(() => {
     request.current?.abort();
@@ -104,6 +129,14 @@ export function ExplorerPage() {
     setError('');
     setCopied('');
   }, []);
+
+  useEffect(() => {
+    if (available.length && !available.some(endpoint => endpoint.key === selected)) {
+      resetResult();
+      setSelected(available[0].key);
+      setValues({});
+    }
+  }, [available, selected, resetResult]);
 
   const denied = useCallback(() => {
     resetResult();
@@ -148,6 +181,28 @@ export function ExplorerPage() {
   }, [reload, requestedEndpoint, requestedId]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    setSingleModes([]); setAvailabilityMessage('');
+    const pointId = values.point_id || '';
+    if (!appId || current?.path !== '/points/{point_id}/history' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(pointId)) return () => controller.abort();
+    if (!available.some(e => e.key === 'GET /points/{point_id}/history/availability')) return () => controller.abort();
+    const timer = window.setTimeout(() => {
+      setAvailabilityMessage('Checking history availability…');
+      preview<{ modes: { mode: string }[]; reason: string | null }>(appId, {
+        method: 'GET', path: '/points/' + pointId + '/history/availability',
+      }, controller.signal).then(result => {
+        if (controller.signal.aborted) return;
+        const modes = historyModes(result.modes.map(item => item.mode));
+        setSingleModes(modes);
+        if (modes.length) setSingleMode(modes[0]);
+        setAvailabilityMessage(modes.length ? '' : 'No history mode available. ' + (result.reason || ''));
+      }).catch(err => { if (!controller.signal.aborted) setAvailabilityMessage(message(err)); });
+    }, 250);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [appId, current, values.point_id, available]);
+
+  useEffect(() => {
     setScopeInfo(null);
     setScopeError('');
     if (!appId || !app) return;
@@ -177,6 +232,14 @@ export function ExplorerPage() {
   function requestParts(endpoint: Endpoint = current!) {
     if (!endpoint) throw new Error('Select an endpoint.');
     const path = resolvePath(endpoint.path, values);
+    if (endpoint.path === '/points/{point_id}/history') {
+      if (!singleModes.includes(singleMode)) throw new Error('Select a point with an available history mode.');
+      const from = inputUtc(history.from), to = inputUtc(history.to);
+      const limit = Number(history.limit);
+      if (from >= to || Date.parse(to) - Date.parse(from) > 31 * 86400_000) throw new Error('Choose a positive UTC window of at most 31 days.');
+      if (!/^\d+$/.test(history.limit) || limit < 1 || limit > 1000) throw new Error('Limit must be 1–1000.');
+      return { path, query: { from, to, mode: singleMode, limit: String(limit), ...(singleCursor ? { cursor: singleCursor } : {}) }, body: null };
+    }
     const query: Record<string, string> = {};
     for (const param of endpoint.parameters.filter(p => p.in === 'query')) {
       const value = values[param.name]?.trim();
@@ -184,6 +247,10 @@ export function ExplorerPage() {
       if (value) query[param.name] = value;
     }
     let parsed: object | null = null;
+    if (endpoint.method === 'POST' && endpoint.path === '/history/aggregate') {
+      if (!scopeInfo?.capabilities.includes('history.read')) throw new Error('History access requires history.read.');
+      return { path, query, body: validateAggregate(history.from, history.to, history.series, history.limit, aggregateMethod, bucketMs) };
+    }
     if (endpoint.method === 'POST' && endpoint.path === '/history/query') {
       if (!canHistory) throw new Error('History access requires history.read.');
       return { path, query, body: validateHistory(history.from, history.to, history.series, history.limit) };
@@ -227,6 +294,16 @@ export function ExplorerPage() {
   function readPoint(point: Point) {
     selectEndpoint('GET /points/{point_id}/latest', point);
     void execute('GET', { path: '/points/' + encodeURIComponent(point.id) + '/latest', query: {}, body: null });
+  }
+
+  function inspectEndpoint(key: string, id: string) {
+    const endpoint = available.find(item => item.key === key);
+    const param = endpoint?.parameters.find(item => item.in === 'path');
+    if (!endpoint || !param) return;
+    selectEndpoint(key);
+    setValues({ [param.name]: id });
+    void execute('GET', { path: resolvePath(endpoint.path, { [param.name]: id }), query: {}, body: null });
+    document.getElementById('endpoint-browser')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function readHistory(point: Point, mode: HistoryMode) {
@@ -273,7 +350,7 @@ export function ExplorerPage() {
         <div className="mt-4 max-w-md">
           <label htmlFor="explorer-app" className="mb-1 block text-[13px] font-semibold text-[#334568]">Application scope</label>
           <select id="explorer-app" className="fx-input w-full" value={appId} onChange={e => {
-            resetResult(); setNotice(''); setAsset(null); setAppId(e.target.value);
+            resetResult(); setNotice(''); setAsset(null); setScopeInfo(null); setScopeError(''); setAppId(e.target.value);
           }}>
             <option value="">Select an application with an active key</option>
             {apps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -281,9 +358,18 @@ export function ExplorerPage() {
           {!apps.length && <p className="mt-2 text-[13px] text-[#657794]">No applications with an active key. <Link className="text-[#D9141D] underline" to="/integrations/applications">Manage applications</Link></p>}
           {scopeInfo && <p className="mt-2 text-[13px] text-[#657794]">Granted capabilities · {scopeInfo.capabilities.join(', ') || 'None'}</p>}
           {scopeError && <p role="alert" className="mt-2 text-[13px] text-[#A61119]">{scopeError}</p>}
-          <Button size="sm" variant="ghost" className="mt-2" onClick={() => { resetResult(); setAppId(''); setAsset(null); setNotice(''); setReload(n => n + 1); }}>Refresh applications</Button>
+          <Button size="sm" variant="ghost" className="mt-2" onClick={() => { resetResult(); setAppId(''); setAsset(null); setScopeInfo(null); setScopeError(''); setNotice(''); setReload(n => n + 1); }}>Refresh applications</Button>
         </div>
       </Card>
+      {app && scopeInfo && metrics.length > 0 && <MonitoringPanel key={app.id + ':' + app.scope_revision}
+        applicationId={app.id} metrics={metrics} onDenied={denied} />}
+      {app && scopeInfo && canDashboards && <DashboardBrowser key={app.id + ':' + app.scope_revision} applicationId={app.id}
+        onDenied={denied} onPoint={canRead && available.some(e => e.key === 'GET /points/{point_id}/latest')
+          ? id => inspectEndpoint('GET /points/{point_id}/latest', id) : undefined} />}
+      {app && scopeInfo && canModels && <ModelBrowser key={app.id + ':' + app.scope_revision}
+        applicationId={app.id} canReadValues={canRead && available.some(e => e.key === 'GET /models/{model_id}/latest')} onDenied={denied}
+        onSchema={available.some(e => e.key === 'GET /models/{model_id}/schema') ? id => inspectEndpoint('GET /models/{model_id}/schema', id) : undefined}
+        onPoint={canRead && available.some(e => e.key === 'GET /points/{point_id}/latest') ? id => inspectEndpoint('GET /points/{point_id}/latest', id) : undefined} />}
       {app && scopeInfo && canAssets && <AssetBrowser key={app.id} applicationId={app.id} onDenied={denied}
         onSelect={(id, label) => setAsset({ id, label })} />}
       {app && scopeInfo && asset && <div className="flex items-center gap-3 text-[13px]">
@@ -300,19 +386,21 @@ export function ExplorerPage() {
               <input aria-label="Filter endpoints" className="fx-input w-full" value={filter}
                 onChange={e => setFilter(e.target.value)} placeholder="Filter endpoints" />
               <div className="mt-3 max-h-[420px] space-y-1 overflow-y-auto">
-                {available.filter(e => (e.key + ' ' + (e.operation.summary || '')).toLowerCase().includes(filter.toLowerCase())).map(endpoint => (
-                  <button type="button" key={endpoint.key} onClick={() => selectEndpoint(endpoint.key)} aria-pressed={selected === endpoint.key}
+                {groups.map(([group, items]) => <section key={group}>
+                  <h4 className="px-2 py-1 text-[11px] font-bold uppercase text-[#657794]">{group}</h4>
+                  {items.map(endpoint => <button type="button" key={endpoint.key} onClick={() => selectEndpoint(endpoint.key)} aria-pressed={selected === endpoint.key}
                     className={'block w-full rounded-lg border p-2 text-left text-[12px] ' + (selected === endpoint.key ? 'border-[#F5B6B9] bg-[#FEF2F2]' : 'border-transparent hover:bg-[#F1F5FA]')}>
                     <span className="mr-2 font-bold">{endpoint.method}</span><code className="break-all">{endpoint.path}</code>
-                  </button>
-                ))}
+                  </button>)}
+                </section>)}
+                {!groups.length && <p className="p-2 text-[12px] text-[#657794]">No endpoints match this filter.</p>}
               </div>
             </div>
             <div className="min-w-0 space-y-3">
               {current && <>
                 <h3 className="break-all text-[15px] font-bold text-[#111B37]">{current.method} <code>{current.path}</code></h3>
                 {current.operation.summary && <p className="text-[13px] text-[#334568]">{current.operation.summary}</p>}
-                {current.parameters.map(param => (
+                {current.parameters.filter(param => current.path !== '/points/{point_id}/history' || param.in === 'path').map(param => (
                   <label key={param.in + ':' + param.name} className="block text-[13px] text-[#334568]">
                     <span className="mb-1 block font-semibold">{param.name} · {param.in}{param.required ? ' *' : ''}</span>
                     <input className="fx-input w-full" value={values[param.name] || ''} onChange={e => {
@@ -320,9 +408,45 @@ export function ExplorerPage() {
                     }} />
                   </label>
                 ))}
-                {current.method === 'POST' && current.path === '/history/query' &&
+                {current.path === '/points/{point_id}/history' && <fieldset className="space-y-2 rounded-lg border border-[#E3EAF3] p-3">
+                  <legend className="px-1 text-[13px] font-semibold">History window</legend>
+                  {(['from', 'to'] as const).map(field => <label key={field} className="block text-[13px]">
+                    {field === 'from' ? 'From (UTC)' : 'To (UTC, exclusive)'}
+                    <input type="datetime-local" className="fx-input mt-1 w-full" value={history[field]}
+                      onChange={e => { resetResult(); setHistory(old => ({ ...old, [field]: e.target.value })); setSingleCursor(''); }} />
+                  </label>)}
+                  <label className="block text-[13px]">Mode
+                    <select className="fx-input mt-1 w-full" value={singleModes.length ? singleMode : ''}
+                      onChange={e => { resetResult(); setSingleMode(e.target.value as HistoryMode); setSingleCursor(''); }}>
+                      {!singleModes.length && <option value="">Select an available point first</option>}
+                      {singleModes.map(mode => <option key={mode}>{mode}</option>)}
+                    </select>
+                  </label>
+                  <label className="block text-[13px]">Limit
+                    <input type="number" min={1} max={1000} className="fx-input mt-1 w-full" value={history.limit}
+                      onChange={e => { resetResult(); setHistory(old => ({ ...old, limit: e.target.value })); setSingleCursor(''); }} />
+                  </label>
+                  <label className="block text-[13px]">Cursor (optional)
+                    <input className="fx-input mt-1 w-full" maxLength={2048} value={singleCursor}
+                      onChange={e => { resetResult(); setSingleCursor(e.target.value); }} />
+                  </label>
+                  {availabilityMessage && <p role="status" className="text-xs text-[#657794]">{availabilityMessage}</p>}
+                  <p className="text-xs text-[#657794]">Use a mode from the point's history availability. Cursors belong to the original window.</p>
+                </fieldset>}
+                {current.method === 'POST' && ['/history/query', '/history/aggregate'].includes(current.path) &&
                   <HistoryEditor value={history} onChange={value => { resetResult(); setHistory(value); }} />}
-                {current.method === 'POST' && current.path !== '/history/query' && <label className="block text-[13px] font-semibold text-[#334568]">JSON request body
+                {current.path === '/history/aggregate' && <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="text-[13px]">Method
+                    <select className="fx-input mt-1 w-full" value={aggregateMethod} onChange={e => { resetResult(); setAggregateMethod(e.target.value); }}>
+                      {['min', 'max', 'sum', 'avg', 'count'].map(method => <option key={method}>{method}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[13px]">Bucket size (ms)
+                    <input type="number" min={1000} max={86400000} className="fx-input mt-1 w-full" value={bucketMs}
+                      onChange={e => { resetResult(); setBucketMs(e.target.value); }} />
+                  </label>
+                </div>}
+                {current.method === 'POST' && !['/history/query', '/history/aggregate'].includes(current.path) && <label className="block text-[13px] font-semibold text-[#334568]">JSON request body
                   <textarea className="fx-input mt-1 min-h-32 w-full font-mono" value={body} onChange={e => { resetResult(); setBody(e.target.value); }} />
                 </label>}
                 <div className="flex flex-wrap gap-2">

@@ -36,8 +36,13 @@ export interface ExportConsent {
 }
 
 export type AssetExportConsent = Omit<ExportConsent, 'signal_id'> & { asset_id: string };
-export type ExportResult = Omit<ExportConsent, 'label' | 'path'> & { catalog_revision: number | null };
-export type AssetExportResult = Omit<AssetExportConsent, 'label' | 'path'> & { catalog_revision: number | null };
+export type ExportResult = Omit<ExportConsent, 'label' | 'path'> & { catalog_revision: number | null; center_confirmed?: boolean };
+export type AssetExportResult = Omit<AssetExportConsent, 'label' | 'path'> & { catalog_revision: number | null; center_confirmed?: boolean };
+export type FieldExportConsent = Omit<ExportConsent, 'signal_id'> & {
+  model_field_id: string; model_id: string; field_path: string; schema_revision: number;
+};
+export type FieldExportResult = { model_field_id: string; enabled: boolean; peer_installation_id: string;
+  origin_epoch: number; policy_revision: number; catalog_revision: number | null; center_confirmed?: boolean };
 
 export interface Credential {
   id: string;
@@ -68,20 +73,43 @@ export function listApplications(signal: AbortSignal) {
   return api<{ items: Application[] }>(applications, { signal, cache: 'no-store' });
 }
 
-export function searchGrants(query: string, signal: AbortSignal, kind: 'signal' | 'asset' = 'signal') {
+export type GrantKind = 'signal' | 'asset' | 'model' | 'model_field' | 'dashboard';
+export function searchGrants(query: string, signal: AbortSignal, kind: GrantKind = 'signal', cursor?: string) {
   const params = new URLSearchParams({ q: query.trim(), limit: '50' });
   params.set('kind', kind);
-  return api<{ items: GrantOption[] }>(base + '/grants?' + params, { signal, cache: 'no-store' });
+  if (cursor) params.set('cursor', cursor);
+  return api<{ items: GrantOption[]; next_cursor?: string | null }>(base + '/grants?' + params, { signal, cache: 'no-store' });
 }
 
-export function listExternalExports(query: string, signal: AbortSignal) {
+export function listExternalExports(query: string, signal: AbortSignal, cursor?: string) {
   const params = new URLSearchParams({ q: query.trim(), limit: '50' });
-  return api<{ items: ExportConsent[] }>(base + '/external-exports?' + params, { signal, cache: 'no-store' });
+  if (cursor) params.set('cursor', cursor);
+  return api<{ items: ExportConsent[]; next_cursor?: string | null }>(base + '/external-exports?' + params, { signal, cache: 'no-store' });
 }
 
-export function listAssetExports(query: string, signal: AbortSignal) {
+export function listAssetExports(query: string, signal: AbortSignal, cursor?: string) {
   const params = new URLSearchParams({ q: query.trim(), limit: '50' });
-  return api<{ items: AssetExportConsent[] }>(base + '/external-exports/assets?' + params, { signal, cache: 'no-store' });
+  if (cursor) params.set('cursor', cursor);
+  return api<{ items: AssetExportConsent[]; next_cursor?: string | null }>(base + '/external-exports/assets?' + params, { signal, cache: 'no-store' });
+}
+
+export function listFieldExports(query: string, signal: AbortSignal, cursor?: string) {
+  const params = new URLSearchParams({ q: query.trim(), limit: '50' });
+  if (cursor) params.set('cursor', cursor);
+  return api<{ items: FieldExportConsent[]; next_cursor?: string | null }>(base + '/external-exports/model-fields?' + params, { signal, cache: 'no-store' });
+}
+
+export async function setFieldExport(consent: FieldExportConsent, enabled: boolean) {
+  const { model_field_id, peer_installation_id, origin_epoch, policy_revision, schema_revision } = consent;
+  const result = await api<FieldExportResult>(base + '/external-exports/model-fields/' + encodeURIComponent(model_field_id), {
+    method: 'PUT', cache: 'no-store',
+    body: JSON.stringify({ enabled, expected_peer_installation_id: peer_installation_id, expected_origin_epoch: origin_epoch, expected_policy_revision: policy_revision, expected_schema_revision: schema_revision }),
+  });
+  if (result.model_field_id !== model_field_id || result.enabled !== enabled || result.peer_installation_id !== peer_installation_id
+    || result.origin_epoch !== origin_epoch || result.policy_revision !== policy_revision) {
+    throw new Error('The source policy changed. Refresh before trying again.');
+  }
+  return result;
 }
 
 export async function setAssetExport(consent: AssetExportConsent, enabled: boolean) {
@@ -172,3 +200,9 @@ export const permissionLabels: Record<string, string> = {
   'reports.read': 'Report catalog',
   'reports.download': 'Download reports',
 };
+
+export function removesAccess(previous: Scope, next: Scope) {
+  return previous.permissions.some(permission => !next.permissions.includes(permission)) ||
+    previous.grants.some(grant => !next.grants.some(candidate =>
+      grantIdentity(candidate) === grantIdentity(grant) && (!grant.include_descendants || candidate.include_descendants)));
+}

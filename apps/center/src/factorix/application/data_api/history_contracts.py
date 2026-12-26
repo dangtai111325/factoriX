@@ -16,7 +16,7 @@ MAX_LIMIT = 1000
 MAX_ROWS = 5000
 MAX_WINDOW = timedelta(days=31)
 MAX_BYTES = 1_048_576
-Mode = Literal["operational", "recorded"]
+Mode = Literal["operational", "recorded", "snapshot"]
 
 
 def _point(value: object) -> str:
@@ -92,7 +92,7 @@ class HistorySeries(Contract):
     origin_id: str
     epoch: int
     mode: Mode
-    fidelity: Literal["operational_full", "managed_recorded"]
+    fidelity: Literal["operational_full", "managed_recorded", "model_snapshots"]
     unit: str | None
     page_from: Timestamp
     page_to: Timestamp
@@ -108,7 +108,7 @@ class HistoryResponse(Contract):
 
 class AvailabilityMode(Contract):
     mode: Mode
-    fidelity: Literal["operational_full", "managed_recorded"]
+    fidelity: Literal["operational_full", "managed_recorded", "model_snapshots"]
     first_sample: Timestamp | None
     last_sample: Timestamp | None
 

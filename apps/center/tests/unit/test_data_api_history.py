@@ -266,3 +266,63 @@ def test_aggregate_rejects_cursor_and_excessive_bucket_count():
         h.AggregateRequest.model_validate({**query, "series": [{**query["series"][0], "cursor": "opaque"}]})
     single = h.HistoryQuery.model_validate({"from": START, "to": END, "mode": "operational"})
     assert single.request(str(SID)).series[0].point_id == str(SID)
+
+
+
+@pytest.mark.asyncio
+async def test_mixed_model_history_requires_current_identity_and_authorized_provider(history, monkeypatch):
+    from factorix.application.data_api import model_reader
+    from factorix.application.integration_access import Grant
+
+    field = uuid4()
+    model = uuid4()
+    info = {
+        **row(field), "id": field, "original_id": model, "model_id": model, "valid_from": START,
+        "field_id": field, "field_path": "kpi/power", "schema_revision": 1,
+    }
+    current = history.access.revalidate.return_value
+    scope = replace(current.scope, grants=current.scope.grants | {
+        Grant(INSTALLATION, "model_field", model, field_path="kpi/power", field_id=str(field))
+    })
+    history.access.revalidate.return_value = replace(current, scope=scope)
+    monkeypatch.setattr(model_reader.ModelReader, "history_targets", AsyncMock(return_value={field: info}))
+    snapshots = object()
+    monkeypatch.setattr(h, "get_model_snapshot_provider", lambda: snapshots)
+    records = AsyncMock(return_value=[h.HistoryPoint(
+        id="evaluation", timestamp=START + timedelta(seconds=1), source_time=None,
+        value=42.0, quality="GOOD", unit="kW",
+    )])
+    monkeypatch.setattr(h, "_model_points", records)
+    history.provider.query_raw.return_value = HistoricalPage([point(1)], None)
+    query = h.HistoryRequest.model_validate({
+        "from": START, "to": END, "series": [
+            {"point_id": str(SID), "mode": "operational"}, {"point_id": str(field), "mode": "snapshot"},
+        ],
+    })
+    result = await history.service.query(PRINCIPAL, query)
+    assert [item.fidelity for item in result.series] == ["operational_full", "model_snapshots"]
+    assert result.series[1].points[0].value == 42.0
+    assert records.await_args.args[:3] == (snapshots, TENANT, info)
+    with pytest.raises(AppError) as error:
+        await history.service.query(PRINCIPAL, query.model_copy(update={"start": START - timedelta(seconds=1)}))
+    assert error.value.code == "HISTORY_BEFORE_REVISION"
+    info["replica"] = True
+    with pytest.raises(AppError) as error:
+        await history.service.query(PRINCIPAL, query)
+    assert error.value.code == "HISTORY_MODE_UNAVAILABLE"
+    records.assert_awaited_once()
+
+
+
+@pytest.mark.asyncio
+async def test_known_type_uses_single_provider_read_with_no_metadata_fallback():
+    client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx_t_"), query_rows=AsyncMock(return_value=[]))
+    provider = TDengineHistoryRepository(client)
+    provider._signal_meta_map = AsyncMock(return_value={SID: {"data_type": "float64"}})
+    await provider.query_raw(TENANT, signal_id=SID, start=START, end=END, limit=2, active_epoch=3,
+                             strict_epoch=True, value_type="float64")
+    provider._signal_meta_map.assert_not_awaited()
+    client.query_rows.assert_awaited_once()
+    await provider.query_raw(TENANT, signal_id=SID, start=START, end=END, limit=2, active_epoch=3,
+                             strict_epoch=False, value_type="float64")
+    provider._signal_meta_map.assert_awaited_once()

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import {
-  grantIdentity, permissionLabels, searchGrants, type Grant, type GrantOption, type Scope,
+  grantIdentity, permissionLabels, searchGrants, type Grant, type GrantOption, type GrantKind, type Scope,
 } from './applicationsApi';
 
 function SourceName({ grant, option }: { grant: Grant; option?: GrantOption }) {
@@ -23,7 +23,10 @@ function SourceName({ grant, option }: { grant: Grant; option?: GrantOption }) {
 }
 
 export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: (scope: Scope) => void }) {
-  const [kind, setKind] = useState<'signal' | 'asset'>('signal');
+  const [kind, setKind] = useState<GrantKind>('signal');
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const cursor = cursors[cursors.length - 1];
   const [query, setQuery] = useState('');
   const [retry, setRetry] = useState(0);
   const [results, setResults] = useState<GrantOption[]>([]);
@@ -35,9 +38,10 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
     setStatus('loading');
     const timer = window.setTimeout(async () => {
       try {
-        const { items } = await searchGrants(query, controller.signal, kind);
+        const { items, next_cursor } = await searchGrants(query, controller.signal, kind, cursor || undefined);
         if (controller.signal.aborted) return;
         setResults(items);
+        setNextCursor(next_cursor || null);
         setKnown(previous => {
           const next = new Map(previous);
           for (const item of items) next.set(grantIdentity(item.grant), item);
@@ -52,7 +56,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [query, retry, kind]);
+  }, [query, retry, kind, cursor]);
 
   const selected = new Set(scope.grants.map(grantIdentity));
   const choices = new Set(scope.permissions);
@@ -73,17 +77,22 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
       <div>
         <label htmlFor="app-source-kind" className="text-[13px] font-semibold">Source type</label>
         <select id="app-source-kind" className="fx-input ml-2" value={kind} onChange={event => {
-          setKind(event.target.value as 'signal' | 'asset'); setQuery(''); setResults([]); setStatus('loading');
+          setKind(event.target.value as GrantKind); setQuery(''); setResults([]); setCursors([null]); setNextCursor(null); setStatus('loading');
         }}>
           <option value="signal">Signals</option><option value="asset">Assets</option>
+          <option value="model">Data models</option><option value="model_field">Model fields</option>
+          <option value="dashboard">Dashboards</option>
         </select>
         <label htmlFor="app-source-filter" className="mt-2 block text-[13px] font-semibold">Sources</label>
         <div className="relative mt-1">
           <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
           <input id="app-source-filter" type="search" className="fx-input !pl-9" value={query}
-            maxLength={256} onChange={event => setQuery(event.target.value)}
+            maxLength={256} onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); }}
             onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} placeholder="Search by source or path" />
         </div>
+        {kind === 'dashboard' && <p className="mt-2 text-xs text-[#526580]">
+          Published dashboards require matching signal grants for every direct source. Add those signals or asset descendants before saving.
+        </p>}
         <div className="mt-2 max-h-44 overflow-y-auto rounded-control border border-[#E3EAF3] divide-y divide-[#E3EAF3]">
           {status === 'loading' && <p className="p-3" role="status">Finding sources…</p>}
           {status === 'error' && (
@@ -107,8 +116,15 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
             );
           })}
         </div>
-        {status === 'ready' && results.length === 50 && (
-          <p className="text-xs mt-1 text-[#657794]">Showing the first 50 matches. Refine the search for other sources.</p>
+        {status === 'ready' && (cursors.length > 1 || nextCursor) && <div className="mt-2 flex items-center gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={cursors.length < 2}
+            onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
+          <span className="text-xs text-[#657794]">Page {cursors.length}</span>
+          <Button type="button" size="sm" variant="outline" disabled={!nextCursor}
+            onClick={() => { if (nextCursor) setCursors(old => [...old, nextCursor]); }}>Next</Button>
+        </div>}
+        {status === 'ready' && results.length === 50 && !nextCursor && (
+          <p className="text-xs mt-1 text-[#657794]">Refine the search to find additional sources.</p>
         )}
       </div>
       {scope.grants.length >= 1000 && <p role="status">This application has reached the limit of 1,000 sources.</p>}

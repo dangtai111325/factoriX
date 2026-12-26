@@ -91,7 +91,12 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
                                        "/points/{point_id}/history", "/points/{point_id}/history/availability",
                                        "/assets", "/origins", "/assets/{asset_id}", "/assets/{asset_id}/children",
                                        "/assets/{asset_id}/points", "/assets/{asset_id}/ancestors",
-                                       "/signals", "/signals/{signal_id}", "/history/query", "/info", "/search", "/capabilities", "/openapi.json"}
+                                       "/models", "/models/{model_id}", "/models/{model_id}/fields",
+                                       "/models/{model_id}/schema", "/models/{model_id}/latest",
+                                       "/dashboards", "/dashboards/{dashboard_id}", "/dashboards/{dashboard_id}/sources",
+                                       "/edges", "/edges/{edge_id}/health", "/edges/{edge_id}/sync", "/sync/status",
+                                       "/connections", "/connections/{connection_id}/health", "/system/health",
+                                       "/system/storage", "/system/statistics", "/signals", "/signals/{signal_id}", "/history/query", "/info", "/search", "/capabilities", "/openapi.json"}
     assert document["paths"]["/points"]["get"]["security"] == [{"ApplicationBearer": []}]
     assert "401" in document["paths"]["/points"]["get"]["responses"]
 
@@ -137,7 +142,7 @@ async def test_preview_uses_same_batch_and_no_network(environment, monkeypatch):
     client, ctx = environment
     request = LatestBatchRequest(point_ids=["hidden", "hidden"])
     result = LatestBatch.from_visible(request, {})
-    monkeypatch.setattr(api.SignalReader, "latest", AsyncMock(return_value=result))
+    monkeypatch.setattr(api.PointReader, "latest", AsyncMock(return_value=result))
     http = client.post("/points/latest", json=request.model_dump())
     preview = await api.preview(ctx.session, ctx.access, ctx.principal, "POST", "/points/latest", {}, request.model_dump())
     assert http.status_code == 200 and http.json() == preview

@@ -133,6 +133,19 @@ async def test_grants_require_both_current_peer_policy_and_external_export():
             await apply([signal], 10, assets=[remote_asset])
             rows = await run("SELECT source_kind,source_id FROM replica_external_export_grants WHERE tenant_id=:tenant")
             assert set(rows.all()) == {("asset", p["remote_asset"]), ("signal", p["sid"])}
+            from factorix.application.replication.export_withdrawal import Withdrawal, block_on_center
+
+            machine = {**peer, "tenant_id": p["tenant"], "origin_installation_id": p["origin"],
+                       "origin_tenant_id": p["otid"]}
+            withdrawal = Withdrawal(source_id=p["sid"], source_kind="signal", catalog_revision=11, origin_epoch=2)
+            for _ in range(2):
+                assert await block_on_center(session, machine, withdrawal) == {"blocked": True, "revision": 11}
+            remaining = await run("SELECT source_kind FROM replica_external_export_grants WHERE tenant_id=:tenant")
+            assert remaining.scalars().all() == ["asset"]
+            await apply([signal], 10)
+            assert not await reader.grants_available(scope.grants)
+            await apply([signal], 12)
+            assert (await block_on_center(session, machine, withdrawal))["blocked"] is False
             await run("UPDATE fleet_installations SET last_seen_at=now()-interval '2 minutes' WHERE id=:fleet")
             assert not await reader.grants_available(scope.grants)
             await session.rollback()

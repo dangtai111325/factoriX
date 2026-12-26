@@ -65,3 +65,8 @@ def decode(cursor: str, binding: str) -> UUID:
         return UUID(after)
     except (InvalidToken, UnicodeError, ValueError, TypeError) as exc:
         raise AppError(409, "INVALID_CURSOR", "The catalog or request changed. Restart at the first page.") from exc
+
+
+def admin_context(tenant: UUID, installation: UUID, actor: UUID, kind: str, owner: bool,
+                  q: str, limit: int, snapshot: str) -> str:
+    return _digest(["factorix-admin-v1", str(tenant), str(installation), str(actor), kind, owner, q, limit, snapshot])

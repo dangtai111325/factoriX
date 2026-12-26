@@ -4,7 +4,7 @@ import { quoteShell, type Endpoint, publicBase } from './explorerModel';
 const fields = new Set([
   'items', 'next_cursor', 'id', 'origin_id', 'source_type', 'source_id', 'field_id', 'code', 'name',
   'asset_id', 'data_type', 'unit', 'expected_interval_ms', 'schema_revision', 'capabilities',
-  'latest', 'history', 'history_modes', 'point_id', 'sample_id', 'epoch', 'version', 'evaluation_id',
+  'latest', 'history', 'history_modes', 'point_id', 'model_id', 'fields', 'field_path', 'state', 'revision', 'schema', 'evaluation_id', 'evaluated_at', 'coverage', 'field_status', 'assets', 'origins', 'type_key', 'parent_id', 'sample_id', 'epoch', 'version', 'evaluation_id',
   'value', 'quality', 'freshness', 'source_time', 'acquired_at', 'last_change_at', 'committed_at',
   'served_at', 'age_basis', 'age_ms', 'usable', 'reason', 'status', 'role', 'limits', 'write',
   'page_default', 'page_max', 'latest_batch_max', 'series', 'points', 'mode', 'fidelity',
@@ -28,12 +28,13 @@ export function safeExample(value: unknown): unknown {
 }
 
 export function curlExample(endpoint: Pick<Endpoint, 'method' | 'path'>, origin: string) {
-  const template = endpoint.path.replace(/\{[^}]+\}/g, 'REPLACE_POINT_ID');
+  const template = endpoint.path.replace(/\{([^}]+)\}/g, (_, name: string) => 'REPLACE_' + name.toUpperCase());
   const url = origin + publicBase + template;
   const example = endpoint.path === '/points/latest' ? { point_ids: ['REPLACE_POINT_ID'] }
-    : endpoint.path === '/history/query' ? {
+    : ['/history/query', '/history/aggregate'].includes(endpoint.path) ? {
       from: 'REPLACE_FROM_UTC', to: 'REPLACE_TO_UTC', limit: 100,
       series: [{ point_id: 'REPLACE_POINT_ID', mode: 'operational' }],
+      ...(endpoint.path === '/history/aggregate' ? { method: 'avg', bucket_ms: 60000 } : {}),
     } : null;
   const body = endpoint.method === 'POST' && example
     ? ' -H "Content-Type: application/json" --data ' + quoteShell(JSON.stringify(example))

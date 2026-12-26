@@ -1,3 +1,4 @@
+import { validateAggregate } from '../src/features/integrations/explorerHistory';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { historyModes, inputUtc, validateHistory } from '../src/features/integrations/explorerHistory';
@@ -30,4 +31,14 @@ test('history rejects invalid windows, duplicate series and excessive sample bud
   ), '1000'));
   assert.throws(() => validateHistory(from, to, '[{"point_id":"not-a-uuid","mode":"recorded"}]', '1'));
   assert.throws(() => validateHistory(from, to, '[{"point_id":"' + id + '","mode":"reconstructed"}]', '1'));
+});
+
+test('aggregate requests require complete windows and bounded buckets', () => {
+  const series = JSON.stringify([{ point_id: '11111111-1111-1111-1111-111111111111', mode: 'snapshot' }]);
+  const from = '2026-12-01T00:00', to = '2026-12-01T01:00';
+  assert.equal(validateAggregate(from, to, series, '100', 'avg', '60000').bucket_ms, 60000);
+  assert.throws(() => validateAggregate(from, to, series, '100', 'avg', '999'));
+  assert.throws(() => validateAggregate(from, to, series, '100', 'median', '60000'));
+  const cursor = JSON.stringify([{ point_id: '11111111-1111-1111-1111-111111111111', mode: 'snapshot', cursor: 'opaque' }]);
+  assert.throws(() => validateAggregate(from, to, cursor, '100', 'avg', '60000'));
 });

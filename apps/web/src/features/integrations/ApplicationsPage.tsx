@@ -8,6 +8,7 @@ import { useConnectivity } from '../../lib/connectivity';
 import { serverNowMs } from '../../lib/serverClock';
 import { useAuth } from '../auth';
 import { useInstallation } from '../installation';
+import { ModelPublications } from './ModelPublications';
 import { EdgeExportConsent } from './EdgeExportConsent';
 import { canAccessIntegrations } from './navigation';
 import { ApplicationDialog, type EditAction } from './ApplicationDialog';
@@ -179,6 +180,7 @@ function ApplicationsList() {
           </Button>
         </div>
       </header>
+      <ModelPublications />
       {profile?.role === 'EDGE' && <EdgeExportConsent key={profile.installation_id} profile={profile} />}
       {error && <p role="alert" className="text-[13px] text-red-700">{error}</p>}
       {!error && lost && <p role="alert" className="text-[13px] text-red-700">Connection lost. Refresh to check current access.</p>}

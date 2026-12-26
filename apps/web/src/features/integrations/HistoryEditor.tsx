@@ -28,7 +28,7 @@ export function HistoryEditor({ value, onChange }: { value: HistoryDraft; onChan
         <textarea className="fx-input mt-1 min-h-28 w-full font-mono" value={value.series}
           onChange={e => onChange({ ...value, series: e.target.value })} />
       </label>
-      <p className="text-[12px] text-[#657794]">Use point IDs from the scoped browser and a supported operational or recorded mode. A cursor belongs to its original query.</p>
+      <p className="text-[12px] text-[#657794]">Use point IDs from the scoped browser and a mode advertised by the source. Model fields may support snapshots within the current revision. A cursor belongs to its original query.</p>
       <label className="block text-[13px] text-[#334568]">Limit per series
         <input type="number" min={1} max={1000} className="fx-input mt-1 w-28" value={value.limit}
           onChange={e => onChange({ ...value, limit: e.target.value })} />

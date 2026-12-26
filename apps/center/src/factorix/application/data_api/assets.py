@@ -323,13 +323,14 @@ class AssetReader:
         rows = await self._rows(None, count=len(exact), exact=exact)
         return {_grant(row) for row in rows} == exact
 
-    async def grant_candidates(self, *, q: str = "", limit: int = 50) -> list[dict]:
-        _validate_limit(limit)
-        rows = await self._rows(None, q=q, count=limit)
-        return [{
+    async def grant_candidates(self, *, q: str = "", limit: int = 50, after: UUID | None = None) -> list[dict]:
+        if not 1 <= limit <= 201:
+            raise AppError(422, "INVALID_LIMIT", "Invalid grant page size.")
+        rows = await self._rows(None, q=q, after=after, count=limit)
+        return [{"cursor_id": str(row["id"]),
             "grant": _grant(row).to_dict(), "label": row["name"],
             "path": row["name"] if row["replica"] else " / ".join(row["labels"]),
             "origin_name": row["origin_name"] or str(row["origin_id"]),
-            "permissions": ["assets.read"],
+            "permissions": ["assets.read", "monitoring.read"],
             "subtree_permissions": ["signals.read", "values.read", "history.read"],
         } for row in rows]

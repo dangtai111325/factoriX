@@ -14,9 +14,13 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.data_api.assets import AssetReader
+from factorix.application.data_api.dashboards import DashboardReader
+from factorix.application.data_api.model_publication import set_model_publication
+from factorix.application.data_api.model_reader import ModelReader
 from factorix.application.data_api.signal_reader import SignalReader
 from factorix.application.integration_access import Application, IntegrationAccess, Principal, Scope
 from factorix.application.integration_access.postgres import access_for_admin
+from factorix.application.replication.export_withdrawal import Withdrawal, recipient
 from factorix.application.replication.external_export import list_owner_grants, set_owner_grant
 from factorix.modules.common import audit
 from factorix.platform.errors import AppError
@@ -73,6 +77,16 @@ class ExportUpdate(_Input):
     policy_revision: int = Field(strict=True, ge=1)
 
 
+class FieldExportUpdate(ExportUpdate):
+    expected_schema_revision: int = Field(strict=True, ge=0)
+
+
+class PublicationUpdate(_Input):
+    expected_revision: int = Field(strict=True, ge=0)
+    enabled: StrictBool
+    allow_aggregate_only: StrictBool = False
+
+
 class PreviewInput(_Input):
     application_id: UUID
     method: Literal["GET", "POST"]
@@ -104,12 +118,19 @@ class _Admin:
         available = set()
         for grant in scope.grants:
             if grant.source_kind == "asset":
-                available.add("assets.read")
+                available.update(("assets.read", "monitoring.read"))
+            if grant.source_kind == "dashboard":
+                available.add("dashboards.read")
+            if grant.source_kind in {"model", "model_field"}:
+                available.add("models.read")
+            if grant.source_kind == "model_field":
+                available.update(("values.read", "history.read"))
             if grant.source_kind == "signal" or (grant.source_kind == "asset" and grant.include_descendants):
                 available.update(_SIGNAL_PERMISSIONS)
         if not scope.permissions <= available:
             raise AppError(422, "INVALID_INTEGRATION_SCOPE", "Unsupported integration permission.")
-        readers = {"signal": SignalReader, "asset": AssetReader}
+        readers = {"signal": SignalReader, "asset": AssetReader, "dashboard": DashboardReader,
+                   "model": ModelReader, "model_field": ModelReader}
         if any(grant.source_kind not in readers for grant in scope.grants):
             raise AppError(422, "INVALID_INTEGRATION_SCOPE", "Unsupported source kind.")
         for kind, reader in readers.items():
@@ -182,27 +203,76 @@ async def list_applications(ctx: Management) -> dict:
     return {"items": [await ctx.summary(app) for app in apps]}
 
 
+class CatalogQuery(_Input):
+    q: str = Field(default="", max_length=256)
+    limit: int = Field(default=50, ge=1, le=200)
+    cursor: str | None = Field(default=None, min_length=1, max_length=2048)
+
+
+class GrantQuery(CatalogQuery):
+    kind: Literal["signal", "asset", "model", "model_field", "dashboard"] = "signal"
+
+
+async def _options(ctx: Management, args: CatalogQuery, kind: str, *, owner: bool) -> dict:
+    from factorix.transport.http.data_api_v1 import paging
+
+    snapshot = await paging.catalog_snapshot(ctx.session, ctx.access.tenant_id)
+    binding = paging.admin_context(ctx.access.tenant_id, ctx.access.installation_id, ctx.actor, kind, owner,
+                                   args.q.strip(), args.limit, snapshot)
+    after = paging.decode(args.cursor, binding) if args.cursor else None
+    params = dict(q=args.q.strip(), limit=args.limit + 1, after=after)
+    if owner:
+        rows = await list_owner_grants(ctx.session, tenant_id=ctx.access.tenant_id, kind=kind, **params)
+        key = f"{kind}_id"
+    else:
+        reader = {"asset": AssetReader, "signal": SignalReader, "dashboard": DashboardReader,
+                  "model": ModelReader, "model_field": ModelReader}[kind](ctx.session, ctx.access)
+        if kind in {"model", "model_field"}:
+            params["kind"] = kind
+        rows = await reader.grant_candidates(**params)
+        key = "cursor_id"
+    cursor = None
+    if len(rows) > args.limit:
+        cursor = paging.encode(UUID(rows[args.limit - 1][key]), binding)
+    return {"items": [{k: v for k, v in row.items() if k != "cursor_id"} for row in rows[:args.limit]],
+            "next_cursor": cursor}
+
+
 @router.get(_BASE + "/grants")
-async def grant_candidates(
-    ctx: Management, kind: Literal["signal", "asset"] = "signal", q: str = Query("", max_length=256), limit: int = Query(50, ge=1, le=200),
-) -> dict:
-    reader = (AssetReader if kind == "asset" else SignalReader)(ctx.session, ctx.access)
-    return {"items": await reader.grant_candidates(q=q.strip(), limit=limit)}
+async def grant_candidates(ctx: Management, args: Annotated[GrantQuery, Query()]) -> dict:
+    return await _options(ctx, args, args.kind, owner=False)
 
 
 @router.get(_BASE + "/external-exports")
-async def owner_grants(
-    ctx: Management, q: str = Query("", max_length=256), limit: int = Query(50, ge=1, le=200),
-) -> dict:
-    return {"items": await list_owner_grants(ctx.session, tenant_id=ctx.access.tenant_id, q=q.strip(), limit=limit)}
+async def owner_grants(ctx: Management, args: Annotated[CatalogQuery, Query()]) -> dict:
+    return await _options(ctx, args, "signal", owner=True)
 
 
 @router.get(_BASE + "/external-exports/assets")
-async def owner_asset_grants(
-    ctx: Management, q: str = Query("", max_length=256), limit: int = Query(50, ge=1, le=200),
-) -> dict:
-    return {"items": await list_owner_grants(ctx.session, tenant_id=ctx.access.tenant_id,
-                                           kind="asset", q=q.strip(), limit=limit)}
+async def owner_asset_grants(ctx: Management, args: Annotated[CatalogQuery, Query()]) -> dict:
+    return await _options(ctx, args, "asset", owner=True)
+
+
+@router.get(_BASE + "/external-exports/model-fields")
+async def owner_field_grants(ctx: Management, args: Annotated[CatalogQuery, Query()]) -> dict:
+    return await _options(ctx, args, "model_field", owner=True)
+
+
+@router.get(_BASE + "/model-publications")
+async def publications(ctx: Management, q: str = Query("", max_length=256),
+                       limit: int = Query(50, ge=1, le=200)) -> dict:
+    return {"items": await ModelReader(ctx.session, ctx.access).publication_candidates(q=q.strip(), limit=limit)}
+
+
+@router.put(_BASE + "/model-publications/{model_id}/{field_id}")
+async def publish(model_id: UUID, field_id: UUID, body: PublicationUpdate, ctx: Management) -> dict:
+    async with ctx.mutation("INTEGRATION_PUBLICATION_CHANGED", field_id, entity_type="model_field") as event:
+        require_protected_transport(ctx.request)
+        result = await set_model_publication(ctx.session, tenant_id=ctx.access.tenant_id, model_id=model_id,
+                                             field_id=field_id, **body.model_dump())
+        event.update(model_id=str(model_id), enabled=body.enabled, schema_revision=body.expected_revision,
+                     allow_aggregate_only=body.allow_aggregate_only)
+        return result
 
 
 async def _change_owner_grant(kind: str, source_id: UUID, body: ExportUpdate, ctx: Management) -> dict:
@@ -210,16 +280,29 @@ async def _change_owner_grant(kind: str, source_id: UUID, body: ExportUpdate, ct
         require_protected_transport(ctx.request)
         result = await set_owner_grant(
             ctx.session, tenant_id=ctx.access.tenant_id, **{f"{kind}_id": source_id}, enabled=body.enabled,
+            expected_schema_revision=body.expected_schema_revision if isinstance(body, FieldExportUpdate) else None,
             expected_peer_installation_id=body.peer_installation_id, expected_origin_epoch=body.origin_epoch,
             expected_policy_revision=body.policy_revision,
         )
         event.update(result)
-        return result
+        if body.enabled or result["catalog_revision"] is None:
+            return result
+        target = await recipient(ctx.session, ctx.access.tenant_id, body.peer_installation_id)
+    await _commit_now(ctx.session)
+    notice = Withdrawal(source_kind=kind, source_id=source_id, origin_epoch=body.origin_epoch,
+                        catalog_revision=result["catalog_revision"])
+    result["center_confirmed"] = await target.notify(notice) if target else False
+    return result
 
 
 @router.put(_BASE + "/external-exports/assets/{asset_id}")
 async def update_owner_asset_grant(asset_id: UUID, body: ExportUpdate, ctx: Management) -> dict:
     return await _change_owner_grant("asset", asset_id, body, ctx)
+
+
+@router.put(_BASE + "/external-exports/model-fields/{model_field_id}")
+async def update_owner_field(model_field_id: UUID, body: FieldExportUpdate, ctx: Management) -> dict:
+    return await _change_owner_grant("model_field", model_field_id, body, ctx)
 
 
 @router.put(_BASE + "/external-exports/{signal_id}")
