@@ -10,3 +10,9 @@ export function incidentHistoryUrl(item: Pick<Incident, 'historian_token' | 'sou
     from: new Date(from).toISOString(), to: new Date(to).toISOString(), live: '0' });
   return '/historian/historian?' + query.toString();
 }
+
+export const alarmTabs = [
+  { label: 'Active Alarms', path: '/alarms/active' },
+  { label: 'Alarm History', path: '/alarms/history' },
+  { label: 'Alarm Rules', path: '/alarms/rules' },
+] as const;

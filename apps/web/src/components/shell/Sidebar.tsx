@@ -1,3 +1,5 @@
+import { alarmTabs } from '../../features/alarms/alarmNavigation';
+import { reportTabs } from '../../features/reports/reportNavigation';
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
@@ -138,13 +140,11 @@ export const Sidebar: React.FC = () => {
     const integrationsAllowed = state.status === 'authenticated' && canAccessIntegrations(state.user.role);
     const alarmGroup: NavGroup[] = alarmAccess.capabilities.includes('alarms.read') ? [{
       id: 'alarms', label: 'Alarms & Events', icon: Bell, path: '/alarms',
-      children: [{ label: 'Active Alarms', path: '/alarms/active' }, { label: 'Alarm History', path: '/alarms/history' },
-        { label: 'Alarm Rules', path: '/alarms/rules' }],
+      children: [...alarmTabs],
     }] : [];
     const reportGroup: NavGroup[] = reportAccess.info?.capabilities.includes('reports.read') ? [{
       id: 'reports', label: 'Reports', icon: FileText, path: '/reports',
-      children: [{ label: 'Report Library', path: '/reports/library' }, { label: 'Generated Reports', path: '/reports/generated' },
-        { label: 'Schedules', path: '/reports/schedules' }],
+      children: reportTabs(reportAccess.info.capabilities),
     }] : [];
     const adminChildren: NavChild[] = [];
     if (state.status === 'authenticated') {

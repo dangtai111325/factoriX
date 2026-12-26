@@ -1,3 +1,4 @@
+import { reportTabs, canOpenReportSchedules } from './reportNavigation';
 import { Checkbox as CheckboxControl, Select as SelectControl } from '../../components/common/FormControls';
 import { DataTable } from '../../components/common/DataTable';
 import { InlineNotice } from '../../components/common/InlineNotice';
@@ -21,8 +22,7 @@ export function ReportsLayout() {
   const { info, loading } = useReportAccess();
   if (loading) return <p className="py-2 text-[13px] text-fx-muted" role="status">Checking report access…</p>;
   if (!info?.capabilities.includes('reports.read')) return <Card title="Reports unavailable"><p>Report access is unavailable for this account or installation.</p></Card>;
-  const tabs = [{ path: '/reports/library', label: 'Report Library' }, { path: '/reports/generated', label: 'Generated Reports' },
-    { path: '/reports/schedules', label: 'Schedules' }];
+  const tabs = reportTabs(info.capabilities);
   return (
     <FeaturePage title="Reports" subtitle="Manage templates, generated reports and schedules." tabs={tabs}>
       <Outlet />
@@ -165,5 +165,10 @@ function Runs({ info }: { info: ReportInfo }) {
 }
 export function ReportLibraryPage() { const { info } = useReportAccess(); return info ? <Library info={info} /> : null; }
 export function ReportRunsPage() { const { info } = useReportAccess(); return info ? <Runs info={info} /> : null; }
-export function ReportSchedulesPage() { const { info } = useReportAccess(); return info ? <ReportSchedules info={info} /> : null; }
+export function ReportSchedulesPage() {
+  const { info } = useReportAccess();
+  if (!info) return null;
+  return canOpenReportSchedules(info.capabilities) ? <ReportSchedules info={info} /> :
+    <Card title="Schedules unavailable"><p>Schedule management requires additional permission.</p></Card>;
+}
 export function ReportsRoot() { return <Navigate to="/reports/library" replace />; }

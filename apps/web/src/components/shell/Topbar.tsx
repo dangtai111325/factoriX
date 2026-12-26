@@ -1,3 +1,4 @@
+import { routeBreadcrumb } from './routeBreadcrumbs';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -25,37 +26,6 @@ import { useModelSync } from './modelSync';
 import { api } from '../../api/client';
 import { timeAgo } from '../../lib/format';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
-
-const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
-  '/overview': { title: 'Overview' },
-  '/factory/structure': { group: 'Asset Model', title: 'Asset Hierarchy' },
-  '/factory/graph': { group: 'Asset Model', title: 'Knowledge Graph' },
-  '/assets/structure': { group: 'Asset Model', title: 'Asset Hierarchy' },
-  '/assets/graph': { group: 'Asset Model', title: 'Knowledge Graph' },
-  '/collector/connections': { group: 'Data Collector', title: 'Connections' },
-  '/collector/signals': { group: 'Data Collector', title: 'Signals' },
-  '/collector/add-data': { group: 'Data Collector', title: 'Add Data' },
-  '/models': { title: 'Data Models' },
-  '/dashboards': { title: 'Dashboard' },
-  '/historian': { group: 'Historian & Storage', title: 'Storage Management' },
-  '/historian/storage': { group: 'Historian & Storage', title: 'Storage Management' },
-  '/historian/historian': { group: 'Historian & Storage', title: 'Historian' },
-  '/edge/connection': { group: 'Edge', title: 'Center Connection' },
-  '/edge/instances': { group: 'Edge', title: 'Edge Instances' },
-  '/edge/sync': { group: 'Edge', title: 'Synchronization' },
-  '/alarms': { group: 'Operation', title: 'Alarms & Events' },
-  '/analytics': { group: 'Coming soon', title: 'Analytics' },
-  '/reports': { title: 'Reports' },
-  '/reports/library': { group: 'Reports', title: 'Report Library' },
-  '/reports/generated': { group: 'Reports', title: 'Generated Reports' },
-  '/reports/schedules': { group: 'Reports', title: 'Schedules' },
-  '/administration/health': { group: 'Administration', title: 'System Health' },
-  '/administration/settings': { group: 'Administration', title: 'System Settings' },
-  '/administration/users': { group: 'Administration', title: 'Users & Roles' },
-  '/administration/audit': { group: 'Administration', title: 'Audit Log' },
-  '/administration/software-updates': { group: 'Administration', title: 'Software Updates' },
-  '/administration': { group: 'Administration', title: 'Administration' },
-};
 
 /** How many activity rows the bell popover lists. */
 const BELL_LIMIT = 8;
@@ -108,54 +78,7 @@ export const Topbar: React.FC = () => {
       ? state.user.full_name || state.user.login
       : 'Administrator';
 
-  // Breadcrumbs
-  const breadcrumb = useMemo(() => {
-    const matched = ROUTE_BREADCRUMBS[location.pathname];
-    if (matched) return matched;
-    if (location.pathname.startsWith('/factory/structure') || location.pathname.startsWith('/assets/structure')) {
-      return { group: 'Asset Model', title: 'Asset Hierarchy' };
-    }
-    if (location.pathname.startsWith('/factory/graph') || location.pathname.startsWith('/assets/graph')) {
-      return { group: 'Asset Model', title: 'Knowledge Graph' };
-    }
-    if (location.pathname.startsWith('/factory/') || location.pathname.startsWith('/assets/')) {
-      return { group: 'Asset Model', title: 'Asset Hierarchy' };
-    }
-    if (location.pathname.startsWith('/edge/instances')) {
-      return { group: 'Edge', title: 'Edge Instances' };
-    }
-    if (location.pathname.startsWith('/edge/sync')) {
-      return { group: 'Edge', title: 'Synchronization' };
-    }
-    if (location.pathname.startsWith('/edge/connection')) {
-      return { group: 'Edge', title: 'Center Connection' };
-    }
-    if (location.pathname.startsWith('/collector/signals')) {
-      return { group: 'Data Collector', title: 'Signals' };
-    }
-    if (location.pathname.startsWith('/collector/connections')) {
-      return { group: 'Data Collector', title: 'Connections' };
-    }
-    if (location.pathname.startsWith('/models')) {
-      return { title: 'Data Models' };
-    }
-    if (location.pathname.endsWith('/edit') && location.pathname.startsWith('/dashboards/')) {
-      return { group: 'Dashboard', title: 'Studio' };
-    }
-    if (location.pathname.startsWith('/dashboards/')) {
-      return { group: 'Dashboard', title: 'View' };
-    }
-    if (location.pathname.startsWith('/historian/storage')) {
-      return { group: 'Historian & Storage', title: 'Storage Management' };
-    }
-    if (location.pathname.startsWith('/historian')) {
-      return { group: 'Historian & Storage', title: 'Historian' };
-    }
-    if (location.pathname.startsWith('/administration')) {
-      return { group: 'Administration', title: 'Administration' };
-    }
-    return { title: 'FactoriX' };
-  }, [location.pathname]);
+  const breadcrumb = routeBreadcrumb(location.pathname);
 
   // Sites (used for offline edge banner label)
   const sites = useMemo(() => {
