@@ -36,6 +36,8 @@
 
 Dùng **List** để so sánh nhiều mục theo hàng hoặc **Grid** để xem từng thẻ. Nút đang chọn được tô nền. **Data Models**, **Connections** và **Edge Instances** mở ở dạng danh sách lần đầu. Tab **Dashboards** trong **Dashboard** mở ở dạng lưới. Trình duyệt nhớ riêng lựa chọn của từng danh mục trên máy chủ hiện tại khi cho phép lưu tùy chọn. Việc chuyển bố cục giữ nguyên bộ lọc và trang đang xem, không thay đổi quyền truy cập.
 
+Quản trị viên có thể **Pause** một Model thuộc máy hiện tại rồi chọn **Archive…** và xác nhận **Archive model**. Khi còn nơi tham chiếu, hãy kiểm tra thông báo và xử lý trước. Thao tác này bỏ Model khỏi danh mục đang dùng, xóa trạng thái mới nhất và không có nút hoàn tác. Hệ thống có thể dọn dữ liệu lưu trữ theo thời hạn cấu hình, mặc định 30 ngày. Nút **Delete** chỉ xuất hiện khi được cấp quyền xóa vĩnh viễn.
+
 Trong **Data Models**, thẻ hiển thị bản xem trước dữ liệu của Model. Mở Model để xem nội dung và mẫu gần đây. Mục **Fields** ban đầu thu gọn. Bấm **Show mappings and rules** hoặc dùng phím Enter hay Space khi đang chọn tiêu đề để xem các trường, quy tắc, hàm và phép tính. Bấm lại để thu gọn. Các thông báo lỗi ở phần dữ liệu trực tiếp vẫn hiển thị khi thu gọn.
 
 ## Model, lịch sử và dashboard
@@ -141,7 +143,7 @@ Mở **Data Inspector** ở bảng Signals, **ƒx · Calculation** sau khi mở 
 
 Trong **Calculation**, kiểm tra evaluation ID và revision. Với Model tổng hợp nhiều Edge, bảng input và biểu thức thay số dùng các giá trị evaluator đã lưu cùng kết quả. Ngày giờ thu và trạng thái giải thích vì sao một input thiếu. Khi chỉ giữ output hoặc quyền nguồn đã thay đổi, drawer giới hạn phần bằng chứng tương ứng.
 
-**Knowledge Graph** mở sẵn cây tài sản theo quyền. Bấm **Signals** trên Zone, Line, Machine hoặc bất kỳ tài sản có tín hiệu để mở nhóm và đọc giá trị. Bấm lại để thu gọn. Từ chi tiết **Signals**, chọn **View in graph** để tới đúng tài sản và xem tín hiệu được tô sáng ở đầu danh sách. Tìm thiết bị rồi nhấn Enter để định vị, chọn **Focus here** để thu hẹp phạm vi và **Back** để trở lại. Dùng **Source details** và **Diagnostics** trong **Overview** của Data Inspector để kiểm nguồn và độ trễ.
+**Knowledge Graph** mở sẵn cây tài sản theo quyền. Các nhánh nằm theo hàng, mỗi cấp tài sản ở một cột. Với cây lớn, dùng bản đồ nhỏ để di chuyển hoặc **Fit the graph** để xem toàn cảnh. Kéo thả để đổi chỗ trên màn hình. **Reset layout** đưa các nút về vị trí tự động. Bấm **Signals** trên Zone, Line, Machine hoặc bất kỳ tài sản có tín hiệu để mở nhóm và đọc giá trị. Bấm lại để thu gọn. Từ chi tiết **Signals**, chọn **View in graph** để tới đúng tài sản và xem tín hiệu được tô sáng ở đầu danh sách. Tìm thiết bị rồi nhấn Enter để định vị, chọn **Focus here** để thu hẹp phạm vi và **Back** để trở lại. Dùng **Source details** và **Diagnostics** trong **Overview** của Data Inspector để kiểm nguồn và độ trễ.
 
 Trong **Alarms & Events**, mở **Alarm History** từ **Active Alarms**. Quy tắc ở **Alarm Rules**. Trong **Reports**, tài khoản có quyền lập lịch mở **Schedules** từ **Report Library**. Các tệp đã tạo nằm ở **Generated Reports**. Khi tải PDF hoặc CSV, máy chủ kiểm lại quyền và phiên sau khi đọc tệp.
 

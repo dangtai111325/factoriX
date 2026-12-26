@@ -94,6 +94,13 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
         require_permanent_delete()
         return await DM.delete_model(session, tenant_id, actor, parse_uuid(model_id), correlation_id(request), version=version)
 
+    @router.post("/{model_id}/archive")
+    async def archive(model_id: str, body: DM.ArchiveIn, request: Request,
+                      principal: dict[str, Any] = Depends(admin),
+                      session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
+        tenant_id, actor = ids(principal)
+        return await DM.archive_model(session, tenant_id, actor, parse_uuid(model_id), body, correlation_id(request))
+
     @router.post("/{model_id}/pause")
     async def pause(model_id: str, request: Request, body: DM.StateChangeIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)

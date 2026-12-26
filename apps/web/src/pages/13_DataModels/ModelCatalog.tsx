@@ -1,7 +1,7 @@
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 // Catalog of Data Models: a grid of cards with a live mini preview, search and filters.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Boxes, Clock, Copy, CopyPlus, EllipsisVertical, Pause, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Archive, AlertTriangle, Boxes, Clock, Copy, CopyPlus, EllipsisVertical, Pause, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { SearchField } from '../../components/common/SearchPicker';
 import { DataTable, TablePagination, type TableColumn } from '../../components/common/DataTable';
@@ -17,6 +17,7 @@ export interface CardActions {
   duplicate?: (m: ModelListItem) => void;
   duplicateToMachines?: (m: ModelListItem) => void;
   toggleRunning?: (m: ModelListItem) => void;
+  archive?: (m: ModelListItem) => void;
   remove?: (m: ModelListItem) => void;
 }
 
@@ -98,6 +99,8 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
       onSelect: () => actions.toggleRunning?.(model),
       separator: true,
     }] : []),
+    ...(actions.archive && !running ? [{ key: 'archive', label: 'Archive…', disabled: busy,
+      icon: <Archive size={14} />, onSelect: () => actions.archive?.(model) }] : []),
     ...(actions.remove ? [{ key: 'del', label: 'Delete…', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onSelect: () => actions.remove?.(model), separator: true }] : []),
   ];
 
@@ -203,6 +206,8 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
         {actions.duplicate && <Button size="sm" variant="ghost" onClick={() => actions.duplicate?.(model)}>Duplicate</Button>}
         {actions.duplicateToMachines && <Button size="sm" variant="ghost" onClick={() => actions.duplicateToMachines?.(model)}>Resources</Button>}
         {actions.toggleRunning && <Button size="sm" variant="outline" disabled={busyIds.has(model.id)} onClick={() => actions.toggleRunning?.(model)}>{running ? 'Pause' : 'Resume'}</Button>}
+        {actions.archive && !running && <Button size="sm" variant="outline" disabled={busyIds.has(model.id)}
+          onClick={() => actions.archive?.(model)}>Archive…</Button>}
         {actions.remove && <Button size="sm" variant="danger" onClick={() => actions.remove?.(model)}>Delete</Button>}
       </div>;
     } },

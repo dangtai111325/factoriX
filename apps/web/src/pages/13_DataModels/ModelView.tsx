@@ -4,7 +4,7 @@ import { InspectAction } from '../../features/dataSources/InspectAction';
 import { TableFrame } from '../../components/common/DataTable';
 // Model detail, field quality, snapshot history and configured links.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
+import { Archive, AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { errorText, getModel, getSnapshots } from './api';
 import { useCatalogSync } from '../../lib/catalogSync';
@@ -30,10 +30,11 @@ interface Props {
   onDuplicate?: (m: ModelListItem) => void;
   onDuplicateToMachines?: (m: ModelListItem) => void;
   onToggleRunning?: (m: ModelListItem) => void;
+  onArchive?: (m: ModelListItem) => void;
   onDelete?: (m: ModelListItem) => void;
 }
 
-export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, busy, onBack, onEdit, onDuplicate, onDuplicateToMachines, onToggleRunning, onDelete }) => {
+export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, busy, onBack, onEdit, onDuplicate, onDuplicateToMachines, onToggleRunning, onArchive, onDelete }) => {
   const [detail, setDetail] = useState<ModelDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldsOpen, setFieldsOpen] = useState(false);
@@ -190,6 +191,8 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
             {onDuplicateToMachines && <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines?.(info)}>
               Duplicate to resources…
             </Button>}
+            {onArchive && !running && <Button size="sm" variant="outline" icon={<Archive size={14} />} disabled={busy}
+              onClick={() => onArchive(info)}>Archive…</Button>}
             {onDelete && <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => onDelete(info)}>
               Delete
             </Button>}

@@ -96,6 +96,7 @@ POST /api/v1/data-models/validate
 DELETE /api/v1/data-models/{model_id}
 GET /api/v1/data-models/{model_id}
 PATCH /api/v1/data-models/{model_id}
+POST /api/v1/data-models/{model_id}/archive
 POST /api/v1/data-models/{model_id}/duplicate
 GET /api/v1/data-models/{model_id}/latest
 POST /api/v1/data-models/{model_id}/pause

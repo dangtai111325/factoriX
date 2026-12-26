@@ -58,3 +58,7 @@ Signal engineering units are optional operator metadata. A new strict summary re
 ## Catalog and Fields
 
 The default list and the live preview grid use the same paginated summaries and selection. Switching views does not reset the page. The Fields disclosure starts collapsed for each newly opened model. Expand it before inspecting rules, functions or calculations. The evaluated body and its errors stay visible independently. Refreshing samples must not reset the disclosure.
+
+## Archive a paused model
+
+Only an Administrator can retire a single paused, locally owned model via `POST /api/v1/data-models/{model_id}/archive` with its current positive integer version. Check live references, publications, pending work and the [catalog integration tests](../../../apps/center/tests/integration/test_model_catalog_acceptance.py). A successful archive clears the active latest state and emits a tombstone. Existing retention rules apply to the archived object and its dependent records. Permanent deletion remains a separate capability and operation. The UI exposes no archive undo.

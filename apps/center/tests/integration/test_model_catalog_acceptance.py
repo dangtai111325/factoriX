@@ -1,4 +1,4 @@
-"""I01: deterministic bounded Data Models pages, with large definitions on migrated PG."""
+"""Data Model pages, field consumers and archive lifecycle on migrated PostgreSQL."""
 import json
 import os
 from uuid import uuid4
@@ -101,5 +101,75 @@ async def test_field_change_identifies_each_current_consumer_and_rename_preserve
             assert limited.value.status == 409 and limited.value.extra == {}
             assert "MES speed" not in limited.value.message
             assert (await run("SELECT version FROM output_groups WHERE id=:m")).scalar_one() == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_model_archive_preserves_history_and_blocks_live_consumers():
+    from factorix.modules.data_models import ArchiveIn, archive_model, delete_model
+    from factorix.platform.errors import AppError
+
+    tenant, actor, model, output = [uuid4() for _ in range(4)]
+    engine = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
+    try:
+        async with AsyncSession(engine) as session:
+            async def run(sql, **params):
+                return await session.execute(text(sql), dict(t=tenant, actor=actor, m=model, o=output, **params))
+
+            await run("INSERT INTO tenants(id,code,display_name,created_at) VALUES (:t,:code,'Test',now())", code=tenant.hex)
+            await run("""INSERT INTO admin_accounts(id,tenant_id,login,email,password_hash,created_at)
+                         VALUES (:actor,:t,:code,:email,'unused',now())""",
+                      code=tenant.hex, email=f"{tenant.hex}@example.invalid")
+            inst = (await run("""INSERT INTO installation_profile(singleton_id,installation_id,role,display_name)
+                VALUES (1,:i,'EDGE','test') ON CONFLICT(singleton_id) DO UPDATE SET role=installation_profile.role
+                RETURNING installation_id""", i=uuid4())).scalar_one()
+            spec = {"version": 2, "root": {"type": "object", "children": [
+                {"type": "field", "id": "stable", "key": "speed", "value_type": "float", "mode": "rule", "expr": "7"}
+            ]}}
+            await run("""INSERT INTO output_groups(id,tenant_id,key,display_name,topic_template,projection_policy_json,
+                         version,status,kind,emit_policy_json,created_at,updated_at,spec_json,sample_ms,state,description)
+                         VALUES (:m,:t,'m','Model','','{}',1,'ACTIVE','STATE','{}',now(),now(),CAST(:spec AS jsonb),
+                                 1000,'RUNNING','')""", spec=json.dumps(spec))
+            point = (await run("SELECT point_id FROM integration_model_fields WHERE model_id=:m AND active")).scalar_one()
+
+            async def archive(version=1):
+                return await archive_model(session, tenant, actor, model, ArchiveIn(version=version), "archive-test")
+
+            with pytest.raises(AppError) as running:
+                await archive()
+            assert running.value.code == "MODEL_NOT_PAUSED"
+            await run("UPDATE output_groups SET state='PAUSED',version=2 WHERE id=:m")
+            with pytest.raises(AppError) as stale:
+                await archive()
+            assert stale.value.code == "VERSION_CONFLICT"
+            await run("INSERT INTO model_snapshots(group_id,tenant_id,sampled_at,body_text) VALUES (:m,:t,now(),'{}')")
+            await run("""INSERT INTO output_deliveries(id,tenant_id,group_id,event_uid,payload_json,status,created_at)
+                         VALUES (:id,:t,:m,'example','{}','QUEUED',now())""", id=uuid4())
+            await run("""INSERT INTO integration_outputs(id,tenant_id,installation_id,name,kind,endpoint,topic,
+                         scope_json,point_ids,trigger,interval_ms,state,qos)
+                         VALUES (:o,:t,:i,'Speed','mqtt','mqtts://fixture.invalid','test/output','{}',
+                                 ARRAY[CAST(:p AS uuid)],'change',1000,'PAUSED',1)""", i=inst, p=point)
+            await run("""INSERT INTO integration_model_publications(tenant_id,model_id,field_id,schema_revision)
+                         VALUES (:t,:m,:p,2)""", p=point)
+            with pytest.raises(AppError) as blocked:
+                await archive(2)
+            assert blocked.value.code == "ARCHIVE_BLOCKED"
+            for label in ("Unfinished output deliveries", "Field publications", "Integration outputs"):
+                assert label in blocked.value.message
+            await run("UPDATE output_deliveries SET status='SENT' WHERE group_id=:m")
+            await run("UPDATE integration_outputs SET state='REVOKED' WHERE id=:o")
+            await run("DELETE FROM integration_model_publications WHERE model_id=:m")
+            with pytest.raises(AppError) as permanent:
+                await delete_model(session, tenant, actor, model, "delete-test", version=2)
+            assert permanent.value.code == "DELETE_BLOCKED"
+            assert await archive(2) == {"id": str(model), "status": "ARCHIVED"}
+            stored = await run("SELECT status,version,archived_at IS NOT NULL FROM output_groups WHERE id=:m")
+            assert stored.one() == ("ARCHIVED", 3, True)
+            assert (await run("SELECT body_text FROM model_snapshots WHERE group_id=:m")).scalar_one() == "{}"
+            assert (await run("SELECT status FROM output_deliveries WHERE group_id=:m")).scalar_one() == "SENT"
+            assert not (await run("SELECT active FROM integration_model_fields WHERE point_id=:p", p=point)).scalar_one()
+            assert (await run("SELECT operation FROM replica_catalog_changes WHERE entity_id=:m")).scalar_one() == "TOMBSTONE"
+            await session.rollback()
     finally:
         await engine.dispose()

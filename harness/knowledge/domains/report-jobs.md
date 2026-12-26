@@ -34,3 +34,5 @@ Inspect REPORT_SCHEDULE_SKIPPED and REPORT_SCHEDULE_CAUGHT_UP in the audit log a
 Latest-only data cannot establish historical coverage. A completed run alone does not make its private artifact downloadable by an application.
 
 [Edge–Center acceptance runbook](../../runbooks/edge-center-acceptance.md) · [Verification runbook](../../runbooks/verification.md)
+
+Open Schedules from Report Library when permitted. Generated Reports is the second sidebar destination. Before releasing a file, verify the current actor, source authorization and session again after the artifact read. Cover revocation during rendering and download with [report integration tests](../../../apps/center/tests/integration/test_reports.py).

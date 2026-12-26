@@ -269,6 +269,10 @@ export async function updateModel(id: string, version: number, body: ModelWrite,
   return normDetail(await api<Raw>(`${BASE}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ ...body, version }), signal }));
 }
 
+export async function archiveModel(id: string, version: number): Promise<void> {
+  await api(`${BASE}/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({ version }) });
+}
+
 export async function deleteModel(id: string, version?: number): Promise<void> {
   await api(`${BASE}/${encodeURIComponent(id)}${version ? `?version=${version}` : ''}`, { method: 'DELETE' });
 }

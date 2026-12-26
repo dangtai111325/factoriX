@@ -7,7 +7,7 @@ import { ActionToast, useActionToast } from '../../components/common/ActionToast
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { once } from '../../lib/useSubmit';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
-import { deleteModel, errorText, setRunning, initialModelQuery, matchingModels } from './api';
+import { archiveModel, deleteModel, errorText, setRunning, initialModelQuery, matchingModels } from './api';
 import { DuplicateDialog, DuplicateToMachinesDialog } from './DuplicateDialogs';
 import { useModelList } from './hooks';
 import { BulkActions, CardActions, ModelCatalog } from './ModelCatalog';
@@ -34,8 +34,9 @@ export const DataModelsPage: React.FC = () => {
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [bulkOp, setBulkOp] = useState<{ kind: 'pause' | 'resume' | 'delete'; models: ModelListItem[] } | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  const [toDelete, setToDelete] = useState<ModelListItem | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<{ kind: 'archive' | 'delete'; model: ModelListItem } | null>(null);
+  const archiving = removal?.kind === 'archive';
+  const [removalError, setRemovalError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [refreshToken, setRefreshToken] = useState(0);
 
@@ -90,9 +91,13 @@ export const DataModelsPage: React.FC = () => {
     duplicate: access.canConfigure ? setDup : undefined,
     duplicateToMachines: access.canConfigure ? (m) => setDupMachines([m]) : undefined,
     toggleRunning: access.canOperate ? (m) => void toggleRunning(m) : undefined,
+    archive: access.canArchive ? (model) => {
+      setRemovalError(null);
+      setRemoval({ kind: 'archive', model });
+    } : undefined,
     remove: access.canDelete ? (m) => {
-      setDeleteError(null);
-      setToDelete(m);
+      setRemovalError(null);
+      setRemoval({ kind: 'delete', model: m });
     } : undefined,
   };
 
@@ -178,6 +183,7 @@ export const DataModelsPage: React.FC = () => {
           onDuplicate={access.canConfigure ? setDup : undefined}
           onDuplicateToMachines={actions.duplicateToMachines}
           onToggleRunning={actions.toggleRunning}
+          onArchive={actions.archive}
           onDelete={actions.remove}
         />
       ) : (
@@ -222,28 +228,32 @@ export const DataModelsPage: React.FC = () => {
         }}
       />
       <ConfirmDialog
-        isOpen={access.canDelete && Boolean(toDelete)}
-        title={`Delete “${toDelete?.name || ''}”?`}
-        message="Permanently deletes the model if it has no retained dependencies. Signals, resources and stored history are not deleted."
-        confirmLabel="Delete model"
-        busyLabel="Deleting…"
-        error={deleteError}
-        onCancel={() => setToDelete(null)}
+        isOpen={Boolean(removal) && (archiving ? access.canArchive : access.canDelete)}
+        title={`${archiving ? 'Archive' : 'Delete'} “${removal?.model.name || ''}”?`}
+        variant={archiving ? 'warning' : 'danger'}
+        message={archiving
+          ? 'Removes this paused model and its latest state from the active catalog. Archived data may be permanently removed under the installation’s retention policy. You cannot undo this here.'
+          : 'Permanently deletes the model if it has no retained dependencies. Signals, resources and stored history are not deleted.'}
+        confirmLabel={archiving ? 'Archive model' : 'Delete model'}
+        busyLabel={archiving ? 'Archiving…' : 'Deleting…'}
+        error={removalError}
+        onCancel={() => setRemoval(null)}
         onConfirm={async () => {
-          if (!toDelete) return;
-          setDeleteError(null);
+          if (!removal) return;
+          const { id, name, version } = removal.model;
+          setRemovalError(null);
           try {
-            await once(`dm-del:${toDelete.id}`, () => deleteModel(toDelete.id, toDelete.version));
-            const name = toDelete.name;
-            const id = toDelete.id;
-            setToDelete(null);
-            list.setModels((prev) => prev.filter((m) => m.id !== id));
+            await once(`dm-remove:${id}`, () => archiving ? archiveModel(id, version) : deleteModel(id, version));
+            setRemoval(null);
+            selectionCache.current.delete(id);
+            setSelection(prev => { const next = new Set(prev); next.delete(id); return next; });
+            list.setModels(prev => prev.filter(m => m.id !== id));
             void list.reload(true);
             notifyCatalogChanged('data_models');
-            show({ message: `Deleted “${name}”.`, tone: 'success' });
+            show({ message: `${archiving ? 'Archived' : 'Deleted'} “${name}”.`, tone: 'success' });
             if (modelParam === id || editParam === id) go({});
           } catch (err) {
-            setDeleteError(errorText(err, 'Could not delete the model.'));
+            setRemovalError(errorText(err, archiving ? 'Could not archive the model.' : 'Could not delete the model.'));
           }
         }}
       />

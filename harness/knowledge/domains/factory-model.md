@@ -72,3 +72,5 @@ Model explanation uses the committed evaluation ID, schema revision and epoch. F
 - [Model identity tests](../../../apps/center/tests/integration/test_data_api_model_identity.py) distinguish ordinary metadata from onward grants.
 - [Strict evaluation tests](../../../apps/center/tests/unit/test_source_evaluation_explanation.py) exercise missing inputs and mismatched owners.
 - [Asset view tests](../../../apps/web/tests/assetView.test.ts) check wide hierarchies, focus and signal ownership.
+
+[Asset layout](../../../apps/web/src/pages/04_KnowledgeGraph/assetLayout.ts) arranges the hierarchy in separate subtree bands. A dragged position survives signal expansion until reset. Cross-links never define a parent. Test the [layout invariants](../../../apps/web/tests/assetLayout.test.ts) and [viewport](../../../apps/web/tests/graphMatchView.test.ts) separately from storage diagrams.

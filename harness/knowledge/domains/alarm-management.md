@@ -28,3 +28,5 @@ The bell and Alarm summary widget use the same scoped counts. A rule remains tie
 A replicated incident retains its owner. Investigate owner-side event history before interpreting a delayed Center copy.
 
 [Edge–Center acceptance runbook](../../runbooks/edge-center-acceptance.md) · [Verification runbook](../../runbooks/verification.md)
+
+The sidebar offers Active Alarms and Alarm Rules. Open Alarm History from Active Alarms. The history URL and incident links remain directly accessible under the same read permission.

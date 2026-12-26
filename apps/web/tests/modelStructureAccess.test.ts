@@ -16,7 +16,7 @@ const center = {
 test('viewers can inspect models and structure on either installation', () => {
   for (const installation of [edge, center]) {
     assert.deepEqual(modelAccess(['metadata.read'], installation), {
-      canRead: true, canConfigure: false, canOperate: false, canDelete: false,
+      canRead: true, canConfigure: false, canOperate: false, canArchive: false, canDelete: false,
     });
     assert.deepEqual(structureAccess(['metadata.read'], installation), {
       canRead: true, canConfigure: false, canDelete: false, canImport: false,
@@ -28,7 +28,7 @@ test('viewers can inspect models and structure on either installation', () => {
 test('operators can pause or resume models without editing models or resources', () => {
   const permissions = ['metadata.read', 'models.operate'];
   assert.deepEqual(modelAccess(permissions, edge), {
-    canRead: true, canConfigure: false, canOperate: true, canDelete: false,
+    canRead: true, canConfigure: false, canOperate: true, canArchive: false, canDelete: false,
   });
   assert.equal(structureAccess(permissions, edge).canConfigure, false);
 });
@@ -60,4 +60,14 @@ test('missing permissions and installation capabilities fail closed', () => {
   }).canConfigure, false);
   assert.equal(structureAccess(['metadata.read', 'fleet.write'], center).canAttachEdge, true);
   assert.equal(structureAccess(['metadata.read', 'fleet.write'], edge).canAttachEdge, false);
+});
+
+test('only an administrator can archive an owned model independently of permanent deletion', () => {
+  const permissions = ['metadata.read', 'models.write'];
+  for (const installation of [edge, center]) {
+    assert.equal(modelAccess(permissions, installation).canArchive, false);
+    const access = modelAccess([...permissions, 'admin.system'], { ...installation, can_permanent_delete: false });
+    assert.equal(access.canArchive, true);
+    assert.equal(access.canDelete, false);
+  }
 });

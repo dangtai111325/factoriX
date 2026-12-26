@@ -318,6 +318,7 @@ _add(
 # Issuing an external credential or previewing its grant requires system administration.
 _add(
     ADMIN_SYSTEM,
+    "POST /api/v1/data-models/{model_id}/archive",
     "GET /api/v1/integrations/metrics",
     "GET /api/v1/integrations/outputs",
     "POST /api/v1/integrations/outputs",
