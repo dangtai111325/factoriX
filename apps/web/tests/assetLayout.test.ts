@@ -25,6 +25,7 @@ test('sibling subtrees occupy disjoint rows and wires stay in order in every col
   }
   const placed = assetLayout(nodes, edges, new Map());
   assert.deepEqual(placed, assetLayout(nodes, edges, new Map()));
+  assert.equal(Math.abs(placed[0].position.y), 56);
   const pos = new Map(placed.map(n => [n.id, n.position]));
   for (const a of placed) for (const b of placed) {
     if (a.id !== b.id && a.position.x === b.position.x) assert.ok(Math.abs(a.position.y - b.position.y) >= 112);

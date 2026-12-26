@@ -1024,6 +1024,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             {showMiniMap && (
               <MiniMap
                 position="top-right"
+                style={{ width: 142, height: 100 }}
                 pannable
                 zoomable
                 ariaLabel="Overview map"
@@ -1038,7 +1039,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             )}
           </ReactFlow>
 
-          <div className="absolute bottom-3 left-14 bg-white/95 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-[#E2E8F0] shadow-sm flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#475569] pointer-events-none">
+          <div className="absolute bottom-3 left-14 right-2 w-fit bg-white/95 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-[#E2E8F0] shadow-sm flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#475569] pointer-events-none">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded bg-[#64748B]" />
               Resource (contains)

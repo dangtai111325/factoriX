@@ -906,7 +906,7 @@ async def archive_model(session: AsyncSession, tenant_id: UUID, actor: UUID, mod
         UNION ALL SELECT 'Report templates' WHERE EXISTS (
             SELECT FROM report_templates t WHERE t.tenant_id=:tenant AND (
                 t.spec::text ILIKE :needle OR EXISTS (
-                    SELECT FROM fields WHERE t.spec::text ILIKE '%' || point_id::text || '%'
+                    SELECT FROM fields WHERE strpos(lower(CAST(t.spec AS text)), CAST(point_id AS text)) > 0
                 )
             )
         )

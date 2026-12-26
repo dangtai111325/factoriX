@@ -382,7 +382,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
           ))}
         </div>
       ) : loaded && pageInfo.total === 0 ? (
-        <EmptyState onCreate={onCreate} />
+        <EmptyState />
       ) : filtered.length === 0 ? (
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>
       ) : (
@@ -400,7 +400,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   );
 };
 
-const EmptyState: React.FC<{ onCreate?: () => void }> = ({ onCreate }) => (
+const EmptyState: React.FC = () => (
   <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
     <div className="max-w-3xl mx-auto">
       <div>
@@ -408,9 +408,6 @@ const EmptyState: React.FC<{ onCreate?: () => void }> = ({ onCreate }) => (
           <Boxes className="w-6 h-6" />
         </div>
         <h2 className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
-        {onCreate && <Button className="mt-5" variant="primary" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
-          Create model
-        </Button>}
       </div>
     </div>
   </div>
