@@ -8,6 +8,8 @@ Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn h
 
 ## Mục lục
 
+- [Đọc dữ liệu, cấp quyền ứng dụng, chuyển sự kiện và đối soát báo cáo](tich-hop-du-lieu.md)
+
 - [0. Quickstart từ hệ thống trống](#0-quickstart-từ-hệ-thống-trống)
 - [1. Kiến trúc và Overview](#1-kiến-trúc-và-overview)
 - [2. Cây tài sản](#2-cây-tài-sản)
@@ -173,7 +175,7 @@ Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá tr�
 1. Vào `Data Models`, tạo model. Ở **`Basics`** đặt tên, mô tả và tài nguyên/ngữ cảnh phù hợp. Chọn một máy vừa có Signal để thử nhanh.
 2. Ở **`Body`**, xây cấu trúc trường, đặt tên, kiểu và đơn vị. Với một field nhiệt độ, gắn trực tiếp tín hiệu hoặc khai báo rule tính giá trị; giữ đúng kiểu mà widget/recorder cần.
 3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[AA10-01].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
-4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Mục `Outputs` hiển thị `Coming soon`; không dùng mục này để cấu hình xuất MQTT/REST.
+4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Để chuyển kết quả, mở [Integrations](tich-hop-du-lieu.md) và kiểm tra quyền của từng trường đầu ra.
 5. Dùng `Duplicate` để tạo bản sao, hoặc `Duplicate to resources…` để tái sử dụng model cho nhiều tài nguyên. Kiểm tra nguồn tham chiếu đã được ánh xạ đúng cho từng tài nguyên; tài nguyên thiếu tín hiệu tương ứng phải được cấu hình trước.
 
 ![Danh sách Data Models](images/14-models-list.png)

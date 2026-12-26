@@ -77,13 +77,13 @@ Bấm ngôi sao để ghim. Chọn **Favorites** để dùng lại hoặc **Rece
 
 Chọn cổng trên thiết bị khi vẽ đường nối. Kiểm tra đầu nối sau khi xoay hoặc thay đổi kích thước. Khi nguồn mất dữ liệu, BAD hoặc Stale, ký hiệu dừng chuyển động. Xem chất lượng và thời gian của nguồn trước khi diễn giải số đo. Ký hiệu dùng cho hiển thị và không gửi lệnh về thiết bị.
 
-## Edge, đồng bộ và mục chưa khả dụng
+## Edge, đồng bộ và cập nhật
 
 Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
 
 - **Center Connection**: **Refresh** cập nhật trạng thái; **Rename** sửa tên workspace, không thay installation ID. **Copy TLS fingerprint** sao chép dấu vân tay để xác minh trên Center, không sao chép khóa riêng. Khi **Unpaired**, Edge vẫn thu/lưu độc lập; không coi là lỗi nếu triển khai standalone. [Quy trình ghép cặp và chọn phạm vi](README.md#7-edge-và-center).
 - **Synchronization**: **Policies** xem phạm vi, **Open Center Connection** về màn hình ghép; **Progress** xem Stream Queues và checkpoint Received/Applied/Next Send; **Backfill** yêu cầu chỉ rõ biểu diễn lịch sử và phạm vi nguồn, cân nhắc tải/trùng thời gian; **Sync Health** dùng để chẩn đoán. **Run Sync Now** điều phối gửi dữ liệu theo cấu hình hiện tại, không phải nút xem thử; kiểm đúng peer/phạm vi và quyền trước khi dùng. **Refresh** chỉ đọc lại tiến độ.
-- **Software Updates** cho phép quản trị viên kiểm tra và phê duyệt cập nhật trên từng bản cài có Agent. Xem [hướng dẫn và xử lý lỗi](README.md#software-updates). Các mục có nhãn **Soon** (General Settings, Users & Roles, Integrations, Audit Log, nhóm Alarms & Events, Analytics, Reports) là trang giới thiệu dự kiến trong giao diện đã khảo sát; không làm theo mô tả dự kiến như thể có nút vận hành. Quyền và menu thực tế có thể khác ở bản khác.
+- **Software Updates** cho phép quản trị viên kiểm tra và phê duyệt cập nhật trên từng bản cài có Agent. Xem [hướng dẫn và xử lý lỗi](README.md#software-updates). Các chức năng quản trị và tích hợp hiển thị theo quyền. Xem [cách cấp quyền và kiểm tra đầu ra](tich-hop-du-lieu.md).
 
 ### Đối chiếu phiên bản trong Software Updates
 
@@ -121,7 +121,7 @@ Browser timing capture trong System Settings chỉ dùng khi được phép th�
 
 ### Chọn nguồn và kiểm tra một giá trị
 
-Trong **Browse source catalog**, gõ tên Edge, khu vực, máy hoặc trường. Ví dụ, `dong bac nhiet do` tìm được “Đông Bắc” và “Nhiệt độ”. Đọc cả tên origin và đường dẫn thiết bị trước khi chọn hai điểm cùng tên. Dùng bộ lọc kiểu dữ liệu, giao thức, chất lượng hoặc lịch sử khi cần. **Show more** tải trang kế tiếp. Nút **Choose** kiểm lại ID, phiên bản, kiểu và đơn vị trên máy chủ. Nếu nguồn thay đổi hoặc bị thu hồi, hãy tải lại và chọn lại trong phạm vi hiện tại.
+Trong **Browse source catalog**, gõ tên Edge, khu vực, máy hoặc trường. Ví dụ, `dong bac nhiet do` tìm được “Đông Bắc” và “Nhiệt độ”. Đọc cả tên origin và đường dẫn thiết bị trước khi chọn hai điểm cùng tên. Dùng bộ lọc kiểu dữ liệu, giao thức, chất lượng hoặc lịch sử khi cần. **Next page** tải thêm một trang. Trong đợt gán nhiều nguồn cho widget, **Select this page** chọn các dòng trên trang đang mở; **Select all matching** đọc hết kết quả cùng bộ lọc và giữ nguyên lựa chọn cũ nếu vượt giới hạn. Nút **Choose** kiểm lại ID, phiên bản, kiểu và đơn vị trên máy chủ. Nếu nguồn thay đổi hoặc bị thu hồi, hãy tải lại và chọn lại trong phạm vi hiện tại.
 
 Mở **Data Inspector** ở bảng Signals, **ƒx · Calculation** trong bảng Fields của Data Models, hoặc **Inspect** ở picker hay Dashboard. **History** đọc tối đa 100 mẫu trong giờ vừa qua từ Historian theo quyền hiện tại. **Diagnostics** hiển thị thời gian thu, thời gian nhận và độ trễ khi máy chủ có bằng chứng. **Functions** trong bảng Fields lấy danh mục hàm từ máy chủ đang phục vụ.
 
