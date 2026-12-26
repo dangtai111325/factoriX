@@ -27,20 +27,210 @@ import { api } from '../../api/client';
 import { timeAgo } from '../../lib/format';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
 
+/** Account and navigation controls are shared even when operational metadata is unavailable. */
+export function ConsoleHeader({ indicator, children }: { indicator?: React.ReactNode; children?: React.ReactNode }) {
+  const location = useLocation();
+  const { state, signOut } = useAuth();
+  const { profile } = useInstallation();
+  const navOpen = useSidebarOpen();
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+  const operatorName =
+    state.status === 'authenticated'
+      ? state.user.full_name || state.user.login
+      : 'Account';
+  const operatorRole = state.status === 'authenticated'
+    ? state.user.role_label || state.user.role || 'Unknown'
+    : '';
+
+  const breadcrumb = routeBreadcrumb(location.pathname);
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+  // R4-UI-01: Esc closes the open menu and returns focus to its button.
+  const userMenuButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setUserMenuOpen(false);
+      userMenuButtonRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [userMenuOpen]);
+
+  // Toast timer
+  useEffect(() => {
+    if (!toastMessage) return;
+    const t = setTimeout(() => setToastMessage(null), 3000);
+    return () => clearTimeout(t);
+  }, [toastMessage]);
+
+  return (
+    <>
+      <header className="fx-topbar select-none relative z-30">
+        {/* Left: Breadcrumbs & Site Selector */}
+        <div className="flex items-center gap-2 md:gap-3 min-w-0">
+          {/* R3-UI-01: hamburger for the off-canvas navigation below 768 px. */}
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className="md:hidden -ml-1 p-2 rounded-lg text-[#334568] hover:bg-[#F1F5FA] shrink-0"
+            aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
+            aria-controls="fx-main-navigation"
+            aria-expanded={navOpen}
+          >
+            <Menu className="w-5 h-5" aria-hidden="true" />
+          </button>
+          {/* Breadcrumbs */}
+          <div className="flex items-center gap-2 text-[13px] text-fx-muted min-w-0">
+            {breadcrumb.group && (
+              <>
+                <span className="hidden md:inline font-medium text-[#475569] whitespace-nowrap">{breadcrumb.group}</span>
+                <span className="hidden md:inline text-[#CBD5E1]">›</span>
+              </>
+            )}
+            <span className="font-bold text-[#111B37] truncate">{breadcrumb.title}</span>
+          </div>
+
+          <span className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
+
+          {profile && (
+            <span
+              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide border border-[#D4DFEC] bg-[#F8FAFC] text-[#334568] whitespace-nowrap shrink-0"
+              title={`${profile.display_name} (${profile.role})`}
+            >
+              {profile.role === 'CENTER' ? 'Center' : 'Edge'}
+            </span>
+          )}
+
+          {indicator}
+        </div>
+
+        {/* Right Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {children}
+          {/* User Menu Dropdown */}
+          <div className="relative pl-1 sm:pl-2 border-l border-[#E2E8F0]" ref={userMenuRef}>
+            <button
+              ref={userMenuButtonRef}
+              type="button"
+              onClick={() => setUserMenuOpen(!userMenuOpen)}
+              aria-haspopup="menu"
+              aria-expanded={userMenuOpen}
+              aria-label={`Account menu for ${operatorName}`}
+              className="flex items-center gap-2.5 p-1 rounded-lg hover:bg-[#F8FAFC] transition-colors"
+            >
+              <div className="w-8 h-8 rounded-full bg-[#0B2545] text-white flex items-center justify-center text-[12px] font-bold">
+                <UserRound className="w-4 h-4" />
+              </div>
+              <div className="hidden md:flex flex-col text-left">
+                <span className="text-[12px] font-bold text-[#111B37] leading-tight">
+                  {operatorName}
+                </span>
+                <span className="text-[10px] text-fx-muted">{operatorRole}</span>
+              </div>
+              <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-[#64748B]" />
+            </button>
+
+            {userMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-1.5 z-50 animate-in fade-in slide-in-from-top-1 duration-150 text-[13px]">
+                <div className="px-3 py-2 border-b border-[#F1F5F9]">
+                  <p className="font-semibold text-[#111B37] truncate">{operatorName}</p>
+                  <p className="text-[11px] text-[#64748B] truncate">{operatorRole}</p>
+                </div>
+
+                <div className="py-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      setChangePasswordOpen(true);
+                    }}
+                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-[#334568] hover:bg-[#F8FAFC]"
+                  >
+                    <Lock className="w-4 h-4 text-[#64748B]" />
+                    <span>Change password</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      setAboutModalOpen(true);
+                    }}
+                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-[#334568] hover:bg-[#F8FAFC]"
+                  >
+                    <Info className="w-4 h-4 text-[#64748B]" />
+                    <span>About FactoriX</span>
+                  </button>
+                </div>
+
+                <div className="pt-1 border-t border-[#F1F5F9]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      void signOut().then(() => {
+                        window.location.assign('/login');
+                      });
+                    }}
+                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-fx-primary hover:bg-[#FFF5F5]"
+                  >
+                    <LogOut className="w-4 h-4 text-fx-primary" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Modals */}
+      <ChangePasswordModal
+        isOpen={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        onSuccessToast={(msg) => setToastMessage(msg)}
+      />
+
+      <AboutFactorixModal
+        isOpen={aboutModalOpen}
+        onClose={() => setAboutModalOpen(false)}
+      />
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div className="fixed bottom-5 right-5 z-50 bg-[#0B2545] text-white text-[13px] font-semibold px-4 py-2.5 rounded-lg shadow-xl animate-in fade-in duration-200">
+          {toastMessage}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** How many activity rows the bell popover lists. */
 const BELL_LIMIT = 8;
 
 export const Topbar: React.FC = () => {
-  const location = useLocation();
   const navigate = useNavigate();
   const { setSearchOpen, resources, connections, refresh } = useApp();
   // R1-42: a change made in another tab (or while this tab was hidden) reloads the lists here.
   useModelSync(refresh);
   const collector = useCollectorHealth();
-  const { state, signOut } = useAuth();
   const alarmAccess = useAlarmAccess();
-  const { profile, capabilities } = useInstallation();
-  const navOpen = useSidebarOpen();
+  const { capabilities } = useInstallation();
   const bannerRef = useRef<HTMLDivElement>(null);
 
   // Banners sit in a fixed stack under the top bar; their height pushes the page content down
@@ -60,28 +250,14 @@ export const Topbar: React.FC = () => {
     };
   }, []);
 
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  const [aboutModalOpen, setAboutModalOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   // Recent faults / activity popover: fetched lazily the first time it is opened.
   const [bellOpen, setBellOpen] = useState(false);
   const [bellRows, setBellRows] = useState<AuditRow[] | null>(null);
   const [bellError, setBellError] = useState<string | null>(null);
 
-  const userMenuRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLDivElement>(null);
   const bellButtonRef = useRef<HTMLButtonElement>(null);
 
-  const operatorName =
-    state.status === 'authenticated'
-      ? state.user.full_name || state.user.login
-      : 'Account';
-  const operatorRole = state.status === 'authenticated'
-    ? state.user.role_label || state.user.role || 'Unknown'
-    : '';
-
-  const breadcrumb = routeBreadcrumb(location.pathname);
 
   // Sites (used for offline edge banner label)
   const sites = useMemo(() => {
@@ -104,9 +280,6 @@ export const Topbar: React.FC = () => {
   // Close dropdowns on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
-        setUserMenuOpen(false);
-      }
       if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
         setBellOpen(false);
       }
@@ -167,27 +340,6 @@ export const Topbar: React.FC = () => {
   );
   const activityAlarm = activityEntries.some((entry) => entry.text.tone === 'error' || entry.text.tone === 'warning');
 
-  // R4-UI-01: Esc closes the open menu and returns focus to its button.
-  const userMenuButtonRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!userMenuOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.stopPropagation();
-      setUserMenuOpen(false);
-      userMenuButtonRef.current?.focus();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [userMenuOpen]);
-
-  // Toast timer
-  useEffect(() => {
-    if (!toastMessage) return;
-    const t = setTimeout(() => setToastMessage(null), 3000);
-    return () => clearTimeout(t);
-  }, [toastMessage]);
-
   return (
     <>
       <div ref={bannerRef} className="fx-banner-stack">
@@ -218,44 +370,7 @@ export const Topbar: React.FC = () => {
       )}
       </div>
 
-      <header className="fx-topbar select-none relative z-30">
-        {/* Left: Breadcrumbs & Site Selector */}
-        <div className="flex items-center gap-2 md:gap-3 min-w-0">
-          {/* R3-UI-01: hamburger for the off-canvas navigation below 768 px. */}
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            className="md:hidden -ml-1 p-2 rounded-lg text-[#334568] hover:bg-[#F1F5FA] shrink-0"
-            aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
-            aria-controls="fx-main-navigation"
-            aria-expanded={navOpen}
-          >
-            <Menu className="w-5 h-5" aria-hidden="true" />
-          </button>
-          {/* Breadcrumbs */}
-          <div className="flex items-center gap-2 text-[13px] text-fx-muted min-w-0">
-            {breadcrumb.group && (
-              <>
-                <span className="hidden md:inline font-medium text-[#475569] whitespace-nowrap">{breadcrumb.group}</span>
-                <span className="hidden md:inline text-[#CBD5E1]">›</span>
-              </>
-            )}
-            <span className="font-bold text-[#111B37] truncate">{breadcrumb.title}</span>
-          </div>
-
-          <span className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
-
-          {profile && (
-            <span
-              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide border border-[#D4DFEC] bg-[#F8FAFC] text-[#334568] whitespace-nowrap shrink-0"
-              title={`${profile.display_name} (${profile.role})`}
-            >
-              {profile.role === 'CENTER' ? 'Center' : 'Edge'}
-            </span>
-          )}
-
-          {/* Data Collection Status Chip (Edge mode only) */}
-          {capabilities.can_collect_ot && (
+      <ConsoleHeader indicator={capabilities.can_collect_ot && (
           <button
             type="button"
             onClick={() => navigate('/collector/connections')}
@@ -271,11 +386,7 @@ export const Topbar: React.FC = () => {
               Collector: {collector.state === 'waiting' ? 'waiting' : collector.state === 'unknown' ? 'unknown (no connection to appliance)' : collector.label.toLowerCase()}
             </span>
           </button>
-          )}
-        </div>
-
-        {/* Right Controls */}
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+      )}>
           {/* Global Search Bar (Ctrl+K) */}
           <button
             type="button"
@@ -374,102 +485,7 @@ export const Topbar: React.FC = () => {
             )}
           </div>
           )}
-
-          {/* User Menu Dropdown */}
-          <div className="relative pl-1 sm:pl-2 border-l border-[#E2E8F0]" ref={userMenuRef}>
-            <button
-              ref={userMenuButtonRef}
-              type="button"
-              onClick={() => setUserMenuOpen(!userMenuOpen)}
-              aria-haspopup="menu"
-              aria-expanded={userMenuOpen}
-              aria-label={`Account menu for ${operatorName}`}
-              className="flex items-center gap-2.5 p-1 rounded-lg hover:bg-[#F8FAFC] transition-colors"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#0B2545] text-white flex items-center justify-center text-[12px] font-bold">
-                <UserRound className="w-4 h-4" />
-              </div>
-              <div className="hidden md:flex flex-col text-left">
-                <span className="text-[12px] font-bold text-[#111B37] leading-tight">
-                  {operatorName}
-                </span>
-                <span className="text-[10px] text-fx-muted">{operatorRole}</span>
-              </div>
-              <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-[#64748B]" />
-            </button>
-
-            {userMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-1.5 z-50 animate-in fade-in slide-in-from-top-1 duration-150 text-[13px]">
-                <div className="px-3 py-2 border-b border-[#F1F5F9]">
-                  <p className="font-semibold text-[#111B37] truncate">{operatorName}</p>
-                  <p className="text-[11px] text-[#64748B] truncate">{operatorRole}</p>
-                </div>
-
-                <div className="py-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      setChangePasswordOpen(true);
-                    }}
-                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-[#334568] hover:bg-[#F8FAFC]"
-                  >
-                    <Lock className="w-4 h-4 text-[#64748B]" />
-                    <span>Change password</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      setAboutModalOpen(true);
-                    }}
-                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-[#334568] hover:bg-[#F8FAFC]"
-                  >
-                    <Info className="w-4 h-4 text-[#64748B]" />
-                    <span>About FactoriX</span>
-                  </button>
-                </div>
-
-                <div className="pt-1 border-t border-[#F1F5F9]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      void signOut().then(() => {
-                        window.location.assign('/login');
-                      });
-                    }}
-                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-fx-primary hover:bg-[#FFF5F5]"
-                  >
-                    <LogOut className="w-4 h-4 text-fx-primary" />
-                    <span>Sign out</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
-
-      {/* Modals */}
-      <ChangePasswordModal
-        isOpen={changePasswordOpen}
-        onClose={() => setChangePasswordOpen(false)}
-        onSuccessToast={(msg) => setToastMessage(msg)}
-      />
-
-      <AboutFactorixModal
-        isOpen={aboutModalOpen}
-        onClose={() => setAboutModalOpen(false)}
-      />
-
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-[#0B2545] text-white text-[13px] font-semibold px-4 py-2.5 rounded-lg shadow-xl animate-in fade-in duration-200">
-          {toastMessage}
-        </div>
-      )}
+      </ConsoleHeader>
     </>
   );
 };

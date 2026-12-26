@@ -97,23 +97,22 @@ const baseNav: NavGroup[] = [
   },
 ];
 
-// Software Updates shows availability for this release; the remaining items stay marked Soon.
 const administrationGroup: NavGroup = {
   id: 'administration',
   label: 'Administration',
   icon: Settings,
-  children: [
-    { label: 'Software Updates', path: '/administration/software-updates' },
-    { label: 'General Settings', path: '/administration/general', soon: true },
-    { label: 'Users & Roles', path: '/administration/users', soon: true },
-    { label: 'Audit Log', path: '/administration/audit', soon: true },
-  ],
 };
+const auditNavigation: NavGroup[] = [
+  { ...administrationGroup, children: [{ label: 'Audit Log', path: '/administration/audit' }] },
+];
+
+export function AuditSidebar() {
+  return <Navigation mainNav={auditNavigation} home="/administration/audit" />;
+}
 
 export const Sidebar: React.FC = () => {
-  const location = useLocation();
-  const { signOut, state } = useAuth();
-  const { capabilities, profile } = useInstallation();
+  const { state } = useAuth();
+  const { capabilities } = useInstallation();
   const { capabilities: integrationCapabilities } = useIntegrationManagement();
   const alarmAccess = useAlarmAccess();
   const reportAccess = useReportAccess();
@@ -161,6 +160,13 @@ export const Sidebar: React.FC = () => {
     const order = ['overview', 'dashboards', 'alarms', 'reports', 'factory', 'collector', 'models', 'historian', 'integrations', 'edge', 'administration'];
     return groups.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   }, [capabilities.can_manage_fleet, state, integrationCapabilities, alarmAccess.capabilities, reportAccess.info]);
+  return <Navigation mainNav={mainNav} home="/overview" />;
+};
+
+function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
+  const location = useLocation();
+  const { signOut } = useAuth();
+  const { profile } = useInstallation();
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
   const studioOpen = /^\/dashboards\/[^/]+\/edit\/?$/.test(location.pathname);
@@ -326,8 +332,8 @@ export const Sidebar: React.FC = () => {
         <div className="flex-1 min-h-0 flex flex-col">
           <div className="h-[62px] px-5 flex items-center justify-between border-b border-[#E3EAF3] shrink-0">
             <Link
-              to="/overview"
-              aria-label="FactoriX — Go to Overview"
+              to={home}
+              aria-label={home === '/overview' ? 'FactoriX — Go to Overview' : 'FactoriX — Go to Audit Log'}
               onClick={() => {
                 if (isMobile) setSidebarOpen(false);
               }}
@@ -460,4 +466,4 @@ export const Sidebar: React.FC = () => {
       </aside>
     </>
   );
-};
+}
