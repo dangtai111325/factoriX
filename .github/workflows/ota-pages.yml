@@ -80,7 +80,7 @@ jobs:
               </article>
               <article>
                 <h2>Already running FactoriX?</h2>
-                <p>On each OTA-enabled installation, open <b>Administration &rarr; Software Updates</b> and select <b>Check for updates</b>. Review the target, then choose <b>Install update</b> and <b>Confirm downtime and install</b>. Reload the console after reconnecting. Updates require the same database schema. A 1.0.0 installation cannot upgrade directly to 1.1.x.</p>
+                <p>For repeated upgrades, refresh older host Agents from the matching signed installer first. See the update guide. On each OTA-enabled installation, open <b>Administration &rarr; Software Updates</b> and select <b>Check for updates</b>. Review the target, then choose <b>Install update</b> and <b>Confirm downtime and install</b>. Reload the console after reconnecting. Updates require the same database schema. A 1.0.0 installation cannot upgrade directly to 1.1.x.</p>
               </article>
             </section>
             <footer>
