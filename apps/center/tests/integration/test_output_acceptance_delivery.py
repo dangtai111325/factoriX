@@ -602,3 +602,112 @@ async def test_d03_best_effort_never_replays_or_recovers_an_uncertain_publish(mo
         result = await session.execute(text("SELECT status,envelope FROM integration_deliveries WHERE id=:id"),
                                        {"id": lease["id"]})
         assert result.one() == ("FAILED", None)
+
+
+@pytest.mark.asyncio
+async def test_d02_d04_transient_retry_cannot_publish_after_return_to_baseline(monkeypatch, lab):
+    item = await output_for(lab, "recover", kind="mqtt", trigger="change", deadband=2)
+    capture = AsyncMock(side_effect=[Result("SUCCESS"), Result("RETRY", "PUBACK_TIMEOUT", retry_after=90),
+                                     Result("SUCCESS")])
+    monkeypatch.setattr(worker, "deliver", capture)
+    read = AsyncMock(return_value=[state(lab, 80)])
+    monkeypatch.setattr(worker, "read_points", read)
+    await tick(lab, item.id)
+    read.return_value = [state(lab, 83)]
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        previous, _ = await output.deliveries(item.id, limit=10, after=None)
+        delayed = next(d for d in previous if d.status == "PENDING")
+    read.return_value = [state(lab, 80)]
+    await tick(lab, item.id)
+    assert capture.await_count == 2
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        records, _ = await output.deliveries(item.id, limit=10, after=None)
+        pending = [d for d in records if d.status == "PENDING"]
+        assert len(pending) == 1 and pending[0].next_attempt_at == delayed.next_attempt_at
+        assert next(d for d in records if d.id == delayed.id).status == "CANCELLED"
+    await tick(lab, item.id, retry=True)
+    await tick(lab, item.id)
+    assert [json.loads(c.args[1])["items"][0]["value"] for c in capture.await_args_list] == [80, 83, 80]
+    assert capture.await_args_list[-1].args[3] != delayed.event_id
+    monkeypatch.setattr(worker, "read_points", AsyncMock(side_effect=AppError(403, "OUTPUT_SCOPE_CHANGED", "denied")))
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        assert (await output.lock(item.id))["last_baseline"] is None
+
+
+@pytest.mark.asyncio
+async def test_e05_rotate_rejects_busy_stale_and_foreign_then_uses_only_new_secret(lab):
+    from factorix.application.integration_outputs.transport import webhook_headers
+
+    item = await output_for(lab, "rotate")
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        with pytest.raises(AppError):
+            await output.rotate_secret(item.id, item.revision)
+        paused = await output.set_state(item.id, OutputState(state="PAUSED", revision=item.revision))
+        row = await output.lock(item.id)
+        old = json.loads(service.decrypt_secret(service.get_settings().data_key, row["credential_ciphertext"]))["secret"]
+        test = await output.test(item.id)
+        with pytest.raises(AppError):
+            await output.rotate_secret(item.id, paused.revision)
+        lease = await worker._claim(session, row)
+        assert lease["id"] == test.id
+        with pytest.raises(AppError):
+            await output.rotate_secret(item.id, paused.revision)
+        await worker._finish(session, lease, Result("SUCCESS"))
+        with pytest.raises(AppError):
+            await service.OutputService(session, uuid4(), lab.node).rotate_secret(item.id, paused.revision)
+        rotated, secret = await output.rotate_secret(item.id, paused.revision)
+        assert old != secret and rotated.state == "PAUSED" and rotated.revision == paused.revision + 1
+        assert rotated.last_success_at is None and secret not in repr(await output.list_outputs())
+        with pytest.raises(AppError):
+            await output.rotate_secret(item.id, paused.revision)
+        row = await output.lock(item.id)
+        assert secret.encode() not in row["credential_ciphertext"]
+        await output.test(item.id)
+        lease = await worker._claim(session, row)
+        raw, credentials = await worker._prepare(session, row, lease)
+        assert credentials["secret"] == secret
+        args = (raw, lease["event_id"], lease["id"], lease["lease_id"], 100)
+        signed = webhook_headers(credentials["secret"], *args)
+        assert signed["X-Factorix-Signature"] != webhook_headers(old, *args)["X-Factorix-Signature"]
+        await worker._finish(session, lease, Result("SUCCESS"))
+        await output.set_state(item.id, OutputState(state="REVOKED", revision=rotated.revision))
+        with pytest.raises(AppError):
+            await output.rotate_secret(item.id, rotated.revision + 1)
+    mqtt = await output_for(lab, "mqtt", kind="mqtt")
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        paused = await output.set_state(mqtt.id, OutputState(state="PAUSED", revision=mqtt.revision))
+        with pytest.raises(AppError):
+            await output.rotate_secret(mqtt.id, paused.revision)
+
+
+@pytest.mark.asyncio
+async def test_e05_paused_report_retains_original_event_and_retries_with_new_key(monkeypatch, lab):
+    job, destination = await report_job(lab, monkeypatch, notify=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert await reports.process(pool)
+    capture = AsyncMock(return_value=Result("RETRY", "HTTP_RETRY", 503))
+    monkeypatch.setattr(worker, "deliver", capture)
+    await worker._work(destination.id, lab.factory)
+    original = capture.await_args.args
+    assert original[3] == job["id"]
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        paused = await output.set_state(destination.id, OutputState(state="PAUSED", revision=destination.revision))
+        rotated, secret = await output.rotate_secret(destination.id, paused.revision)
+        pending, _ = await output.deliveries(destination.id, limit=10, after=None)
+        assert len(pending) == 1 and pending[0].revision == rotated.revision and pending[0].status == "PENDING"
+        assert pending[0].attempts == 1 and pending[0].event_id == job["id"]
+        await output.set_state(destination.id, OutputState(state="ACTIVE", revision=rotated.revision))
+    capture.return_value = Result("SUCCESS", http_status=204)
+    await tick(lab, destination.id, retry=True)
+    assert capture.await_count == 2
+    retry = capture.await_args.args
+    assert original[1] == retry[1] and original[3:5] == retry[3:5] and original[5] != retry[5]
+    assert retry[2]["secret"] == secret and original[2]["secret"] != secret

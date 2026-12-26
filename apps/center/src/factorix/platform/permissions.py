@@ -324,6 +324,7 @@ _add(
     "PUT /api/v1/integrations/outputs/{output_id}/state",
     "POST /api/v1/integrations/outputs/{output_id}/test",
     "POST /api/v1/integrations/outputs/{output_id}/duplicate",
+    "POST /api/v1/integrations/outputs/{output_id}/rotate-secret",
     "POST /api/v1/integrations/outputs/{output_id}/deliveries/{delivery_id}/replay",
     "GET /api/v1/integrations/outputs/{output_id}/deliveries",
     "GET /api/v1/integrations/model-result-consents",

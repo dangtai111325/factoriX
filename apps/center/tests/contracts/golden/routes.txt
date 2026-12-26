@@ -201,6 +201,7 @@ POST /api/v1/integrations/outputs
 GET /api/v1/integrations/outputs/{output_id}/deliveries
 POST /api/v1/integrations/outputs/{output_id}/deliveries/{delivery_id}/replay
 POST /api/v1/integrations/outputs/{output_id}/duplicate
+POST /api/v1/integrations/outputs/{output_id}/rotate-secret
 PUT /api/v1/integrations/outputs/{output_id}/state
 POST /api/v1/integrations/outputs/{output_id}/test
 POST /api/v1/jobs

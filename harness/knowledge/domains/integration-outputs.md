@@ -13,6 +13,10 @@ POST /api/v1/integrations/outputs accepts optional numeric fields. GET on the sa
 - MQTT defaults to qos 1. Only periodic and change triggers accept qos 0. Webhook uses null. QoS 0 completes locally without broker acknowledgement, marks the successful attempt BEST_EFFORT and never retries or replays that event. QoS 1 waits for PUBACK and retries with the same event ID. Retain is always off.
 - For change triggers, deadband is an optional finite positive absolute threshold in each point's unit. A numeric change must exceed it relative to the last successful snapshot. A quality, freshness, usability, type, unit or origin change still publishes. Other values use exact comparison. The encrypted baseline is cleared on state transitions and lost access.
 
+## Webhook key rotation
+
+Pause an active webhook and wait for pending tests and in-flight attempts to finish. POST /api/v1/integrations/outputs/{output_id}/rotate-secret accepts the current revision as a positive integer in the JSON body. The route requires administrator access and protected transport. It is available for DRAFT and PAUSED webhooks. A stale revision, active route or busy destination returns 409. The response contains the updated output and a one-time webhook_secret. Replace the receiver key before sending a test or resuming delivery. There is no overlap period. The receiver must reject the old key. Eligible queued alarm and report events retain their IDs, attempt counts and expiry, and use the new key on the next attempt.
+
 ## Source
 
 - [integration_outputs.py](../../../apps/center/src/factorix/transport/http/routers/integration_outputs.py)

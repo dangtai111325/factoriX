@@ -5,6 +5,7 @@ import hmac
 import json
 import sqlite3
 import ssl
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -15,8 +16,9 @@ from pydantic import ValidationError
 
 from factorix.application.integration_access import Grant, Scope
 from factorix.application.integration_outputs import transport, worker
-from factorix.application.integration_outputs.contracts import OutputInput
+from factorix.application.integration_outputs.contracts import Output, OutputInput
 from factorix.platform.errors import AppError
+from test_integration_admin_http import setup as admin_setup
 
 SECRET = "test-only-outbound-signing-secret"
 ENDPOINT = "https://receiver.example/events"
@@ -224,3 +226,37 @@ def test_d02_deadband_only_suppresses_same_type_numeric_changes():
         assert worker._outside_deadband([{**base, field: value}], [base], 2)
     for old, new in ((False, True), (True, 1), ("X", "Y")):
         assert worker._outside_deadband([{**base, "value": new}], [{**base, "value": old}], 2)
+
+
+def test_e05_rotate_http_one_time_response_and_admin_audit(admin_setup, monkeypatch):
+    from factorix.transport.http.routers import integration_outputs as routes
+
+    routes.router.register(admin_setup.client.app)
+    oid = uuid4()
+    path = f"/api/v1/integrations/outputs/{oid}/rotate-secret"
+    now = datetime.now(UTC)
+    destination = Output(
+        id=oid, revision=2, state="PAUSED", name="Receiver", kind="webhook", endpoint=ENDPOINT, topic=None,
+        scope={"report_ids": [str(uuid4())]}, point_ids=[], trigger="report", interval_ms=1000,
+        qos=None, deadband=None, created_at=now, updated_at=now, last_success_at=None, last_error=None,
+        failed=0, pending=0,
+    )
+    rotate = AsyncMock(return_value=(destination, SECRET))
+    monkeypatch.setattr(routes.OutputService, "rotate_secret", rotate)
+    client = admin_setup.client
+    admin_setup.identity.update(role="VIEWER", is_admin=False)
+    assert client.post(path, json={"revision": 1}).status_code == 403
+    admin_setup.identity.update(role="ADMINISTRATOR", is_admin=True)
+    assert client.post(path, json={"revision": True}).status_code == 422
+    assert client.post(path, json={"revision": 1, "secret": "rejected"}).status_code == 422
+    rotate.assert_not_awaited()
+    response = client.post(path, json={"revision": 1})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json()["webhook_secret"] == SECRET
+    assert SECRET not in repr(response.json()["output"])
+    rotate.assert_awaited_once_with(oid, 1)
+    audit = admin_setup.audit.await_args.kwargs
+    assert audit["event_type"] == "INTEGRATION_OUTPUT_SECRET_ROTATED" and audit["entity_id"] == oid
+    assert audit["after"] == {"revision": 2, "state": "PAUSED"}
+    assert SECRET not in repr(admin_setup.audit.await_args_list)

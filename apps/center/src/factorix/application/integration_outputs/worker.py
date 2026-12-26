@@ -67,9 +67,7 @@ def _outside_deadband(current: list[dict], baseline: list[dict], threshold: floa
     return False
 
 
-def _changed(output: dict, event: dict, fingerprint: str) -> bool:
-    if fingerprint == output["last_fingerprint"]:
-        return False
+def _changed(output: dict, event: dict) -> bool:
     if not output.get("last_baseline"):
         return True
     baseline = json.loads(decrypt_secret(get_settings().data_key, output["last_baseline"]))
@@ -98,7 +96,7 @@ async def _sample(session: AsyncSession, output: dict) -> None:
     try:
         points = await read_points(session, output)
         event, fingerprint = _payload(points)
-        if output["trigger"] == "change" and not _changed(output, event, fingerprint):
+        if output["trigger"] == "change" and fingerprint == output["last_fingerprint"]:
             return
         # MQTT Latest is a state projection. A newer sample supersedes an old retry, but
         # inherits its due time so outages do not turn the sampling interval into a retry loop.
@@ -107,12 +105,18 @@ async def _sample(session: AsyncSession, output: dict) -> None:
             session,
             """
             SELECT count(*) AS pending,
-                   max(next_attempt_at) FILTER (WHERE status='PENDING' AND NOT replay) AS due
+                   max(next_attempt_at) FILTER (WHERE status='PENDING' AND NOT replay) AS due,
+                   bool_or(status='PENDING' AND NOT replay) AS unsent
               FROM integration_deliveries
              WHERE output_id=:id AND status IN ('PENDING','SENDING') AND NOT test
         """,
             {"id": output["id"]},
         )
+        if output["trigger"] == "change" and not _changed(output, event):
+            # A transient MQTT sample may already have reached the broker without its PUBACK.
+            # Restore the current value at the existing retry deadline, even inside the deadband.
+            if not (coalesce_retry and queued["unsent"]):
+                return
         if queued["pending"]:
             await execute(
                 session,

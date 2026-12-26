@@ -8,7 +8,7 @@ from fastapi import Query
 from pydantic import BaseModel, ConfigDict
 
 from factorix.application.integration_outputs.events import available_triggers
-from factorix.application.integration_outputs.contracts import Delivery, Output, OutputInput, OutputState
+from factorix.application.integration_outputs.contracts import Delivery, Output, OutputInput, OutputState, RotateSecret
 from factorix.application.integration_outputs.service import OutputService
 from factorix.transport.http.data_api_v1 import paging
 from factorix.transport.http.integration_transport import require_protected_transport
@@ -39,6 +39,15 @@ async def create_output(body: OutputInput, ctx: Management) -> dict:
         require_protected_transport(ctx.request)
         output, secret = await _service(ctx).create(body)
         event.update(application_id=output.id, revision=output.revision, kind=output.kind)
+        return {"output": output, "webhook_secret": secret}
+
+
+@router.post(_OUTPUT + "/rotate-secret")
+async def rotate_secret(output_id: UUID, body: RotateSecret, ctx: Management) -> dict:
+    async with ctx.mutation("INTEGRATION_OUTPUT_SECRET_ROTATED", output_id, entity_type="integration_output") as event:
+        require_protected_transport(ctx.request)
+        output, secret = await _service(ctx).rotate_secret(output_id, body.revision)
+        event.update(revision=output.revision, state=output.state)
         return {"output": output, "webhook_secret": secret}
 
 

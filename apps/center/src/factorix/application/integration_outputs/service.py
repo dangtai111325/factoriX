@@ -223,6 +223,46 @@ class OutputService:
         )
         return await self.create(OutputInput(name=original.name[:153] + " (copy)", **fields))
 
+    async def rotate_secret(self, output_id: UUID, revision: int) -> tuple[Output, str]:
+        row = await self.lock(output_id)
+        if row["kind"] != "webhook" or row["state"] not in {"DRAFT", "PAUSED"} or row["revision"] != revision:
+            raise _conflict()
+        params = self._params(id=output_id, revision=revision)
+        busy = await fetch_one(
+            self.session,
+            """
+            SELECT id FROM integration_deliveries WHERE tenant_id=:tenant AND output_id=:id
+               AND (status='SENDING' OR (test AND status='PENDING')) LIMIT 1
+            """,
+            params,
+        )
+        if busy:
+            raise _conflict()
+        secret = new_token()
+        cipher = encrypt_secret(get_settings().data_key, json.dumps({"secret": secret}))
+        await execute(
+            self.session,
+            """
+            UPDATE integration_outputs SET credential_ciphertext=:cipher,revision=revision+1,
+                last_error=NULL,last_success_at=NULL,last_baseline=NULL,last_fingerprint=NULL,updated_at=now()
+              WHERE tenant_id=:tenant AND installation_id=:installation AND id=:id AND revision=:revision
+            """,
+            {**params, "cipher": cipher},
+        )
+        # Paused event routes retain only their previously eligible backlog. No endpoint or grant changes.
+        if row["trigger"] in {"alarm", "report"}:
+            await execute(
+                self.session,
+                """
+                UPDATE integration_deliveries SET revision=revision+1,updated_at=now()
+                  WHERE tenant_id=:tenant AND output_id=:id AND revision=:revision AND NOT test
+                    AND status IN ('PENDING','FAILED') AND envelope IS NOT NULL
+                    AND expires_at>now() AND attempts<20
+                """,
+                params,
+            )
+        return await self.get(output_id), secret
+
     async def set_state(self, output_id: UUID, change: OutputState) -> Output:
         row = await self.lock(output_id)
         if row["revision"] != change.revision or row["state"] == "REVOKED":

@@ -88,6 +88,11 @@ class OutputInput(BaseModel):
         return scope
 
 
+class RotateSecret(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1, strict=True)
+
+
 class OutputState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     state: Literal["ACTIVE", "PAUSED", "REVOKED"]
