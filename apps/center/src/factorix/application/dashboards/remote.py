@@ -90,7 +90,8 @@ def rewrite_uuid_refs(node: Any, id_map: dict[str, str]) -> Any:
     if not id_map:
         return node
     if isinstance(node, dict):
-        return {k: rewrite_uuid_refs(v, id_map) for k, v in node.items()}
+        return {k: v if node.get("kind") == "model_field" and k in {"point_id", "field_id"}
+                else rewrite_uuid_refs(v, id_map) for k, v in node.items()}
     if isinstance(node, list):
         return [rewrite_uuid_refs(v, id_map) for v in node]
     if isinstance(node, str):

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.dashboards import documents, registry
 from factorix.application.data_api.contracts_v1 import Contract, Timestamp
+from factorix.application.data_api.model_reader import ModelReader
 from factorix.application.data_api.signal_reader import SignalReader, _uuid
 from factorix.application.integration_access import Application, Grant, IntegrationAccess, Principal, Target
 from factorix.modules.common import fetch_all
@@ -48,7 +49,7 @@ SELECT d.id, d.name, r.revision, r.published_at, r.document_json
 """
 
 
-def _sources(raw: dict) -> list[UUID] | None:
+def _sources(raw: dict) -> list[dict] | None:
     """Only fixed direct bindings are eligible. Never infer access from a variable, key or formula."""
     document, issues = documents.validate_structure(raw)
     if document is None or documents.has_errors(issues) or document.get("variables"):
@@ -63,13 +64,19 @@ def _sources(raw: dict) -> list[UUID] | None:
     for item in document.get("objects", []):
         if item.get("action", {}).get("kind") not in {None, "none", "inspect", "trend"}:
             return None
-    ids = []
+    sources = {}
     for _, binding in documents.iter_bindings(document):
-        source = binding["source"]
-        if source["kind"] != "signal":
+        src = binding["source"]
+        if src["kind"] == "signal":
+            point = UUID(src["signal_id"])
+        elif src["kind"] == "model_field" and src.get("point_id"):
+            point = UUID(src["point_id"])
+        else:
             return None
-        ids.append(UUID(source["signal_id"]))
-    return list(dict.fromkeys(ids)) if len(ids) <= 200 else None
+        if point in sources and sources[point] != src:
+            return None
+        sources[point] = src
+    return list(sources.values()) if len(sources) <= 200 else None
 
 
 class DashboardReader:
@@ -77,6 +84,29 @@ class DashboardReader:
         self.session = session
         self.access = access
         self.signals = SignalReader(session, access)
+
+    async def _authorized_sources(self, app, dependencies):
+        signals = [UUID(s["signal_id"]) for s in dependencies if s["kind"] == "signal"]
+        fields = {UUID(s["point_id"]): s for s in dependencies if s["kind"] == "model_field"}
+        origins = {}
+        if signals:
+            if app and "signals.read" not in app.scope.permissions:
+                return None
+            rows = await self.signals._rows(app, "signals.read", ids=signals, count=len(signals))
+            origins.update({r["id"]: r["origin_id"] for r in rows})
+        if fields:
+            if app and "models.read" not in app.scope.permissions:
+                return None
+            rows = await ModelReader(self.session, self.access)._read(
+                app, "models.read", points=list(fields), count=len(fields))
+            for row in rows:
+                ref = fields[row["point_id"]]
+                if str(row["model_id"]) == ref["model_id"] and str(row["field_id"]) == ref["field_id"]:
+                    origins[row["point_id"]] = row["origin_id"]
+        if len(origins) != len(dependencies):
+            return None
+        point_ids = [UUID(s.get("signal_id") or s["point_id"]) for s in dependencies]
+        return [DashboardSource(point_id=str(point), origin_id=str(origins[point])) for point in point_ids]
 
     async def _visible(
         self, app: Application | None, *, ids: list[UUID] | None, q: str = "", after: UUID | None = None,
@@ -96,11 +126,10 @@ class DashboardReader:
                 if app and grant not in app.scope.grants:
                     continue
                 dependencies = _sources(row["document_json"])
-                if dependencies is None or (app and dependencies and "signals.read" not in app.scope.permissions):
+                if dependencies is None:
                     continue
-                sources = await self.signals._rows(app, "signals.read", ids=dependencies, count=len(dependencies))
-                lookup = {source["id"]: source for source in sources}
-                if set(lookup) != set(dependencies):
+                points = await self._authorized_sources(app, dependencies)
+                if points is None:
                     continue
                 if app and not Target(
                     grant, app.tenant_id, app.installation_id, active=True, shared=True, export_allowed=True,
@@ -111,7 +140,6 @@ class DashboardReader:
                     id=str(row["id"]), origin_id=str(self.access.installation_id), name=row["name"],
                     revision=row["revision"], published_at=row["published_at"], view_url=f"/dashboards/{row['id']}",
                 )
-                points = [DashboardSource(point_id=str(sid), origin_id=str(lookup[sid]["origin_id"])) for sid in dependencies]
                 visible.append((header, points))
                 if len(visible) == count:
                     return visible
