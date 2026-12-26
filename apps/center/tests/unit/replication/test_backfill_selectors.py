@@ -112,3 +112,40 @@ async def test_backfill_worker_scopes_replay(monkeypatch, mode):
         assert params["kind"] == "signal" and params["resource_ids"] == [resource]
         assert "s.resource_id = ANY(:resource_ids)" in sql
         assert records[0]["resource_id"] == resource and records[0]["value"] == {"power": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected", [False, True])
+async def test_edge_preview_scopes_acked_history_to_local_epoch_and_window(monkeypatch, selected):
+    tenant, origin, signal = uuid4(), uuid4(), uuid4()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
+    monkeypatch.setattr(history, "get_history_provider", lambda: None)
+    monkeypatch.setattr(history, "_active_epoch_for", AsyncMock(return_value=4))
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr(delivery, "fetch_one", read)
+
+    async def preview(origin_id):
+        return await delivery.preview_backfill_coverage(
+            SimpleNamespace(execute=object()), tenant_id=tenant, origin_installation_id=origin_id,
+            history_mode="signal_operational", from_ts=start, to_ts=end,
+            selector={"signal_ids": [str(signal)]} if selected else {},
+        )
+
+    with pytest.raises(AppError) as exc:
+        await preview(uuid4())
+    assert exc.value.code == "INVALID_BACKFILL_ORIGIN"
+    read.assert_not_awaited()
+
+    await preview(origin)
+    _, sql, params = read.await_args_list[0].args
+    assert "e.source_epoch = :ep" in sql and "e.state = 'ACKED'" in sql
+    assert ">= :fts" in sql and "< :tts" in sql
+    assert params["ep"] == 4 and params["fts"] == start and params["tts"] == end
+    if selected:
+        assert params["signal_ids"] == [signal]
+    else:
+        _, sql, params = read.await_args_list[1].args
+        assert "source_epoch = :ep" in sql and "origin_installation_id = :oid" in sql
+        assert params["ep"] == 4 and params["oid"] == origin
