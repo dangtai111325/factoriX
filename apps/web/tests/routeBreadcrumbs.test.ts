@@ -26,3 +26,8 @@ test('administration and existing detail routes retain their labels', () => {
   assert.deepEqual(routeBreadcrumb('/dashboards/example/edit'), { group: 'Dashboard', title: 'Studio' });
   assert.deepEqual(routeBreadcrumb('/unknown'), { title: 'FactoriX' });
 });
+
+test('both planned Data Analyst links keep their original URLs and identify the selected tab', () => {
+  assert.deepEqual(routeBreadcrumb('/analytics/workspace'), { group: 'Data Analyst', title: 'Analysis Workspace' });
+  assert.deepEqual(routeBreadcrumb('/analytics/advanced'), { group: 'Data Analyst', title: 'Advanced Trends' });
+});

@@ -1,3 +1,4 @@
+import { analysisSections, analysisTitle } from '../../pages/FutureModules/analysisNavigation';
 import { alarmTabs } from '../../features/alarms/alarmNavigation';
 import { integrationTabsFor } from '../../features/integrations/navigation';
 import { reportTabs } from '../../features/reports/reportNavigation';
@@ -20,7 +21,7 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/edge/instances': { group: 'Edge', title: 'Edge Instances' },
   '/edge/sync': { group: 'Edge', title: 'Synchronization' },
   '/alarms': { group: 'Operation', title: 'Alarms & Events' },
-  '/analytics': { group: 'Coming soon', title: 'Analytics' },
+  '/analytics': { title: analysisTitle },
   '/reports': { title: 'Reports' },
   '/reports/library': { group: 'Reports', title: 'Report Library' },
   '/reports/generated': { group: 'Reports', title: 'Generated Reports' },
@@ -35,6 +36,7 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
 
 // Breadcrumbs describe routes even when a user's permissions hide their navigation.
 for (const [group, tabs] of [
+  [analysisTitle, analysisSections],
   ['Alarms & Events', alarmTabs],
   ['Integrations', integrationTabsFor(['outputs.manage', 'deliveries.read'])],
   ['Reports', reportTabs(['reports.read', 'reports.schedule'])],

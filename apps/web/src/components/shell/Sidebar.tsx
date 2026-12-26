@@ -1,8 +1,10 @@
+import { analysisSections, analysisTitle } from '../../pages/FutureModules/analysisNavigation';
 import { alarmTabs } from '../../features/alarms/alarmNavigation';
 import { reportTabs } from '../../features/reports/reportNavigation';
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
+  ChartNoAxesCombined,
   House,
   Box,
   Database,
@@ -84,6 +86,13 @@ const baseNav: NavGroup[] = [
     ],
   },
   {
+    id: 'analytics',
+    label: analysisTitle,
+    icon: ChartNoAxesCombined,
+    soon: true,
+    children: [...analysisSections],
+  },
+  {
     id: 'integrations',
     label: 'Integrations',
     icon: Plug,
@@ -157,7 +166,7 @@ export const Sidebar: React.FC = () => {
     const groups = [...alarmGroup, ...reportGroup, ...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed)
       .map(group => group.id === 'integrations' ? { ...group, children: integrationTabsFor(integrationCapabilities) } : group),
       edgeGroup, ...(adminChildren.length ? [{ ...administrationGroup, children: adminChildren }] : [])];
-    const order = ['overview', 'dashboards', 'alarms', 'reports', 'factory', 'collector', 'models', 'historian', 'integrations', 'edge', 'administration'];
+    const order = ['overview', 'dashboards', 'alarms', 'reports', 'factory', 'collector', 'models', 'historian', 'integrations', 'edge', 'administration', 'analytics'];
     return groups.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   }, [capabilities.can_manage_fleet, state, integrationCapabilities, alarmAccess.capabilities, reportAccess.info]);
   return <Navigation mainNav={mainNav} home="/overview" />;
@@ -227,8 +236,7 @@ function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
     return defaults;
   });
 
-  // "Coming soon" section: collapsed by default so the released modules stay in view. The choice is
-  // remembered per browser (".v2" keys: earlier builds stored "open" for everyone by default).
+  // New groups stay closed until opened or selected by a deep link.
   useEffect(() => {
     try {
       localStorage.setItem('fx.sidebar.groups', JSON.stringify(openGroups));
@@ -398,6 +406,11 @@ function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
                       <Icon className={`w-5 h-5 ${active ? 'text-fx-primary' : 'text-fx-muted'}`} />
                       <span>{group.label}</span>
                     </div>
+                    {group.soon && (
+                      <span className="ml-auto mr-2 rounded border border-fx-border bg-white px-1.5 py-0.5 text-[11px] font-semibold text-fx-muted">
+                        Coming soon
+                      </span>
+                    )}
                     <ChevronDown
                       className={`w-4 h-4 text-fx-placeholder transition-transform duration-200 ${
                         isOpen ? 'rotate-180 text-fx-primary' : ''

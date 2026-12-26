@@ -14,7 +14,7 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 | D6 | low | OPEN | Health service docstring cites the deleted `modules.edge_sync` |
 | D7 | medium | GAP | The only frontend test is not executed by any script or CI job |
 | D8 | medium | GAP | Global search endpoint has no test and is outside the golden route lock |
-| D9 | low | OPEN | Coming Soon page keeps unreachable dashboard/historian entries |
+| D9 | low | RESOLVED | Only the two Data Analyst routes expose a preview |
 | D10 | low | OPEN | `ROUTE_TITLES` has an `/admin` key that matches no route |
 | D11 | low | GAP | Legacy PostgreSQL retention routes are mounted without any test |
 | D12 | low | DOC_FIXED | Test README names a compose service `sim`; the service is `simulators` |
@@ -76,11 +76,9 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 - Impact: the endpoint can change shape or disappear without a failing test.
 - Owner: code/tests (add it to the golden route lock).
 
-## D9 — unreachable Coming Soon entries
+## D9 — Data Analyst previews
 
-- Verified: `apps/web/src/pages/FutureModules/ComingSoonPage.tsx` keeps `COMING_SOON_MODULES['/dashboards']` (line 28) and `['/historian']` (line 44) plus `SUBFEATURE_INFO` keys for `/dashboards/{library,builder,widgets}` and `/historian/{explorer,policies,retention}` (lines 127-132). `apps/web/src/App.tsx` mounts the real pages (`138-140`, `148-153`) and redirects every other `/historian/*` path (`164-172`); unmatched paths fall to `NotFoundPage` (`203`). `/dashboards` and `/historian` are shipped features (`features.json` ids `dashboard-studio`, `historian-explorer`).
-- Impact: dead product copy that still claims two shipped modules are "coming soon" if anyone revives the keys.
-- Owner: docs/code (trim keys only).
+Only Analysis Workspace and Advanced Trends in Data Analyst are marked Coming soon. They keep their original analytics URLs. Dashboard and Historian are live features, as are the access-controlled pages for reports, alarms and administration. Keep preview links in `apps/web/src/pages/FutureModules/analysisNavigation.ts` synchronized with the sidebar, breadcrumbs and router.
 
 ## D10 — orphan route-title key
 

@@ -1,205 +1,24 @@
-import React from 'react';
-import { useLocation } from 'react-router-dom';
-import {
-  LayoutDashboard,
-  Database,
-  Bell,
-  FileText,
-  Settings,
-  LineChart,
-  Clock,
-} from 'lucide-react';
+import { Clock } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { buttonClassName } from '../../components/common/Button';
+import { Card } from '../../components/common/Card';
+import { FeaturePage } from '../../components/common/FeaturePage';
+import { analysisSections, analysisTitle } from './analysisNavigation';
 
-interface ComingSoonModule {
-  title: string;
-  valueProp: string;
-  icon: React.ElementType;
-  projectedFeatures: string[];
-  inTheMeantime: {
-    text: string;
-    actionText: string;
-    path: string;
-  };
-}
-
-const COMING_SOON_MODULES: Record<string, ComingSoonModule> = {
-  '/dashboards': {
-    title: 'Dashboards',
-    valueProp: 'Build live operational dashboards, KPI tiles, and shared wallboards from collected telemetry.',
-    icon: LayoutDashboard,
-    projectedFeatures: [
-      'Configurable multi-metric gauges, process views, and asset cards',
-      'Drag-and-drop grid canvas with responsive layout scaling',
-      'Real-time streaming telemetry powered by the collector pipeline',
-      'Role-based dashboard workspaces and kiosk display modes',
-    ],
-    inTheMeantime: {
-      text: 'Inspect live telemetry and trend charts in the Signals Live Monitor.',
-      actionText: 'Open Signals Live Monitor',
-      path: '/collector/signals?view=live',
-    },
-  },
-  '/historian': {
-    title: 'Historian & Storage',
-    valueProp: 'High-density time-series historian storage, downsampling retention, and analytical querying.',
-    icon: Database,
-    projectedFeatures: [
-      'High-throughput columnar time-series storage engine',
-      'Automatic rolling downsampling and customizable data retention policies',
-      'Fast historical range queries and query APIs for external BI systems',
-      'Integrated cold storage data export and scheduled archive jobs',
-    ],
-    inTheMeantime: {
-      text: 'Inspect 15-minute telemetry sparklines and export CSV data.',
-      actionText: 'Open Signals Catalog',
-      path: '/collector/signals',
-    },
-  },
-  '/alarms': {
-    title: 'Alarms & Events',
-    valueProp: 'ISA-18.2 compliant industrial alarm management, deadbands, priority dispatch, and event tracking.',
-    icon: Bell,
-    projectedFeatures: [
-      'Configurable high/low setpoint thresholds, rate-of-change, and deadband alarms',
-      'Alarm shelving, acknowledgment tracking, and operator audit trail',
-      'Multi-channel notification dispatch via email, webhooks, and push alerts',
-      'Historical alarm frequency analysis and bad actor reporting',
-    ],
-    inTheMeantime: {
-      text: 'Monitor connection health and live telemetry status in Connections.',
-      actionText: 'Open Connections',
-      path: '/collector/connections',
-    },
-  },
-  '/analytics': {
-    title: 'Analytics',
-    valueProp: 'Throughput, cycle-time statistics, statistical process control, and anomaly detection models.',
-    icon: LineChart,
-    projectedFeatures: [
-      'Automated throughput and availability metrics across assets and processes',
-      'Cycle-time distribution and variability root cause analysis',
-      'Statistical process control (SPC) run charts with rule violation alerts',
-      'Comparative throughput benchmarks and period-over-period summaries',
-    ],
-    inTheMeantime: {
-      text: 'Review message ingestion throughput and data quality in Overview.',
-      actionText: 'Open Overview',
-      path: '/overview',
-    },
-  },
-  '/reports': {
-    title: 'Reports',
-    valueProp: 'Scheduled operational reports, compliance summaries, and automated delivery.',
-    icon: FileText,
-    projectedFeatures: [
-      'Automated interval reports and asset availability tallies',
-      'Pre-built PDF and Excel report templates for operations teams',
-      'Scheduled recurring report generation with automated delivery',
-      'Compliance and data audit certification summaries',
-    ],
-    inTheMeantime: {
-      text: 'Export filtered signal and telemetry tables to CSV.',
-      actionText: 'Export from Signals Catalog',
-      path: '/collector/signals',
-    },
-  },
-  '/administration': {
-    title: 'Administration',
-    valueProp: 'Centralized administration, access control management, and appliance system diagnostics.',
-    icon: Settings,
-    projectedFeatures: [
-      'Enterprise role-based access control (RBAC) and operator group permissions',
-      'System backup, configuration export, and disaster recovery tools',
-      'Multi-tenant network proxy settings and custom TLS certificate management',
-      'Appliance resource monitoring, disk space management, and system updates',
-    ],
-    inTheMeantime: {
-      text: 'Manage data connections and collector runtimes.',
-      actionText: 'Open Connections',
-      path: '/collector/connections',
-    },
-  },
-};
-
-const SUBFEATURE_INFO: Record<string, { moduleKey: string; name: string }> = {
-  '/dashboards/library': { moduleKey: '/dashboards', name: 'Dashboard Library' },
-  '/dashboards/builder': { moduleKey: '/dashboards', name: 'Dashboard Builder' },
-  '/dashboards/widgets': { moduleKey: '/dashboards', name: 'Widget Library' },
-  '/historian/explorer': { moduleKey: '/historian', name: 'Data Explorer' },
-  '/historian/policies': { moduleKey: '/historian', name: 'Storage Policies' },
-  '/historian/retention': { moduleKey: '/historian', name: 'Retention & Export' },
-  '/alarms/rules': { moduleKey: '/alarms', name: 'Alarm Rules' },
-  '/alarms/active': { moduleKey: '/alarms', name: 'Active Alarms' },
-  '/alarms/history': { moduleKey: '/alarms', name: 'Event History' },
-  '/analytics/workspace': { moduleKey: '/analytics', name: 'Analysis Workspace' },
-  '/analytics/advanced': { moduleKey: '/analytics', name: 'Advanced Trends' },
-  '/reports/library': { moduleKey: '/reports', name: 'Report Library' },
-  '/reports/builder': { moduleKey: '/reports', name: 'Report Builder' },
-  '/reports/schedules': { moduleKey: '/reports', name: 'Schedules' },
-  '/administration/general': { moduleKey: '/administration', name: 'General Settings' },
-  '/administration/users': { moduleKey: '/administration', name: 'Users & Roles' },
-  '/administration/integrations': { moduleKey: '/administration', name: 'Integrations' },
-  '/administration/audit': { moduleKey: '/administration', name: 'Audit Log' },
-};
-
-export const ComingSoonPage: React.FC = () => {
-  const location = useLocation();
-  const currentPath = location.pathname.toLowerCase();
-  const subFeature = SUBFEATURE_INFO[currentPath];
-  const matchedKey =
-    subFeature?.moduleKey ||
-    Object.keys(COMING_SOON_MODULES).find(
-      (k) => currentPath === k || currentPath.startsWith(k + '/')
-    ) ||
-    currentPath;
-
-  const moduleInfo =
-    COMING_SOON_MODULES[matchedKey] || {
-      title: 'Module Under Construction',
-      valueProp: 'This capability is planned for an upcoming FactoriX release.',
-      icon: Clock,
-      projectedFeatures: [
-        'Dedicated industrial workflow configuration',
-        'Integration with Unified Namespace telemetry',
-        'Enterprise access control and audit logging',
-      ],
-      inTheMeantime: {
-        text: 'Explore your asset hierarchy and live data collection.',
-        actionText: 'Go to Asset Hierarchy',
-        path: '/factory/structure',
-      },
-    };
-
-  const Icon = moduleInfo.icon;
-
+export function ComingSoonPage() {
+  const { pathname } = useLocation();
+  const active = analysisSections.find(section => section.path === pathname.replace(/\/$/, '')) ?? analysisSections[0];
   return (
-    <div className="max-w-4xl mx-auto py-10 px-6 animate-in fade-in duration-150">
-      <div className="bg-white rounded-2xl border border-[#D4DFEC] shadow-sm p-8">
-        <div className="flex items-center gap-3 mb-6">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-bold bg-[#EEF5FF] text-[#1D63BD] border border-[#BED7F7]">
-            <Clock className="w-3.5 h-3.5" />
-            Coming soon
-          </span>
-        </div>
-
-        <div className="flex items-start gap-5">
-          <div className="p-3.5 rounded-xl bg-[#0B2545] text-white shrink-0 shadow-md">
-            <Icon className="w-7 h-7" />
-          </div>
-          <div>
-            {subFeature && (
-              <div className="text-xs font-semibold text-blue-600 mb-1">
-                {moduleInfo.title} › {subFeature.name}
-              </div>
-            )}
-            <h1 className="text-[24px] font-extrabold text-[#111B37] tracking-tight">
-              {subFeature ? subFeature.name : moduleInfo.title}
-            </h1>
-          </div>
-        </div>
-
-
-      </div>
-    </div>
+    <FeaturePage title={analysisTitle} tabs={analysisSections} activePath={active.path}
+      action={<span className="inline-flex items-center gap-1.5 rounded-control bg-fx-bg-soft px-2 py-1 text-xs font-semibold text-fx-body">
+        <Clock aria-hidden="true" size={14} /> Coming soon
+      </span>}>
+      <Card title={active.label}>
+        <p className="mb-4 text-fx-muted">
+          {active.label} is planned for a future release. Use Historian to compare recorded signals now.
+        </p>
+        <Link to="/historian/historian" className={buttonClassName('outline', 'sm')}>Open Historian</Link>
+      </Card>
+    </FeaturePage>
   );
-};
+}

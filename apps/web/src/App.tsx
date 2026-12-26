@@ -1,3 +1,4 @@
+import { analysisSections } from './pages/FutureModules/analysisNavigation';
 import React from 'react';
 import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import {
@@ -257,21 +258,20 @@ const OperationalRoutes: React.FC = () => (
     <Route path="/administration/users" element={<UsersPage />} />
     <Route path="/administration/audit" element={<AuditPageView />} />
 
-    {/* Coming soon routes */}
+    {/* Operational modules and Data Analyst preview */}
     <Route path="/alarms" element={<Navigate to="/alarms/active" replace />} />
     <Route path="/alarms/active" element={<ActiveAlarmsPage />} />
     <Route path="/alarms/history" element={<AlarmHistoryPage />} />
     <Route path="/alarms/rules" element={<AlarmRulesPage />} />
-    <Route path="/analytics/*" element={<ComingSoonPage />} />
-    <Route path="/analytics" element={<ComingSoonPage />} />
+    <Route path="/analytics" element={<RedirectWithQuery to={analysisSections[0].path} />} />
+    {analysisSections.map(section => <Route key={section.path} path={section.path} element={<ComingSoonPage />} />)}
     <Route path="/reports" element={<ReportsLayout />}>
       <Route index element={<Navigate to="library" replace />} />
       <Route path="library" element={<ReportLibraryPage />} />
       <Route path="generated" element={<ReportRunsPage />} />
       <Route path="schedules" element={<ReportSchedulesPage />} />
     </Route>
-    <Route path="/administration/*" element={<ComingSoonPage />} />
-    <Route path="/administration" element={<ComingSoonPage />} />
+    <Route path="/administration" element={<RedirectWithQuery to="/administration/settings" />} />
 
     {/* Legacy Route Redirects with preserved Query Parameters (§2.3 & TC-UI-NAV-06) */}
     <Route path="/topology" element={<RedirectWithQuery to="/factory/structure" />} />

@@ -130,3 +130,7 @@ Mở **Data Inspector** ở bảng Signals, **ƒx · Calculation** trong bảng 
 Trong **Calculation**, kiểm tra evaluation ID và revision. Với Model tổng hợp nhiều Edge, bảng input và biểu thức thay số dùng các giá trị evaluator đã lưu cùng kết quả. Ngày giờ thu và trạng thái giải thích vì sao một input thiếu. Khi chỉ giữ output hoặc quyền nguồn đã thay đổi, drawer giới hạn phần bằng chứng tương ứng.
 
 Trong **Knowledge Graph**, chọn **Structure**, mở từng nhánh và dùng **Show more** cho 20 mục tiếp. Tìm một thiết bị rồi nhấn Enter để mở đường dẫn tổ tiên. **Back** trở về phạm vi trước. Chuyển sang **Data flow** để mở nhóm Connection, Model hoặc nơi lưu trữ; dùng **Dependencies** để xem các liên kết một bước của điểm đã chọn. Trên máy có nhiều Signal, chọn tên Signal trong drawer trước khi mở Historian.
+
+## Data Analyst
+
+Nhóm **Data Analyst** ở cuối thanh bên giữ lại hai mục **Analysis Workspace** và **Advanced Trends**. Nhãn **Coming soon** cho biết đây là màn hình giới thiệu. Hai mục này chưa chạy phân tích hoặc ghi cấu hình. Chọn **Open Historian** để xem và so sánh dữ liệu lịch sử hiện có.
