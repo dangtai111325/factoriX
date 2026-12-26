@@ -8,6 +8,10 @@ Dòng bộ cài online có Agent hỗ trợ OTA trên Linux và Windows x64. Đ�
 - Windows dùng Python native trong `%LOCALAPPDATA%\FactoriXRelease\python\Scripts\python.exe` và snapshot đã xác minh của runtime `tools/release/`, `.vscode/tasks.json` cùng payload contract cần thiết, tải từ `git archive` của repo VPS. Mở `FactoriX-Build-Installer.code-workspace` trong thư mục snapshot bằng **VS Code local**, không mở bản mirror source local. Giữ thông tin SHA của snapshot trong hồ sơ bàn giao. Nếu hợp đồng gọi CLI đổi thì tạo snapshot từ SHA mới, không sửa bằng tay thư mục tool. Build ứng dụng thường không cần refresh launcher: phần đóng gói VPS lấy source đã chọn, không build source từ snapshot Windows.
 - Không cần khóa ký, PAT GHCR, TUF hoặc Pages để build/verify. Chạy Docker Desktop trên laptop (Linux containers) khi cài/kiểm thử artifact, không phải khi build VPS.
 
+### Khi Windows dừng ở StartingDatabases
+
+Nếu Docker đã tạo container nhưng chưa có sự kiện start, đối chiếu thời gian và trạng thái theo đúng project. Xác minh Docker có chạy được một container tối giản, không mạng, từ image có sẵn trước khi quy lỗi cho database. Không tăng timeout hay xóa volume để bỏ qua lỗi. Khi Windows cho phép gán Job Object, launcher hủy cả CLI và tiến trình Compose con cùng nhóm nếu quá hạn. Thao tác phía daemon có thể còn tiếp diễn. Đối chiếu journal và tài nguyên thực trước khi tiếp tục. Chỉ khởi động lại Docker sau khi đánh giá tác động tới các ứng dụng khác.
+
 ## 2. Build và kiểm tra
 
 Bản nguồn v1.1.0 dùng Alembic head `0040_output_policy`. Đối chiếu head với `infrastructure/distribution/clean-state-allowlist.json` và `release/manifest.json`. Kiểm tra các phiên bản package và lockfile trong `tests/distribution/test_distribution_contracts.py`. CI kiểm hai launcher trên cùng nguồn bằng `apps/bootstrap/Dockerfile.builder`. Kết quả build launcher và kiểm thử Windows ACL bằng fixture là bằng chứng kỹ thuật riêng, chưa đủ điều kiện nghiệm thu bộ cài trên hai hệ điều hành.
