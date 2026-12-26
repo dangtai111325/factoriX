@@ -13,7 +13,58 @@ _SCOPE = """
        SELECT FROM jsonb_to_recordset(CAST(:visible AS jsonb)) v(origin uuid,kind text,source uuid,epoch bigint)
        WHERE v.origin=a.origin_id AND v.kind=a.source_kind AND v.source=a.source_id AND v.epoch=a.origin_epoch)))
 """
+
+# Map original source identities to the serving installation's identities.
+_LINKS = """
+    LEFT JOIN LATERAL (
+      SELECT s.id AS point_id,s.resource_id AS asset_id,r.name AS asset_label,
+             r.site_id AS factory_id,s.id::text AS historian_token
+        FROM signal_definitions s JOIN resources r ON r.tenant_id=s.tenant_id AND r.id=s.resource_id
+       WHERE NOT a.replica AND a.source_kind='signal' AND s.tenant_id=a.tenant_id AND s.id=a.source_id
+      UNION ALL
+      SELECT i.point_id,g.resource_id,r.name,r.site_id,'mod:' || CAST(g.id AS text) || ':' || i.field_path
+        FROM integration_model_fields i JOIN output_groups g ON g.tenant_id=i.tenant_id AND g.id=i.model_id
+        LEFT JOIN resources r ON r.tenant_id=g.tenant_id AND r.id=g.resource_id
+       WHERE NOT a.replica AND a.source_kind='model_field' AND i.tenant_id=a.tenant_id
+         AND i.point_id=a.source_id AND NOT i.replica
+      UNION ALL
+      SELECT s.center_id,s.mapped_resource_id,r.name,NULL::uuid,s.center_id::text
+        FROM replica_signals s LEFT JOIN replica_resources r ON r.tenant_id=s.tenant_id
+          AND r.origin_installation_id=s.origin_installation_id AND r.center_id=s.mapped_resource_id
+       WHERE a.replica AND a.source_kind='signal' AND s.tenant_id=a.tenant_id
+         AND s.origin_installation_id=a.origin_id AND s.origin_id=a.source_id
+      UNION ALL
+      SELECT i.point_id,m.mapped_resource_id,r.name,NULL::uuid,
+             'mod:' || CAST(m.center_id AS text) || ':' || i.field_path
+        FROM integration_model_fields i JOIN replica_models m ON m.tenant_id=i.tenant_id AND m.center_id=i.model_id
+        LEFT JOIN replica_resources r ON r.tenant_id=m.tenant_id
+          AND r.origin_installation_id=m.origin_installation_id AND r.center_id=m.mapped_resource_id
+       WHERE a.replica AND a.source_kind='model_field' AND i.tenant_id=a.tenant_id AND i.replica
+         AND m.origin_installation_id=a.origin_id AND i.field_id=a.source_id AND i.active
+       LIMIT 1
+    ) link ON true
+    LEFT JOIN LATERAL (
+      WITH RECURSIVE ancestry AS (
+        SELECT r.center_id,r.mapped_parent_id,r.type_key,r.name,ARRAY[r.center_id] AS path
+          FROM replica_resources r WHERE a.replica AND r.tenant_id=a.tenant_id
+           AND r.origin_installation_id=a.origin_id AND r.center_id=link.asset_id
+        UNION ALL
+        SELECT r.center_id,r.mapped_parent_id,r.type_key,r.name,x.path || r.center_id
+          FROM replica_resources r JOIN ancestry x ON r.center_id=x.mapped_parent_id
+         WHERE r.tenant_id=a.tenant_id AND r.origin_installation_id=a.origin_id
+           AND cardinality(x.path)<64 AND NOT r.center_id=ANY(x.path)
+      ) SELECT center_id AS id,name FROM ancestry WHERE lower(type_key) IN ('site','factory')
+        ORDER BY cardinality(path) LIMIT 1
+    ) factory ON true
+"""
+
+
+def linked_scope():
+    return _SCOPE.replace("    WHERE a.tenant_id", _LINKS + "    WHERE a.tenant_id", 1)
+
 _FILTER = """
+    AND (CAST(:factory AS uuid) IS NULL OR COALESCE(link.factory_id,factory.id)=:factory)
+    AND (CAST(:asset AS uuid) IS NULL OR link.asset_id=:asset)
     AND (CAST(:orig AS uuid) IS NULL OR a.origin_id=:orig)
     AND (CAST(:rule AS uuid) IS NULL OR a.rule_id=:rule)
     AND (CAST(:source AS uuid) IS NULL OR a.source_id=:source)
@@ -25,10 +76,10 @@ _FILTER = """
 """
 
 
-def args(tenant, *, origin_id=None, rule_id=None, source_id=None, incident_id=None, severity="", q="", state="all"):
+def args(tenant, *, origin_id=None, factory_id=None, asset_id=None, rule_id=None, source_id=None, incident_id=None, severity="", q="", state="all"):
     return dict(
         tenant=tenant,
-        orig=origin_id,
+        orig=origin_id, factory=factory_id, asset=asset_id,
         rule=rule_id,
         source=source_id,
         incident=incident_id,
@@ -68,6 +119,9 @@ def incident_view(r, *, ack):
     } | {
         "value": r["value_json"],
         "can_ack": ack and not r["replica"] and r["state"] in {"ACTIVE", "CLEARED"} and r["acked_at"] is None,
+        "serving_point_id": r.get("serving_point_id"), "asset_id": r.get("asset_id"),
+        "asset_label": r.get("asset_label"), "factory_id": r.get("factory_id"),
+        "historian_token": r.get("historian_token"),
         "group_size": r.get("group_size", 1),
         "link_state": r.get("link_state", "LOCAL"),
     }
@@ -77,14 +131,16 @@ async def incidents(session, params, *, after=None, limit=50, can_ack=False):
     rows = await fetch_all(
         session,
         """WITH scoped AS (
-        SELECT a.*,COALESCE((SELECT t.payload->>'group' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
+        SELECT a.*,link.point_id AS serving_point_id,link.asset_id,link.asset_label,
+          COALESCE(link.factory_id,factory.id) AS factory_id,link.historian_token,
+          COALESCE((SELECT t.payload->>'group' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
             AND t.incident_id=a.id ORDER BY t.sequence LIMIT 1),'') AS configured_group,
           COALESCE((SELECT t.payload->>'group_mode' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
             AND t.incident_id=a.id ORDER BY t.sequence LIMIT 1),'ALL') AS group_mode,CASE WHEN NOT a.replica THEN 'LOCAL' WHEN f.link_status='ONLINE'
           AND f.last_seen_at>now()-interval '20 seconds' THEN 'ONLINE' ELSE 'LAST_KNOWN' END AS link_state,
           count(*) OVER (PARTITION BY a.origin_id,COALESCE(a.cause_id,a.id)) AS group_size
         """
-        + _SCOPE
+        + linked_scope()
         + _FILTER
         + """)
         , ranked AS (
@@ -104,6 +160,31 @@ async def incidents(session, params, *, after=None, limit=50, can_ack=False):
         "items": [incident_view(r, ack=can_ack) for r in rows[:limit]],
         "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
     }
+
+
+async def filter_options(session, tenant, kind, *, origin_id=None, factory_id=None, q="", after=None, limit=50):
+    # Only options attached to incidents currently visible under the same
+    # permission and replication predicates as the incident list.
+    expressions = {
+        "origin": ("a.origin_id", "COALESCE(f.label,(SELECT display_name FROM installation_profile WHERE singleton_id=1),a.origin_id::text)"),
+        "factory": ("COALESCE(link.factory_id,factory.id)",
+                    "COALESCE((SELECT name FROM sites WHERE tenant_id=a.tenant_id AND id=link.factory_id),factory.name)"),
+        "asset": ("link.asset_id", "link.asset_label"),
+    }
+    identity, label = expressions[kind]
+    rows = await fetch_all(session, f"""
+        WITH options AS (
+          SELECT DISTINCT {identity} AS id,{label} AS label
+          """ + linked_scope() + """
+            AND (CAST(:orig AS uuid) IS NULL OR a.origin_id=:orig)
+            AND (CAST(:factory AS uuid) IS NULL OR COALESCE(link.factory_id,factory.id)=:factory)
+        ) SELECT id,COALESCE(label,id::text) AS label FROM options
+          WHERE id IS NOT NULL AND (CAST(:after AS uuid) IS NULL OR id>:after)
+            AND (:q='' OR strpos(lower(COALESCE(label,id::text)),lower(:q))>0)
+          ORDER BY id LIMIT :limit
+    """, dict(tenant=tenant, visible=await visible_mirrors(session, tenant), orig=origin_id,
+              factory=factory_id, q=q.strip(), after=after, limit=limit+1))
+    return {"items": rows[:limit], "next_cursor": rows[limit-1]["id"] if len(rows)>limit else None}
 
 
 async def counts(session, tenant):

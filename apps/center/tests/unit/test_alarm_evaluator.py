@@ -150,3 +150,16 @@ def test_effective_deadband_matches_clear_boundary_saved_in_journal(direction, a
     assert clear_threshold(rule) == at_clear
     events = preview(Preview(rule=rule, samples=[sample(0, normal), sample(1, at_clear), sample(2, beyond_clear)]))
     assert [row["at"] for row in events["transitions"]] == [sample(0, normal).at, sample(2, beyond_clear).at]
+
+
+
+def test_stale_alarm_cannot_clear_on_delayed_bad_or_unknown_evidence():
+    rule = RuleDraft(name="Stale", source_kind="signal", source_id=uuid4(), condition="STALE")
+    state, action = advance(rule, {}, sample(0, 1, "GOOD", "STALE"), active=False)
+    assert action == "ACTIVATE"
+    for at, quality, freshness in ((1, "GOOD", "DELAYED"), (2, "BAD", "FRESH"),
+                                    (3, "UNKNOWN", "FRESH"), (4, "GOOD", "NO_DATA")):
+        state, action = advance(rule, state, sample(at, 1, quality, freshness), active=True)
+        assert action is None and not state["known"]
+    _, action = advance(rule, state, sample(5, 1, "GOOD", "FRESH"), active=True)
+    assert action == "CLEAR"

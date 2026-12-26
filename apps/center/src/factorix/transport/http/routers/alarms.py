@@ -166,12 +166,22 @@ async def preview(body: Preview, ctx: Ctx):
     return simulate(body)
 
 
+@router.get(BASE + "/filter-options")
+async def filter_options(ctx: Ctx, kind: Literal["origin", "factory", "asset"],
+                         origin_id: UUID | None = None, factory_id: UUID | None = None,
+                         q: str = Query("", max_length=256), cursor: UUID | None = None, limit: Limit = 50):
+    return await views.filter_options(ctx.session, ctx.tenant, kind, origin_id=origin_id,
+                                      factory_id=factory_id, q=q, after=cursor, limit=limit)
+
+
 @router.get(BASE + "/incidents")
 async def incidents(
     ctx: Ctx,
     state: Literal["active", "needs_action", "all"] = "all",
     severity: Severity | None = None,
     origin_id: UUID | None = None,
+    factory_id: UUID | None = None,
+    asset_id: UUID | None = None,
     rule_id: UUID | None = None,
     source_id: UUID | None = None,
     q: str = Query("", max_length=256),
@@ -179,7 +189,8 @@ async def incidents(
     limit: Limit = 50,
 ):
     params = views.args(
-        ctx.tenant, state=state, severity=severity or "", origin_id=origin_id, rule_id=rule_id, source_id=source_id, q=q
+        ctx.tenant, state=state, severity=severity or "", origin_id=origin_id, factory_id=factory_id,
+        asset_id=asset_id, rule_id=rule_id, source_id=source_id, q=q
     )
     return await views.incidents(ctx.session, params, after=cursor, limit=limit, can_ack=ctx.can_ack)
 

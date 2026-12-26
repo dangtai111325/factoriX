@@ -18,11 +18,11 @@ import { serverNowMs } from '../../lib/serverClock';
 import { alarmGet, alarmUrl, alarmWrite, useAlarmAccess, type Incident, type Page, type Rule, type Severity, type Transition } from './alarmApi';
 import { alarmSourceLabels, alarmStateLabel, conditionLabels, qualityLabel, severityLabels, transitionLabel } from './alarmLabels';
 import { RuleEditor } from './RuleEditor';
+import { incidentHistoryUrl } from './alarmNavigation';
 import { ruleInitial, rulePayload } from './ruleModel';
 
 const severities = Object.keys(severityLabels) as Severity[];
 const severityStyle: Record<Severity, BadgeVariant> = { INFO: 'info', LOW: 'neutral', MEDIUM: 'warning', HIGH: 'error', CRITICAL: 'error' };
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function errorText(err: unknown) {
   if (err instanceof ApiError && err.status === 409) return 'The alarm changed. Refresh and review the latest revision.';
@@ -56,6 +56,40 @@ function Pages({ count, next, onPrevious, onNext }: { count: number; next: strin
   return <div className="mt-3 flex items-center justify-end gap-2 border-t border-fx-border pt-3 text-xs text-fx-muted">
     <Button icon={<ChevronLeft size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={count < 2} onClick={onPrevious}>Previous</Button>
     <span>Page {count}</span><Button icon={<ChevronRight size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={!next} onClick={onNext}>Next</Button>
+  </div>;
+}
+
+type FilterOption = { id: string; label: string };
+function AlarmFilter({ kind, value, origin, factory, onChange }: {
+  kind: 'origin' | 'factory' | 'asset'; value: string; origin?: string; factory?: string; onChange: (id: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [selected, setSelected] = useState<FilterOption | null>(null);
+  const path = alarmUrl('/filter-options', { kind, origin_id: origin, factory_id: factory, q: query.trim(),
+    cursor: cursors[cursors.length - 1], limit: '50' });
+  const { page, loading, error } = usePage<FilterOption>(path, 0);
+  const label = kind === 'origin' ? 'Edge / origin' : kind === 'factory' ? 'Factory' : 'Asset';
+  const options = page?.items || [];
+  return <div className="min-w-0 space-y-1">
+    <label className="text-xs font-semibold">{label}
+      <Select className="mt-1" aria-label={label} value={value} onChange={e => {
+        const id = e.target.value;
+        setSelected(options.find(x => x.id === id) || null); onChange(id);
+      }}>
+        <option value="">All {kind === 'origin' ? 'origins' : kind + 's'}</option>
+        {value && !options.some(x => x.id === value) && <option value={value}>{selected?.id === value ? selected.label : value}</option>}
+        {options.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+      </Select>
+    </label>
+    <TextInput aria-label={'Search ' + label} placeholder={'Find ' + label.toLowerCase()} value={query}
+      onChange={e => { setQuery(e.target.value); setCursors([null]); }} />
+    <div className="flex gap-2 text-xs">
+      {cursors.length > 1 && <button type="button" className="text-fx-primary underline" onClick={() => setCursors(c => c.slice(0,-1))}>Previous options</button>}
+      {page?.next_cursor && <button type="button" className="text-fx-primary underline" onClick={() => setCursors(c => [...c,page.next_cursor])}>More options</button>}
+      {loading && <span className="text-fx-muted">Loading</span>}
+    </div>
+    {error && <InlineNotice>{error}</InlineNotice>}
   </div>;
 }
 
@@ -96,8 +130,13 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
           ['Activated', time(item.activated_at)], ['Cleared', time(item.cleared_at)], ['Acknowledged', time(item.acked_at) + ' · ' + (item.ack_by || '—')],
         ].map(([label, value]) => <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
-      {(item.source_kind === 'signal' || item.source_kind === 'model_field') &&
-        <Button icon={<Search size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setInspectId(item.source_id)}>Inspect data</Button>}
+      <div className="flex flex-wrap items-center gap-3">
+        {item.asset_id && <Link className="text-fx-primary underline" to={'/factory/graph?resourceId=' + encodeURIComponent(item.asset_id)}>
+          Open asset{item.asset_label ? ' · ' + item.asset_label : ''}</Link>}
+        {incidentHistoryUrl(item) && <Link className="text-fx-primary underline" to={incidentHistoryUrl(item)!}>Open Historian around incident</Link>}
+      </div>
+      {item.serving_point_id && (item.source_kind === 'signal' || item.source_kind === 'model_field') &&
+        <Button icon={<Search size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setInspectId(item.serving_point_id)}>Inspect data</Button>}
       {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} />}
       {item.ack_note && <p>ACK note · {item.ack_note}</p>}
       {item.can_ack && <div className="space-y-2">
@@ -128,14 +167,16 @@ function Incidents() {
   const [state, setState] = useState<'active' | 'needs_action' | 'all'>(initial);
   const [severity, setSeverity] = useState('');
   const [origin, setOrigin] = useState('');
+  const [factory, setFactory] = useState('');
+  const [asset, setAsset] = useState('');
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [selected, setSelected] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [now, setNow] = useState(serverNowMs);
   const cursor = cursors[cursors.length - 1];
-  const validOrigin = !origin.trim() || uuid.test(origin.trim());
-  const path = alarmUrl('/incidents', { state, severity, origin_id: validOrigin ? origin.trim() : '', q: query.trim(), limit: '50', cursor });
+  const path = alarmUrl('/incidents', { state, severity, origin_id: origin, factory_id: factory,
+    asset_id: asset, q: query.trim(), limit: '50', cursor });
   const { page, loading, error } = usePage<Incident>(path, refresh);
   useEffect(() => { const timer = window.setInterval(() => setNow(serverNowMs()), 30000); return () => window.clearInterval(timer); }, []);
   const resetPage = () => setCursors([null]);
@@ -168,14 +209,17 @@ function Incidents() {
         <label className="text-xs font-semibold">Severity<Select className="mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
           <option value="">All severities</option>{severities.map(s => <option key={s} value={s}>{severityLabels[s]}</option>)}
         </Select></label>
-        <label className="text-xs font-semibold">Origin ID<TextInput className="mt-1" value={origin} placeholder="All origins" onChange={e => { setOrigin(e.target.value); resetPage(); }} /></label>
+        <AlarmFilter kind="origin" value={origin} onChange={id => { setOrigin(id); setFactory(''); setAsset(''); resetPage(); }} />
+        <AlarmFilter key={'factory-' + origin} kind="factory" value={factory} origin={origin}
+          onChange={id => { setFactory(id); setAsset(''); resetPage(); }} />
+        <AlarmFilter key={'asset-' + origin + '-' + factory} kind="asset" value={asset} origin={origin} factory={factory}
+          onChange={id => { setAsset(id); resetPage(); }} />
         <div><span className="text-xs font-semibold">Search</span><SearchField label="Search alarms" placeholder="Rule or source" value={query}
           onChange={value => { setQuery(value); resetPage(); }} /></div>
       </div>
-      {!validOrigin && <InlineNotice className="my-2">Enter a canonical origin UUID.</InlineNotice>}
       <div className="my-2 flex flex-wrap gap-2">
         <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
-        <Button icon={<FilterX size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setQuery(''); resetPage(); }}>Clear filters</Button>
+        <Button icon={<FilterX size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setFactory(''); setAsset(''); setQuery(''); resetPage(); }}>Clear filters</Button>
       </div>
       {loading && <RemoteLoadingState subject="alarms" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
       {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No incidents match these filters.</p>}

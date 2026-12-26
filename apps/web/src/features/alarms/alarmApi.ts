@@ -15,6 +15,8 @@ export type Rule = RuleDraft & { id: string; revision: number; read_only: boolea
 export type Incident = {
   id: string; rule_id: string; rule_name: string; rule_revision: number; source_kind: AlarmKind; source_id: string;
   source_label: string; origin_id: string; severity: Severity; condition: Condition; value: unknown; quality: string;
+  serving_point_id: string | null; asset_id: string | null; asset_label: string | null;
+  factory_id: string | null; historian_token: string | null;
   state: string; activated_at: string; cleared_at: string | null; acked_at: string | null; ack_by: string | null;
   ack_note: string | null; revision: number; can_ack: boolean; link_state: string; cause_id: string | null; cause_label: string | null; group_size: number;
 };

@@ -227,6 +227,29 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             assert len((await views.timeline(s, p["ct"]))["items"]) == 7
             copied = (await views.incidents(s, views.args(p["ct"]), can_ack=True))["items"]
             assert len(copied) == 3 and all(not i["can_ack"] for i in copied)
+            assert all(i["serving_point_id"] == p["remote_signal"] and
+                       i["asset_id"] == p["remote_asset"] and
+                       i["historian_token"] == str(p["remote_signal"]) for i in copied)
+            replica_site, original_site = uuid4(), uuid4()
+            await sql("""INSERT INTO replica_resources(center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
+                VALUES(:site,:ct,:node,:original,'site','S','Factory')""", site=replica_site, original=original_site)
+            await sql("""INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
+                VALUES(:id,:ct,:node,:tenant,'resource',:original,:site)""", id=uuid4(), original=original_site, site=replica_site)
+            await sql("UPDATE replica_resources SET mapped_parent_id=:site WHERE center_id=:remote_asset", site=replica_site)
+            linked = (await views.incidents(s, views.args(p["ct"])))["items"]
+            assert all(x["factory_id"] == replica_site for x in linked), [(x["factory_id"],x["asset_id"]) for x in linked]
+            assert len(linked) == 3, linked
+            assert len((await views.incidents(s, views.args(p["ct"], origin_id=p["node"])))["items"]) == 3, [(x["origin_id"], p["node"]) for x in linked]
+            assert len((await views.incidents(s, views.args(p["ct"], factory_id=replica_site)))["items"]) == 3
+            assert len((await views.incidents(s, views.args(p["ct"], asset_id=p["remote_asset"])))["items"]) == 3
+            filtered = await views.incidents(s, views.args(p["ct"], origin_id=p["node"],
+                factory_id=replica_site, asset_id=p["remote_asset"]))
+            assert len(filtered["items"]) == 3
+            assert (await views.filter_options(s, p["ct"], "asset", origin_id=p["node"],
+                factory_id=replica_site))["items"] == [{"id":p["remote_asset"],"label":"Kiln"}]
+            assert (await views.filter_options(s, p["ct"], "factory"))["items"] == [
+                {"id":replica_site,"label":"Factory"}]
+            assert not (await views.incidents(s, views.args(p["ct"], asset_id=uuid4())))["items"]
             with pytest.raises(AppError):
                 await service.ack(s, p["ct"], p["actor"], copied[0]["id"], "", copied[0]["revision"])
             # Center must infer a lost Edge even before the periodic fleet sweep updates its row.
@@ -268,6 +291,26 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
                 quality="GOOD", freshness="FRESH"), 2, p["worker"])
             new_active = (await views.incidents(s, views.args(p["tenant"], state="active")))["items"]
             assert len(new_active) == 1 and new_active[0]["origin_epoch"] == 2 and new_active[0]["id"] != old_active
+            # A stale incident survives delayed/bad evidence and clears only on recovery.
+            stale_draft = RuleDraft(name="Stale", source_kind="signal", source_id=p["signal"],
+                                    condition="STALE", enabled=True)
+            stale_rule = await service.save_rule(s, p["tenant"], p["actor"], stale_draft)
+            async def stale_sample(offset, quality, freshness):
+                row = await service.rule_record(s, p["tenant"], stale_rule["id"], lock=True)
+                await service.process_rule(s, row, Sample(at=t+timedelta(seconds=offset), value=1,
+                    quality=quality, freshness=freshness), 1, p["worker"])
+                return row
+            opened = await stale_sample(10, "GOOD", "STALE")
+            incident = opened["active_incident"]
+            assert incident
+            await stale_sample(11, "GOOD", "DELAYED")
+            await stale_sample(12, "BAD", "FRESH")
+            await stale_sample(13, "UNKNOWN", "NO_DATA")
+            assert (await service.rule_record(s, p["tenant"], stale_rule["id"]))["active_incident"] == incident
+            await stale_sample(14, "GOOD", "FRESH")
+            assert (await service.rule_record(s, p["tenant"], stale_rule["id"]))["active_incident"] is None
+            events = (await views.timeline(s, p["tenant"], incident_id=incident))["items"]
+            assert [x["transition"] for x in sorted(events, key=lambda x: x["sequence"])] == ["ACTIVATE", "CLEAR"]
             await s.rollback()
     finally:
         await engine.dispose()

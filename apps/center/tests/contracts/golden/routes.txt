@@ -16,6 +16,7 @@ POST /api/v1/admin/users
 PATCH /api/v1/admin/users/{user_id}
 POST /api/v1/admin/users/{user_id}/password
 GET /api/v1/alarms/counts
+GET /api/v1/alarms/filter-options
 GET /api/v1/alarms/history
 GET /api/v1/alarms/incidents
 GET /api/v1/alarms/incidents/{incident_id}

@@ -22,9 +22,14 @@ def evidence(rule: RuleDraft, sample: Sample, active: bool) -> bool | None:
             return None
         abnormal = sample.quality in {"BAD", "UNCERTAIN"}
     elif condition == "STALE":
-        if sample.freshness in {"UNKNOWN", "NO_DATA"}:
+        # Delayed or bad-quality data does not establish a healthy recovery.
+        # A proven stale sample may activate; only fresh good evidence clears.
+        if sample.freshness == "STALE":
+            abnormal = True
+        elif sample.freshness == "FRESH" and sample.quality == "GOOD":
+            abnormal = False
+        else:
             return None
-        abnormal = sample.freshness == "STALE"
     elif condition == "MODEL_INVALID":
         if sample.freshness != "FRESH" or sample.quality not in {"GOOD", "BAD", "UNCERTAIN"}:
             return None
