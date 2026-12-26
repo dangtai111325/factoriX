@@ -2915,7 +2915,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod online_installer_tests {
+pub(crate) mod online_installer_tests {
     use super::*;
     use super::tests::{hex_sha, hybrid_fixture, write_archive};
 
@@ -2971,6 +2971,11 @@ mod online_installer_tests {
 
     fn write_online_root(manifest: &Manifest, archive: &Path) -> PathBuf {
         let root = temp_test_dir("pkg");
+        populate_online_root(&root, manifest, archive);
+        root
+    }
+
+    fn populate_online_root(root: &Path, manifest: &Manifest, archive: &Path) {
         fs::create_dir_all(root.join("deployment")).unwrap();
         fs::create_dir_all(root.join("release")).unwrap();
         fs::create_dir_all(root.join("images")).unwrap();
@@ -2990,7 +2995,20 @@ mod online_installer_tests {
             lines.push_str(&format!("{}  {rel}\n", hash(&root.join(rel)).unwrap()));
         }
         fs::write(root.join(CHECKSUMS_PATH), lines).unwrap();
-        root
+    }
+
+    pub(crate) fn recovery_media() -> Result<(tempfile::TempDir, Package)> {
+        let alias = "factorix/appliance:1.1.0";
+        let (mut manifest, _) = online_manifest_for(alias);
+        manifest.version = "1.1.0".into();
+        manifest.alembic_head = "0040_output_policy".into();
+        let (files, _) = hybrid_fixture(alias);
+        let archive = write_archive(&files);
+        let directory = tempfile::tempdir()?;
+        populate_online_root(directory.path(), &manifest, &archive);
+        fs::remove_file(archive)?;
+        let package = Package::open(directory.path())?;
+        Ok((directory, package))
     }
 
     #[test]
