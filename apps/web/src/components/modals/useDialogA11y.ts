@@ -40,6 +40,9 @@ export function useDialogA11y(
     }, 0);
 
     const onKeyDown = (event: KeyboardEvent) => {
+      // The browser owns focus and Escape for a nested native modal.
+      const modal = event.target instanceof Element ? event.target.closest('dialog[open]') : null;
+      if (modal && dialogRef.current && !modal.contains(dialogRef.current)) return;
       if (event.key === 'Escape' && closeOnEscapeRef.current) {
         event.preventDefault();
         event.stopPropagation();

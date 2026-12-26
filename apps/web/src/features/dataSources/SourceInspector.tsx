@@ -1,7 +1,8 @@
 import { Button } from '../../components/common/Button';
 import { X, ClipboardList, Database, Calculator, History, Network, Activity } from 'lucide-react';
 import { DependencyLinks } from './DependencyLinks';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { RecentHistory } from './RecentHistory';
 import { api } from '../../api/client';
 import { sourcePath, type Evidence } from './api';
@@ -10,10 +11,18 @@ const tabs = ['Overview','Source','Calculation','History','Dependencies','Diagno
 const tabIcons = { Overview: ClipboardList, Source: Database, Calculation: Calculator, History, Dependencies: Network, Diagnostics: Activity };
 function detail(label:string, value:unknown) {
   const display = value == null ? 'Unavailable' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-  return <div key={label} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 border-b border-[#E3EAF3] py-2 text-[13px]">
-    <dt className="text-slate-500">{label}</dt><dd className={'break-words min-w-0 text-[#334568]'+(/ ID$|Field path/.test(label)?' font-mono text-[12px]':'')}>{display}</dd></div>;
+  return <div key={label} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 border-b border-fx-border py-2 text-[13px]">
+    <dt className="text-slate-500">{label}</dt><dd className={'break-words min-w-0 text-fx-body'+(/ ID$|Field path/.test(label)?' font-mono text-[12px]':'')}>{display}</dd></div>;
 }
 export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId:string;onClose:()=>void;initialTab?:typeof tabs[number]}) {
+  // Mount in the top layer even when opened inside another drawer or modal.
+  const inspector = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = inspector.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
   const [tab,setTab] = useState<typeof tabs[number]>(initialTab);
   const [record,setRecord] = useState<{id:string; value?:Evidence; error?:string}>();
   useEffect(() => {
@@ -26,12 +35,16 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
   },[pointId,initialTab]);
   const active = record?.id === pointId ? record : undefined;
   const e=active?.value, s=e?.source, latest=e?.latest;
-  return <aside role="dialog" aria-label="Data Inspector" className="fixed inset-y-0 right-0 z-50 w-full sm:max-w-lg overflow-y-auto border-l border-[#D4DFEC] bg-white p-5 text-[13px] text-[#111B37] shadow-lg">
-    <header className="flex justify-between items-center gap-3"><h2 className="text-[18px] font-semibold">{s?.label || 'Data Inspector'}</h2>
-      <Button type="button" size="sm" variant="secondary" icon={<X size={14}/>} onClick={onClose}>Close</Button></header>
+  return createPortal(
+    <dialog ref={inspector} aria-label="Data Inspector" onCancel={event => { event.preventDefault(); onClose(); }}
+      className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-full overflow-y-auto border-l border-fx-border bg-white px-5 pb-5 text-[13px] text-fx-body shadow-xl backdrop:bg-slate-900/20 sm:max-w-lg">
+      <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-fx-border bg-white py-4">
+        <h2 className="min-w-0 break-words text-lg font-semibold text-fx-ink">{s?.label || 'Data Inspector'}</h2>
+        <Button type="button" size="sm" variant="secondary" icon={<X size={14}/>} onClick={onClose}>Close</Button>
+      </header>
     {active?.error && <p role="alert">{active.error}</p>}
     {!active && <p role="status">Loading source…</p>}
-    {e && s && <><p className="my-3 text-[12px] text-[#657794]">{sourcePath(s)}</p>
+    {e && s && <><p className="my-3 text-[12px] text-fx-muted">{sourcePath(s)}</p>
       <nav aria-label="Inspector sections" className="my-3 flex flex-wrap gap-1 border-b border-[#D4DFEC] pb-3">{tabs.map(t=>{
         const Icon=tabIcons[t];
         return <Button key={t} type="button" size="sm" variant={t===tab?'secondary':'ghost'} aria-pressed={t===tab}
@@ -53,13 +66,14 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
       {tab==='History' && <><dl>{detail('Modes',s.capabilities.history_modes.join(', ') || 'Unavailable')}
         {detail('Fidelity',s.capabilities.fidelity)}</dl>{s.capabilities.notes.map(n=><p key={n}>{n}</p>)}
         {s.capabilities.historical && <RecentHistory source={s}/>}
-        {s.capabilities.historical && <a className="text-[#275D9C] underline" href={'/historian/historian?source_id='+encodeURIComponent(
+        {s.capabilities.historical && <a className="text-fx-primary underline" href={'/historian/historian?source_id='+encodeURIComponent(
           s.kind==='signal'?s.point_id:'mod:'+s.model_id+':'+s.field_path)+'&kind='+s.kind}>Open Historian</a>}</>}
-      {tab==='Dependencies' && <><a className="inline-block py-2 text-[#275D9C] underline" href={'/factory/graph?pointId='+encodeURIComponent(pointId)}>Open in Knowledge Graph</a>
+      {tab==='Dependencies' && <><a className="inline-block py-2 text-fx-primary underline" href={'/factory/graph?pointId='+encodeURIComponent(pointId)}>Open in Knowledge Graph</a>
         <DependencyLinks key={pointId} pointId={pointId} initial={e}/></>}
       {tab==='Diagnostics' && <dl>{detail('Reason',latest?.reason_code)}{detail('Delivery lag (ms)',latest?.delivery_lag_ms)}{detail('Connection health',latest?.connection_health)}{detail('Received',latest?.received_time)}
         {detail('Last acquired',latest?.last_acquired_at)}{detail('Last changed',latest?.last_value_changed_at)}
         {detail('Expected interval (ms)',latest?.expected_interval_ms)}</dl>}
     </>}
-  </aside>;
+    </dialog>, document.body,
+  );
 }

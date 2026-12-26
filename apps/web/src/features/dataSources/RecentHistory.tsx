@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { queryHistorianSeries, type HistorianSeriesResult } from '../../lib/storagePhysicalApi';
 import { serverNowMs } from '../../lib/serverClock';
 import type { Source } from './api';
-import { historyPlotPoints } from './recentHistoryPlot';
+import { historyPlotPoints, historyRange } from './recentHistoryPlot';
 
 export function RecentHistory({ source }: { source: Source }) {
   const [answer, setAnswer] = useState<{ series?: HistorianSeriesResult; error?: string }>();
@@ -36,8 +36,11 @@ export function RecentHistory({ source }: { source: Source }) {
   }).join(' ');
   const aggregate = valid.some(p => p.aggregate);
   return <figure className="my-3">
-    <figcaption>Last hour · {series.total} samples · {min}–{max} {series.unit || source.unit}
-      {aggregate && ' · Bucket averages, quality not provided'}</figcaption>
+    <figcaption className="mb-2 space-y-1">
+      <span className="block font-semibold">Last hour · {series.total} samples</span>
+      <span className="tabular-nums" title={min + ' – ' + max}>{historyRange(min, max)} {series.unit || source.unit}</span>
+      {aggregate && <span className="block text-xs text-fx-muted">Bucket averages, quality not provided</span>}
+    </figcaption>
     <svg role="img" aria-label={aggregate ? 'Recent numeric bucket averages' : 'Recent good numeric samples'}
       viewBox="0 0 300 70" className="w-full max-h-36 bg-slate-50">
       <path d={commands} fill="none" stroke="#134074" strokeWidth="2"/>

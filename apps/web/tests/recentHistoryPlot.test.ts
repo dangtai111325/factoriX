@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyPlotPoints } from '../src/features/dataSources/recentHistoryPlot';
+import { historyPlotPoints, historyRange } from '../src/features/dataSources/recentHistoryPlot';
 import type { HistorianSeriesPoint } from '../src/lib/storagePhysicalApi';
 
 const point = (patch: Partial<HistorianSeriesPoint>): HistorianSeriesPoint => ({
@@ -25,4 +25,10 @@ test('raw bad, unknown and nonnumeric values do not become good samples', () => 
 test('points are sorted chronologically', () => {
   const points = historyPlotPoints([point({ ts: '2026-12-26T01:00:00Z', value: 2 }), point({ value: 1 })]);
   assert.deepEqual(points.map(p => p.v), [1, 2]);
+});
+
+test('history caption remains compact without collapsing narrow ranges', () => {
+  assert.equal(historyRange(113.73833262, 115.3966659), '113.738 – 115.397');
+  assert.equal(historyRange(1.0000001, 1.0000002), '1.0000001 – 1.0000002');
+  assert.equal(historyRange(0, 0), '0');
 });

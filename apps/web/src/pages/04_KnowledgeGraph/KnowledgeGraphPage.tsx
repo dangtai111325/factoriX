@@ -375,7 +375,8 @@ export const KnowledgeGraphPage: React.FC = () => {
   // R3-KG-01: no "0 of N good" while the first latest values are still loading.
   const valuesReady = useValuesReady(loadState, signals);
   const viewSummary = useMemo(() => summarizeQualities(viewSignals), [viewSignals]);
-  const viewLine = qualityLine(viewSummary, valuesReady);
+  const viewLine = viewSignals.length ? qualityLine(viewSummary, valuesReady)
+    : { text: 'No signals in visible branches', tone: 'neutral' as const };
 
   const resourceNames = useMemo(() => new Map(viewResources.map((item) => [item.id, item.name])), [viewResources]);
   const visibleExpansions = useMemo(
@@ -859,7 +860,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             </p>
             <p className="text-xs text-fx-muted">Expand a branch to show its children and their signals.</p>
           </> : <p className="fx-page-subtitle">
-            {mode === 'Data flow' ? 'Source data flow' : 'Source dependencies'} · Select a source to explore its recorded links.
+            {mode === 'Data flow' ? 'Source data flow' : 'Source dependencies'} · Explore recorded links for the selected source.
           </p>}
         </div>
 

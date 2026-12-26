@@ -76,14 +76,14 @@ export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data fl
       edges.push({id:nid+':'+link.relation,source:upstream?nid:center.point_id,target:upstream?center.point_id:nid,
         label:link.relation.replace(/_/g,' '),markerEnd:{type:MarkerType.ArrowClosed}});
     }
-    return {nodes,edges,total:links.length};
+    return {nodes,edges,total:matching.length};
   },[evidence,mode,limit,opened,direction]);
   const choose=(next:Source)=>{if(source&&source.point_id!==next.point_id)setHistory(old=>[...old,source]);setSource(next);setPick(false);};
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
       {history.length>0 && <Button type="button" size="sm" variant="secondary" icon={<ArrowLeft size={14}/>} onClick={()=>{setSource(history[history.length-1]);setHistory(history.slice(0,-1));}}>Back</Button>}
       {source && <><Button type="button" size="sm" variant="secondary" icon={<Search size={14}/>} onClick={()=>setPick(!pick)}>Choose source</Button>
-        <Button type="button" size="sm" variant="secondary" icon={<ScanSearch size={14}/>} onClick={()=>setInspect(true)}>Inspect {source.label}</Button></>}
+        <Button type="button" size="sm" variant="secondary" icon={<ScanSearch size={14}/>} onClick={()=>setInspect(true)}>Inspect {evidence?.source.label || source.label}</Button></>}
       {evidence && <select className="h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value)}>
         <option value="both">Both directions</option><option value="upstream">Upstream</option><option value="downstream">Downstream</option></select>}
       {mode==='Data flow' && evidence && [...new Set(evidence.dependencies.map(d=>d.kind+':'+d.relation))].map(g=>
@@ -92,6 +92,7 @@ export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data fl
           {opened.has(g)?'Collapse':'Expand'} {g.split(':')[0]}</Button>)}
       {evidence && <Button type="button" size="sm" variant="secondary" icon={<MapIcon size={14}/>} aria-pressed={map} onClick={()=>setMap(!map)}>Minimap</Button>}
     </div>
+    {evidence && <p className="text-xs text-fx-muted">{evidence.source.origin_label} · {evidence.source.label} · {graph.total} matching {graph.total === 1 ? 'link' : 'links'} loaded</p>}
     {pick && <SharedSourcePicker assetId={assetId} originId={originId} onChoose={s=>choose(s[0])}/>}
     {id && !evidence && <p role="status">{record?.id===id&&record.error?record.error:'Loading source links…'}</p>}
     {evidence && <><div className="h-[520px] overflow-hidden rounded-lg border border-[#D4DFEC] bg-[#F8FAFC] text-[13px]"><ReactFlow key={id+mode} nodes={graph.nodes} edges={graph.edges}

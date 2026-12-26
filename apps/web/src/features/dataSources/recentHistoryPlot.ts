@@ -11,3 +11,10 @@ export function historyPlotPoints(points: HistorianSeriesPoint[]): PlotPoint[] {
       v: acceptable && typeof p.value === 'number' && Number.isFinite(p.value) ? p.value : null };
   }).sort((a, b) => a.t - b.t);
 }
+
+// Keep distinct endpoints visible when the span is smaller than the display precision.
+export function historyRange(min: number, max: number): string {
+  const label = (n: number) => String(Number(n.toPrecision(6)));
+  if (min === max) return label(min);
+  return label(min) === label(max) ? min + ' – ' + max : label(min) + ' – ' + label(max);
+}
