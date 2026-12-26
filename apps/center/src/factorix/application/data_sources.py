@@ -305,11 +305,13 @@ async def inspect_source(
             FROM storage_bindings WHERE tenant_id=:tenant AND status='ACTIVE' AND
              ((:kind='signal' AND signal_id=:id) OR (:kind='model_field' AND model_id=:model AND model_field_path=:path))""")
     if DASHBOARD_READ in permissions:
-        parts.append("""SELECT d.id,'dashboard_widget',d.name||' / '||COALESCE(w->>'title', w->>'id'),'used_by'
+        parts.append("""SELECT d.id,'dashboard_widget',concat_ws(' / ',d.name,NULLIF(w->>'title',''),w->>'id'),'used_by'
             FROM dashboards d JOIN dashboard_revisions v ON v.dashboard_id=d.id AND v.revision=d.published_revision
-            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v.document_json->'widgets',v.widget_configs_json,'[]')) w
+            CROSS JOIN LATERAL jsonb_array_elements(CASE
+              WHEN jsonb_typeof(v.document_json->'widgets')='array' THEN v.document_json->'widgets'
+              WHEN jsonb_typeof(v.widget_configs_json)='array' THEN v.widget_configs_json ELSE '[]'::jsonb END) w
             WHERE d.tenant_id=:tenant AND d.archived_at IS NULL AND EXISTS (
-              SELECT FROM jsonb_array_elements(w->'bindings') b WHERE
+              SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w->'bindings')='array' THEN w->'bindings' ELSE '[]'::jsonb END) b WHERE
                 (:kind='signal' AND b->'source' @> jsonb_build_object('kind','signal','signal_id',CAST(CAST(:id AS uuid) AS text))) OR
                 (:kind='model_field' AND b->'source' @> jsonb_build_object('kind','model_field','model_id',CAST(CAST(:model AS uuid) AS text),'field_path',CAST(:path AS text))))""")
     if CONFIG_WRITE in permissions and HISTORY_READ in permissions:
