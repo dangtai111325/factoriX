@@ -105,6 +105,8 @@ TO :"app_user";
 GRANT INSERT ON TABLE public.integration_applications, public.integration_credentials TO :"app_user";
 GRANT UPDATE (scope_json, scope_revision, enabled, updated_at) ON public.integration_applications TO :"app_user";
 GRANT UPDATE (last_used_at, revoked_at) ON public.integration_credentials TO :"app_user";
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.integration_model_fields, public.integration_model_publications, public.replica_external_model_latest TO :"app_user";
+GRANT SELECT, INSERT, DELETE ON TABLE public.integration_model_receipts TO :"app_user";
 GRANT INSERT, DELETE ON TABLE public.edge_external_export_grants, public.replica_external_export_grants TO :"app_user";
 
 -- Append-only / protected tables: explicit least privilege overrides.

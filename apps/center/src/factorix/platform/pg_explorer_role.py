@@ -48,6 +48,10 @@ SENSITIVE_TABLES = frozenset({
     "integration_applications",
     "integration_credentials",
     "replica_external_export_grants",
+    "integration_model_fields",
+    "integration_model_publications",
+    "integration_model_receipts",
+    "replica_external_model_latest",
     "edge_external_export_grants",
     "pairing_sessions",
 })
