@@ -33,7 +33,11 @@ tree AS (
       FROM tree t JOIN assets a ON a.parent_id=t.id AND a.origin_id=t.origin_id AND a.otid=t.otid
      WHERE NOT a.original_id=ANY(t.ancestors)
 ),
-external AS (
+-- Evaluate current peer/epoch/export proof once per statement. Inlining this CTE
+-- can execute the lateral trust lookup once per candidate signal (and per join
+-- iteration), making even a bounded 100-point batch scan it tens of thousands
+-- of times. MATERIALIZED is statement-local and retains all revocation checks.
+external AS MATERIALIZED (
     SELECT x.source_kind, x.source_id, x.origin_installation_id AS origin_id, x.origin_tenant_id AS otid,
            e.current_epoch AS epoch, x.policy_revision, f.label AS origin_name,
            trust.export_scope_json, p.default_mode, p.rules_json,trust.id AS trust_id,
