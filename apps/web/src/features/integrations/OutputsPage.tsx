@@ -16,12 +16,12 @@ import { canAccessIntegrations } from './navigation';
 import { OutputForm } from './OutputForm';
 import { IntegrationMetricsCard } from './IntegrationMetricsCard';
 import {
-  duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, testOutput,
+  duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, rotateWebhookSecret, testOutput,
   type CreatedOutput, type Delivery, type Output, type OutputTrigger,
 } from './outputsApi';
 
 export type Action = { kind: 'state'; output: Output; state: Output['state'] }
-  | { kind: 'test'; output: Output } | { kind: 'duplicate'; output: Output }
+  | { kind: 'test'; output: Output } | { kind: 'duplicate'; output: Output } | { kind: 'rotate'; output: Output }
   | { kind: 'replay'; output: Output; delivery: Delivery };
 
 function operationError(error: unknown) {
@@ -55,7 +55,7 @@ function ActionConfirmation({ action, onCancel, onDone }: {
 }) {
   const [error, setError] = useState('');
   const title = action.kind === 'state' ? (action.state === 'ACTIVE' ? 'Activate' : action.state === 'PAUSED' ? 'Pause' : 'Revoke') + ' output?' : action.kind === 'test' ? 'Send synthetic test?' :
-    action.kind === 'duplicate' ? 'Duplicate output?' : 'Replay delivery?';
+    action.kind === 'duplicate' ? 'Duplicate output?' : action.kind === 'rotate' ? 'Rotate webhook secret?' : 'Replay delivery?';
   const message = action.kind === 'state' ? action.output.name + '. ' + (action.state === 'REVOKED'
       ? 'This permanently stops delivery and discards pending payloads.'
       : action.output.trigger === 'alarm' || action.output.trigger === 'report'
@@ -63,6 +63,7 @@ function ActionConfirmation({ action, onCancel, onDone }: {
         : action.state === 'PAUSED' ? 'Pending deliveries will be cancelled.' : 'A new snapshot may be sent to the destination.')
     : action.kind === 'test' ? 'A synthetic test will be sent to the configured destination.'
     : action.kind === 'duplicate' ? 'Create a new draft. MQTT credentials are not copied.'
+    : action.kind === 'rotate' ? action.output.name + '. The previous secret stops working immediately. Copy the new secret once and update the receiver before activating. Queued events will use the new secret.'
     : 'Send this delivery again to the configured destination.';
   async function apply() {
     setError('');
@@ -70,10 +71,16 @@ function ActionConfirmation({ action, onCancel, onDone }: {
       if (action.kind === 'state') { await outputState(action.output, action.state); onDone(); }
       else if (action.kind === 'test') { await testOutput(action.output.id); onDone(); }
       else if (action.kind === 'duplicate') onDone(await duplicateOutput(action.output.id));
+      else if (action.kind === 'rotate') onDone(await rotateWebhookSecret(action.output));
       else { await replayDelivery(action.output.id, action.delivery.id); onDone(); }
-    } catch (err) { setError(operationError(err)); }
+    } catch (err) {
+      setError(action.kind === 'rotate' && err instanceof ApiError && err.status === 409
+        ? 'Refresh and check that the output is paused or a draft. Wait for tests and active sends to finish.'
+        : operationError(err));
+    }
   }
-  return <ConfirmDialog isOpen title={title} message={message} confirmLabel="Confirm" variant={action.kind === 'state' && action.state === 'REVOKED' ? 'danger' : 'primary'} error={error}
+  return <ConfirmDialog isOpen title={title} message={message} confirmLabel={action.kind === 'rotate' ? 'Rotate secret' : 'Confirm'}
+    variant={action.kind === 'rotate' || (action.kind === 'state' && action.state === 'REVOKED') ? 'danger' : 'primary'} error={error}
     onCancel={onCancel} onConfirm={apply} />;
 }
 
@@ -87,7 +94,9 @@ function OutputsContent() {
   function created(result: CreatedOutput) {
     if (result.webhook_secret) reveal({ kind: 'webhook', value: result.webhook_secret });
     setCreating(false); setAction(null); reload();
-    setNotice('Output draft created.');
+    setNotice(action?.kind === 'rotate'
+      ? 'Webhook secret rotated. Update the receiver before activating this output.'
+      : 'Output draft created.');
   }
   function done(result?: CreatedOutput) {
     if (result) return created(result);

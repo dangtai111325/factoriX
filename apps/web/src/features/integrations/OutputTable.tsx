@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, ChevronDown, Copy, Pause, Play, Send, ShieldOff } from 'lucide-react';
+import { Activity, ChevronDown, Copy, KeyRound, Pause, Play, Send, ShieldOff } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -115,6 +115,9 @@ export function OutputTable({ items, select }: { items: Output[]; select: (actio
             onClick={() => select({ kind: 'state', output, state: 'ACTIVE' })}>Activate</Button>}
         <Button size="sm" variant="outline" icon={<Send size={14} />} onClick={() => select({ kind: 'test', output })}>Test</Button>
         <Button size="sm" variant="outline" icon={<Copy size={14} />} onClick={() => select({ kind: 'duplicate', output })}>Duplicate</Button>
+        {output.kind === 'webhook' && (output.state === 'PAUSED' || output.state === 'DRAFT') &&
+          <Button size="sm" variant="outline" icon={<KeyRound size={14} />}
+            onClick={() => select({ kind: 'rotate', output })}>Rotate secret</Button>}
         <Button size="sm" variant="danger" icon={<ShieldOff size={14} />}
           onClick={() => select({ kind: 'state', output, state: 'REVOKED' })}>Revoke</Button>
       </div>}

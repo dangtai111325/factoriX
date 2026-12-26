@@ -43,6 +43,8 @@ export const createOutput = (draft: OutputDraft) => send<CreatedOutput>('', 'POS
 export const outputState = (output: Output, state: Output['state']) =>
   send<Output>('/' + encodeURIComponent(output.id) + '/state', 'PUT', { state, revision: output.revision });
 export const testOutput = (id: string) => send<Delivery>('/' + encodeURIComponent(id) + '/test', 'POST', {});
+export const rotateWebhookSecret = (output: Output) => send<CreatedOutput>(
+  '/' + encodeURIComponent(output.id) + '/rotate-secret', 'POST', { revision: output.revision });
 export const duplicateOutput = (id: string) => send<CreatedOutput>('/' + encodeURIComponent(id) + '/duplicate', 'POST', {});
 export function outputDeliveries(id: string, signal: AbortSignal, cursor?: string) {
   const query = new URLSearchParams({ limit: '50' });
