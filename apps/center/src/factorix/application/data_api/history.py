@@ -17,6 +17,7 @@ from factorix.application.data_api.history_contracts import (
     AvailabilityMode, Gaps, HistoryAvailability, HistoryPoint, HistoryQuery, HistoryRequest, HistoryResponse,
     HistorySeries, SeriesInput,
 )
+from factorix.application.data_api.model_history import model_snapshot_points
 from factorix.application.data_api.signal_reader import SignalReader
 from factorix.application.integration_access import IntegrationAccess, Principal
 from factorix.domain.quality import Quality
@@ -99,12 +100,6 @@ def _resume(binding: str, token: str, request: HistoryRequest) -> datetime:
         raise _invalid_cursor() from None
 
 
-async def _model_points(provider, tenant_id, row, start, end, limit, *, newest, session):
-    from factorix.application.data_api.model_history import model_snapshot_points
-
-    return await model_snapshot_points(provider, tenant_id, row, start, end, limit, newest=newest, session=session)
-
-
 async def _points(
     provider: TDengineHistoryRepository | None, session: AsyncSession, tenant_id: UUID,
     row: dict, item: SeriesInput, dataset: UUID | None, start: datetime, end: datetime, limit: int,
@@ -115,7 +110,9 @@ async def _points(
         snapshots = get_model_snapshot_provider()
         if snapshots is None:
             raise _provider_error()
-        return await _model_points(snapshots, tenant_id, row, start, end, limit + 1, newest=newest)
+        return await model_snapshot_points(
+            snapshots, tenant_id, row, start, end, limit + 1, newest=newest, session=session,
+        )
     if provider is None:
         raise _provider_error()
     sid = row["id"]

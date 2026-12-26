@@ -286,13 +286,20 @@ async def test_mixed_model_history_requires_current_identity_and_authorized_prov
     })
     history.access.revalidate.return_value = replace(current, scope=scope)
     monkeypatch.setattr(model_reader.ModelReader, "history_targets", AsyncMock(return_value={field: info}))
-    snapshots = object()
+    from hashlib import sha256
+    from factorix.application.data_api import model_history
+
+    at = START + timedelta(seconds=1)
+    body = '{"kpi":{"power":42.0}}'
+    receipt = {
+        "sampled_at": at, "evaluation_id": uuid4(), "body_digest": sha256(body.encode()).digest(),
+        "outcome": {"quality": "GOOD"},
+    }
+    records = AsyncMock(return_value=[receipt])
+    monkeypatch.setattr(model_history, "fetch_all", records)
+    sample = SimpleNamespace(sampled_at=at, group_id=model, data_epoch=info["epoch"], body=body)
+    snapshots = SimpleNamespace(snapshots_at=AsyncMock(return_value=[sample]))
     monkeypatch.setattr(h, "get_model_snapshot_provider", lambda: snapshots)
-    records = AsyncMock(return_value=[h.HistoryPoint(
-        id="evaluation", timestamp=START + timedelta(seconds=1), source_time=None,
-        value=42.0, quality="GOOD", unit="kW",
-    )])
-    monkeypatch.setattr(h, "_model_points", records)
     history.provider.query_raw.return_value = HistoricalPage([point(1)], None)
     query = h.HistoryRequest.model_validate({
         "from": START, "to": END, "series": [
@@ -302,7 +309,9 @@ async def test_mixed_model_history_requires_current_identity_and_authorized_prov
     result = await history.service.query(PRINCIPAL, query)
     assert [item.fidelity for item in result.series] == ["operational_full", "model_snapshots"]
     assert result.series[1].points[0].value == 42.0
-    assert records.await_args.args[:3] == (snapshots, TENANT, info)
+    assert result.series[1].points[0].id == str(receipt["evaluation_id"])
+    assert records.await_args.args[0] is history.service.session
+    snapshots.snapshots_at.assert_awaited_once_with(TENANT, model, [at], epoch=info["epoch"])
     with pytest.raises(AppError) as error:
         await history.service.query(PRINCIPAL, query.model_copy(update={"start": START - timedelta(seconds=1)}))
     assert error.value.code == "HISTORY_BEFORE_REVISION"
