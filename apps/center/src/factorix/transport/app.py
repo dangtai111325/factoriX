@@ -157,7 +157,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await td_client.close()
 
 
-_CONSOLE_VERSION = "1.1.1"
+_CONSOLE_VERSION = "1.1.2"
 app = FastAPI(
     title="FactoriX IIoT Center",
     version=release_label("FACTORIX_RELEASE_VERSION", os.getenv("FACTORIX_RELEASE_VERSION")) or _CONSOLE_VERSION,
