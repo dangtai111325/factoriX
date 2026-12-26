@@ -8,11 +8,14 @@ Derived values: a JSON body recomputed from other signals by a restricted rule l
 - The rule language, its function registry and its evaluation budget.
 - The engine that samples models, writes state, keeps a snapshot ring and prunes it.
 
+Before saving a changed model, resolve which field identities the edit retires. A live consumer blocks the edit with MODEL_FIELD_IN_USE. Inspect alarm rules, outputs, application grants, report blocks, dashboard drafts and published revisions, and active storage bindings. Rebind the consumer before resubmitting. Only administrators see the bounded list of affected consumers.
+
 ## Entry points
 
 - [apps/center/src/factorix/domain/body.py](../../../apps/center/src/factorix/domain/body.py)
 - [apps/center/src/factorix/domain/rules.py](../../../apps/center/src/factorix/domain/rules.py)
 - [apps/center/src/factorix/modules/data_models.py](../../../apps/center/src/factorix/modules/data_models.py)
+- [apps/center/src/factorix/modules/data_model_impact.py](../../../apps/center/src/factorix/modules/data_model_impact.py)
 - [apps/center/src/factorix/modules/models_engine.py](../../../apps/center/src/factorix/modules/models_engine.py)
 - [apps/center/src/factorix/transport/data_models_api.py](../../../apps/center/src/factorix/transport/data_models_api.py)
 
