@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -40,7 +42,7 @@ from factorix.platform.settings import get_settings
 
 PROTOCOL_MIN = 1
 PROTOCOL_MAX = 1
-SOFTWARE_VERSION = "2.0.0-edge"
+SOFTWARE_VERSION = os.getenv("FACTORIX_RELEASE_VERSION", "").strip() or "dev"
 PAIRING_CODE_TTL_MINUTES = 10
 CREDENTIAL_OVERLAP_MINUTES = 15
 HEARTBEAT_OFFLINE_AFTER_S = 20
@@ -747,7 +749,7 @@ async def handle_pair_register(session: AsyncSession, body: dict[str, Any]) -> d
         label=label,
         edge_endpoint=edge_endpoint,
         edge_fp=edge_fp,
-        software_version=str(body.get("software_version") or SOFTWARE_VERSION),
+        software_version=str(body.get("software_version") or "unknown"),
         pmin=pmin,
         pmax=pmax,
     )
@@ -883,7 +885,7 @@ async def handle_outbound_register(session: AsyncSession, body: dict[str, Any]) 
         label=label,
         edge_endpoint=edge_endpoint,
         edge_fp=edge_fp,
-        software_version=str(body.get("software_version") or SOFTWARE_VERSION),
+        software_version=str(body.get("software_version") or "unknown"),
         pmin=int(body.get("protocol_min") or 1),
         pmax=int(body.get("protocol_max") or 1),
     )
@@ -1873,6 +1875,9 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
     # Bind the issuer statement to the authenticated peer, independently of client-provided axes.
     from factorix.application.replication.external_export import received_export_proof
 
+    version = body.get("software_version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,95}", version):
+        version = None
     metadata = summary["axes"].get("metadata_health")
     clock = error_bound(metadata, now)
     if clock is not None:
@@ -1887,6 +1892,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         SET last_seen_at = :now,
             link_status = 'ONLINE',
             runtime_health = :rh,
+            software_version = COALESCE(:version, software_version),
             health_summary_json = CAST(:summary AS jsonb),
             updated_at = :now
         WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
@@ -1894,7 +1900,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
                   (SELECT p.policy_hash FROM sync_policies p WHERE p.tenant_id=:tid
                     AND p.origin_installation_id=fleet_installations.origin_installation_id) AS desired_policy_hash
         """,
-        {"now": now, "rh": runtime_health, "summary": json.dumps(summary), "fid": fleet_id, "tid": peer["tenant_id"]},
+        {"now": now, "rh": runtime_health, "version": version, "summary": json.dumps(summary), "fid": fleet_id, "tid": peer["tenant_id"]},
     )
     if row is None:
         raise AppError(401, "CREDENTIAL_REVOKED", "Fleet installation was revoked.")
@@ -2160,21 +2166,29 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     }
     body["alarm_journal_v1"]=True
     peer_generation = (str(trust["id"]), int(trust.get("key_version") or 0))
-    started = monotonic()
-    sent = utcnow()
-    axes["metadata_health"]["clock"] = _heartbeat_clock.evidence(peer_generation, sent)
+    body["software_version"] = SOFTWARE_VERSION
+    timing: tuple[float, datetime] | None = None
+
+    def stamp_clock() -> None:
+        nonlocal timing
+        timing = monotonic(), utcnow()
+        axes["metadata_health"]["clock"] = _heartbeat_clock.evidence(peer_generation, timing[1])
+
     status_code, hb_body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]),
         "/api/v1/replication/heartbeat",
         method="POST",
         json_body=body,
+        before_send=stamp_clock,
         headers={"Authorization": f"Bearer {token}"},
         expected_fingerprint=str(trust["peer_tls_fingerprint"]),
         timeout_s=5.0,
     )
     if status_code == 200:
         now = utcnow()
-        _heartbeat_clock.record(peer_generation, sent, started, now, hb_body.get("server_time"))
+        if timing is not None:
+            started, sent = timing
+            _heartbeat_clock.record(peer_generation, sent, started, now, hb_body.get("server_time"))
         # EDGE-016: Center updates ONLY `center_paused`; NEVER overwrites Edge admin's `local_paused`!
         desired_paused = bool(hb_body.get("desired_paused"))
         new_eff = local_p or desired_paused or sec_p

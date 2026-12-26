@@ -284,6 +284,7 @@ async def fetch_peer_json(
     json_body: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     expected_fingerprint: str | None = None,
+    before_send: Callable[[], None] | None = None,
     max_bytes: int = MAX_RESPONSE_BYTES,
     timeout_s: float = DEFAULT_TOTAL_TIMEOUT_S,
 ) -> tuple[int, dict[str, Any], str]:
@@ -296,6 +297,8 @@ async def fetch_peer_json(
     exp_fp = normalize_fingerprint(expected_fingerprint) if expected_fingerprint else None
 
     if _TEST_REQUESTER is not None:
+        if before_send is not None:
+            before_send()
         status, payload, observed = await _TEST_REQUESTER(
             target.url,
             full_path,
@@ -335,6 +338,9 @@ async def fetch_peer_json(
 
     try:
         async with httpx.AsyncClient(base_url=pinned_base, verify=pinned_ctx, timeout=timeout_cfg, follow_redirects=False) as client:
+            # Stamp time-sensitive payloads after DNS, certificate probing and client setup.
+            if before_send is not None:
+                before_send()
             resp = await client.request(method.upper(), full_path, json=json_body, headers=req_headers)
     except httpx.TimeoutException as exc:
         raise AppError(504, "PEER_TIMEOUT", f"Timed out communicating with {target.hostname}:{target.port}.") from exc
