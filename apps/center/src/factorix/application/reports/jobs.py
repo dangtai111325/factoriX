@@ -39,6 +39,10 @@ async def authorize_run(session, ctx, row):
     draft = Template.model_validate(snapshot["template"])
     sources, current = await authorization(session, ctx, draft)
     previous = snapshot["proof"]
+    if "alarm_scope" in current:
+        captured = previous.get("alarm_scope")
+        if not isinstance(captured, list) or any(not isinstance(item, str) for item in captured):
+            raise unavailable()
     current_alarms = set(current.pop("alarm_scope", []))
     if not set(previous.get("alarm_scope", [])) <= current_alarms or current != {
         k: v for k, v in previous.items() if k != "alarm_scope"

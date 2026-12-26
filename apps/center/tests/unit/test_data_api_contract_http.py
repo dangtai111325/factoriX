@@ -88,6 +88,7 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
     assert document["servers"] == [{"url": "/api/integration/v1"}]
     assert set(document["paths"]) == {"/points", "/points/{point_id}", "/points/latest", "/points/{point_id}/latest",
                                        "/alarms/active", "/alarms/history",
+                                       "/reports", "/reports/{run_id}", "/reports/{run_id}/download",
                                        "/asset-types", "/assets/{asset_id}/relations", "/history/aggregate",
                                        "/points/{point_id}/history", "/points/{point_id}/history/availability",
                                        "/assets", "/origins", "/assets/{asset_id}", "/assets/{asset_id}/children",
@@ -100,12 +101,20 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
                                        "/system/storage", "/system/statistics", "/signals", "/signals/{signal_id}", "/history/query", "/info", "/search", "/capabilities", "/openapi.json"}
     assert document["paths"]["/points"]["get"]["security"] == [{"ApplicationBearer": []}]
     assert "401" in document["paths"]["/points"]["get"]["responses"]
-    for path in ("/alarms/active", "/alarms/history"):
+    for path, permission in {
+        "/alarms/active": "alarms.read",
+        "/alarms/history": "alarms.read",
+        "/reports": "reports.read",
+        "/reports/{run_id}": "reports.read",
+        "/reports/{run_id}/download": "reports.download",
+    }.items():
         assert set(document["paths"][path]) == {"get"}
         operation = document["paths"][path]["get"]
-        assert operation["x-required-permission"] == "alarms.read"
+        assert operation["x-required-permission"] == permission
         assert operation["security"] == [{"ApplicationBearer": []}]
         assert {"401", "403", "429", "503"} <= operation["responses"].keys()
+    download = document["paths"]["/reports/{run_id}/download"]["get"]["responses"]["200"]
+    assert {"text/csv", "application/pdf"} <= download["content"].keys()
 
 
 def test_list_cursor_is_bound_to_caller_filters_route_and_revision(environment, monkeypatch):

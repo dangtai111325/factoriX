@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.fleet.endpoint_policy import fetch_peer_json
@@ -25,8 +25,16 @@ class Withdrawal(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_kind: Literal["asset", "signal", "model_field", "model_result"]
     source_id: UUID
+    additional_signal_ids: list[UUID] = Field(default_factory=list, max_length=99)
     catalog_revision: int = Field(strict=True, ge=1, le=2**63 - 1)
     origin_epoch: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+    @model_validator(mode="after")
+    def distinct_signals(self):
+        ids = [self.source_id, *self.additional_signal_ids]
+        if len(set(ids)) != len(ids) or (self.additional_signal_ids and self.source_kind != "signal"):
+            raise ValueError("Only distinct signals may share a withdrawal.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -39,7 +47,7 @@ class Recipient:
         try:
             token = decrypt_secret(get_settings().data_key, self.encrypted_token)
             status, body, _ = await fetch_peer_json(
-                self.endpoint, WITHDRAW_PATH, method="POST", json_body=change.model_dump(mode="json"),
+                self.endpoint, WITHDRAW_PATH, method="POST", json_body=change.model_dump(mode="json", exclude_defaults=True),
                 expected_fingerprint=self.fingerprint, headers={"Authorization": f"Bearer {token}"},
                 max_bytes=2048, timeout_s=2.0,
             )
@@ -64,7 +72,7 @@ async def block_on_center(session: AsyncSession, peer: dict, change: Withdrawal)
     # Identity is provided solely by the machine-auth dependency, never by the request body.
     args = {"tenant": peer["tenant_id"], "origin": peer["origin_installation_id"],
             "otid": peer["origin_tenant_id"], "trust": peer["peer_trust_id"], "key": peer["key_version"],
-            "epoch": change.origin_epoch, "kind": change.source_kind, "source": change.source_id}
+            "epoch": change.origin_epoch, "kind": change.source_kind, "sources": [change.source_id, *change.additional_signal_ids]}
     row = await fetch_one(session, """
         SELECT s.external_export_snapshot_revision AS revision
           FROM replica_catalog_state s
@@ -79,7 +87,7 @@ async def block_on_center(session: AsyncSession, peer: dict, change: Withdrawal)
         raise AppError(409, "EXPORT_CONTEXT_CHANGED", "Peer or catalog generation changed.")
     scope = """tenant_id=:tenant AND origin_installation_id=:origin AND origin_tenant_id=:otid
         AND peer_trust_id=:trust AND peer_key_version=:key AND origin_epoch=:epoch
-        AND source_kind=:kind AND source_id=:source"""
+        AND source_kind=:kind AND source_id=ANY(CAST(:sources AS uuid[]))"""
     if (row["revision"] or 0) < change.catalog_revision:
         await execute(session, "DELETE FROM replica_external_export_grants WHERE " + scope, args)
         # Any earlier snapshot must remain unable to repopulate this grant. The

@@ -5,7 +5,7 @@ export interface Binding {
   point_id: string; origin_id: string; kind: Kind; revision: number; data_type: string; unit: string | null;
 }
 export interface Source extends Binding {
-  protocol?:string|null; preview?:{value:unknown;quality?:string;freshness?:string;source_time?:string;
+  protocol?:string|null; link_status?:string|null; preview?:{value:unknown;quality?:string;freshness?:string;source_time?:string;
     acquired_at?:string;reason?:string}|null;
   label: string; key: string; asset_path: string[]; origin_label: string; source_id: string; replica: boolean;
   model_id: string | null; field_path: string | null; field_id: string | null; resource_id: string | null;
@@ -19,14 +19,14 @@ export interface Evidence {
       quality:string|null;source_time:string|null;reason:string|null;valid:boolean}[];
     evaluation_id?: string; evaluated_at?: string; schema_revision?: number} | null;
   dependencies: {id: string; kind: string; label: string; relation: string}[];
-  has_more_dependencies: boolean;
+  has_more_dependencies: boolean; dependency_counts:Record<string,number>; next_dependency_offset:number|null;
 }
 export function bindingOf({point_id,origin_id,kind,revision,data_type,unit}: Source): Binding {
   return {point_id,origin_id,kind,revision,data_type,unit};
 }
-export async function checkBindings(sources: Source[]) {
+export async function checkBindings(sources: Source[],signal?:AbortSignal) {
   const answer = await api<{items:{point_id:string;status:'CURRENT'|'CHANGED'|'UNAVAILABLE';source?:Source}[]}>(
-    '/api/v1/data-sources/resolve', {method:'POST',body:JSON.stringify({bindings:sources.map(bindingOf)})});
+    '/api/v1/data-sources/resolve', {method:'POST',signal,body:JSON.stringify({bindings:sources.map(bindingOf)})});
   if (answer.items.length !== sources.length || answer.items.some((r,i) => r.point_id !== sources[i].point_id || r.status !== 'CURRENT' || !r.source))
     throw new Error('One or more sources changed or are unavailable. Reload and review the selection.');
   return answer.items.map(i => i.source!);

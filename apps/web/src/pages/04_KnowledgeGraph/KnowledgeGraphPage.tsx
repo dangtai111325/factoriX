@@ -255,7 +255,7 @@ export const KnowledgeGraphPage: React.FC = () => {
   const { resources: catalogResources, signals, setSelectedResourceId, loadState } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [mode,setMode] = useState<'Structure'|'Data flow'|'Dependencies'>('Structure');
+  const [mode,setMode] = useState<'Structure'|'Data flow'|'Dependencies'>(()=>searchParams.get('pointId')?'Dependencies':'Structure');
   const [origin,setOrigin] = useState('');
   const origins = useMemo(()=>new Map(catalogResources.map(r=>[r.originInstallationId || 'local',r.originLabel || 'Local installation'])),[catalogResources]);
   const resources = useMemo(()=>origin?catalogResources.filter(r=>(r.originInstallationId || 'local')===origin):catalogResources,[catalogResources,origin]);
@@ -952,7 +952,7 @@ export const KnowledgeGraphPage: React.FC = () => {
           <option value="">All origins</option>{[...origins].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>{(['Structure','Data flow','Dependencies'] as const).map(m=>
         <button key={m} type="button" aria-pressed={m===mode} className={m===mode?'fx-btn-primary':'fx-btn-secondary'}
           onClick={()=>{if(m!==mode){remember();setMode(m);}}}>{m}</button>)}</nav>
-      {mode!=='Structure' && <PointGraph mode={mode} assetId={focus?.id} originId={origin && origin!=='local'?origin:undefined}/>}
+      {mode!=='Structure' && <PointGraph initialPointId={searchParams.get('pointId') || undefined} mode={mode} assetId={focus?.id} originId={origin && origin!=='local'?origin:undefined}/>}
       {focusParam && !focus && (
         <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           The requested resource is not in the model (it may have been archived). Showing the whole model.

@@ -20,6 +20,6 @@ export function InspectAction({signalId,modelId,path,revision}:{signalId?:string
   const id=signalId || resolved;
   return <><button type="button" className="text-xs underline text-blue-700" onClick={()=>{setOpen(true);}}
     aria-label={modelId?'Explain field calculation':'Inspect source'}>{modelId?'ƒx · Calculation':'Inspect source'}</button>
-    {open && id && <SourceInspector pointId={id} onClose={()=>setOpen(false)}/>}
+    {open && id && <SourceInspector pointId={id} initialTab={modelId?'Calculation':'Overview'} onClose={()=>setOpen(false)}/>}
     {open && !id && <span role="status">{error || 'Resolving field…'} <button onClick={()=>setOpen(false)} type="button">Close</button></span>}</>;
 }

@@ -11,7 +11,7 @@ export function endpoints(schema: Schema): Endpoint[] {
   for (const [fullPath, item] of Object.entries(schema.paths || {})) {
     const path = fullPath.startsWith(publicBase + '/') ? fullPath.slice(publicBase.length) : fullPath;
     // Accept a schema rooted at the public base or at its relative paths only.
-    if (!['/info', '/capabilities', '/openapi.json', '/origins', '/asset-types', '/assets/{asset_id}/relations', '/assets/{asset_id}/points', '/signals', '/signals/{signal_id}', '/points/{point_id}/history', '/points/{point_id}/history/availability', '/history/aggregate', '/origins', '/assets', '/assets/{asset_id}', '/assets/{asset_id}/children', '/assets/{asset_id}/ancestors', '/models', '/models/{model_id}', '/models/{model_id}/fields', '/models/{model_id}/schema', '/models/{model_id}/latest', '/dashboards', '/dashboards/{dashboard_id}', '/dashboards/{dashboard_id}/sources', '/system/health', '/system/statistics', '/system/storage', '/points', '/search', '/points/{point_id}', '/points/{point_id}/latest', '/points/latest', '/history/query'].includes(path)) continue;
+    if (!['/info', '/capabilities', '/openapi.json', '/origins', '/asset-types', '/assets/{asset_id}/relations', '/assets/{asset_id}/points', '/signals', '/signals/{signal_id}', '/points/{point_id}/history', '/points/{point_id}/history/availability', '/history/aggregate', '/origins', '/assets', '/assets/{asset_id}', '/assets/{asset_id}/children', '/assets/{asset_id}/ancestors', '/models', '/models/{model_id}', '/models/{model_id}/fields', '/models/{model_id}/schema', '/models/{model_id}/latest', '/dashboards', '/dashboards/{dashboard_id}', '/dashboards/{dashboard_id}/sources', '/system/health', '/system/statistics', '/system/storage', '/points', '/search', '/points/{point_id}', '/points/{point_id}/latest', '/points/latest', '/history/query', '/reports', '/reports/{run_id}', '/alarms/active', '/alarms/history'].includes(path)) continue;
     for (const method of ['GET', 'POST'] as const) {
       const operation = item[method.toLowerCase()] as Operation | undefined;
       if (!operation || (method === 'POST' && !readablePosts.has(path)) ||
@@ -56,6 +56,8 @@ export function endpointGroup(path: string): string {
 
 export function endpointPermitted(path: string, capabilities: string[]): boolean {
   const has = (permission: string) => capabilities.includes(permission);
+  if (path.startsWith('/reports')) return has('reports.read') && !path.endsWith('/download');
+  if (path.startsWith('/alarms')) return has('alarms.read');
   if (path.startsWith('/history/') || path.includes('/history')) return has('history.read');
   if (path.startsWith('/models')) return has('models.read') && (!path.endsWith('/latest') || has('values.read'));
   if (path.startsWith('/dashboards')) return has('dashboards.read') && has('signals.read');

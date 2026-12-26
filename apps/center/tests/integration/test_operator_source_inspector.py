@@ -45,6 +45,35 @@ async def test_source_page_search_revalidation_and_inspection():
             )
             assert evidence["source"]["asset_path"] == ["Đông Bắc"]
             assert evidence["dependencies"] == []
+            await session.execute(
+                text("""INSERT INTO alarm_rules(id,tenant_id,origin_id,name,source_kind,source_id,source_label,enabled,revision,spec)
+                SELECT gen_random_uuid(),:tenant,:node,'Rule ' || num,'signal',:sid,'Nhiệt độ',true,1,'{}'::jsonb
+                  FROM generate_series(1,24) num"""),
+                args,
+            )
+            part = await inspect_source(
+                session,
+                args["tenant"],
+                args["node"],
+                args["sid"],
+                node_label="Edge 01",
+                permissions={METADATA_READ},
+                dependency_limit=20,
+            )
+            assert part["dependency_counts"] == {"alarm_rule": 24} and part["next_dependency_offset"] == 20
+            rest = await inspect_source(
+                session,
+                args["tenant"],
+                args["node"],
+                args["sid"],
+                node_label="Edge 01",
+                permissions={METADATA_READ},
+                dependency_offset=20,
+                dependency_limit=20,
+            )
+            assert len(rest["dependencies"]) == 4 and not rest["has_more_dependencies"]
+            assert not ({d["id"] for d in part["dependencies"]} & {d["id"] for d in rest["dependencies"]})
+
             from fastapi import FastAPI
             from httpx import ASGITransport, AsyncClient
             from factorix.transport.http.routers import graph
@@ -82,5 +111,65 @@ async def test_source_page_search_revalidation_and_inspection():
                     node_label="Edge 01",
                     permissions={METADATA_READ},
                 )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_two_edges_each_450_sources_with_colliding_original_ids():
+    engine=create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
+    tenant,center=uuid4(),uuid4()
+    original=[uuid4() for _ in range(450)]
+    try:
+        async with AsyncSession(engine) as session:
+            await session.execute(text("INSERT INTO tenants(id,code,display_name,created_at) VALUES(:id,:code,'Catalog test',now())"),
+                                  {"id":tenant,"code":tenant.hex[:12]})
+            edge_ids=[]
+            for number in (1,2):
+                data={k:uuid4() for k in ("origin","otid","fleet","trust","credential","asset","mapped","im")}
+                data.update(tenant=tenant,label="Edge 0"+str(number),ids=original,points=[uuid4() for _ in original])
+                edge_ids.append(data["origin"])
+                for sql in (
+                    """INSERT INTO fleet_installations(id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,
+                       tls_fingerprint,enrollment_state,link_status,last_seen_at) VALUES(:fleet,:tenant,:origin,:otid,
+                       :label,'https://fixture.invalid','fixture','CONFIRMED','ONLINE',now())""",
+                    """INSERT INTO peer_trust(id,tenant_id,fleet_installation_id,direction,peer_installation_id,peer_tenant_id,
+                       peer_role,peer_label,peer_endpoint,peer_tls_fingerprint,credential_id,state) VALUES(:trust,:tenant,
+                       :fleet,'CENTER_TO_EDGE',:origin,:otid,'EDGE',:label,'https://fixture.invalid','fixture',:credential,'ACTIVE')""",
+                    """INSERT INTO replica_origin_epochs(tenant_id,origin_installation_id,origin_tenant_id,current_epoch)
+                       VALUES(:tenant,:origin,:otid,1)""",
+                    """INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
+                       VALUES(:im,:tenant,:origin,:otid,'resource',:asset,:mapped)""",
+                    """INSERT INTO replica_resources(center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
+                       VALUES(:mapped,:tenant,:origin,:asset,'machine','KF-301','Máy nghiền KF-301')""",
+                    """INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
+                       SELECT gen_random_uuid(),:tenant,:origin,:otid,'signal',source,point
+                       FROM unnest(CAST(:ids AS uuid[]),CAST(:points AS uuid[])) x(source,point)""",
+                    """INSERT INTO replica_signals(center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,
+                       key,display_name,data_type) SELECT point,:tenant,:origin,source,:mapped,'S-'||n,'Nhiệt độ '||n,'float64'
+                       FROM unnest(CAST(:ids AS uuid[]),CAST(:points AS uuid[])) WITH ORDINALITY x(source,point,n)""",
+                    """INSERT INTO replica_source_capabilities(tenant_id,mapped_source_id,effective_mode)
+                       SELECT :tenant,point,'LATEST' FROM unnest(CAST(:points AS uuid[])) point""",
+                ):
+                    await session.execute(text(sql),data)
+            async def scan(**filters):
+                points=[]
+                after=None
+                while True:
+                    page=await source_page(session,tenant,center,node_label="Center",after=after,limit=100,**filters)
+                    points.extend(page["items"])
+                    after=page["next_cursor"]
+                    if not after:return points
+                    assert len(points)<=900
+            rows=await scan(q="may nghien nhiet do")
+            assert len(rows)==len({r["point_id"] for r in rows})==900
+            assert len({r["source_id"] for r in rows})==450
+            for origin in edge_ids:
+                assert len(await scan(origin=origin,q="KF-301"))==450
+            assert len(await scan(q="Edge 02 KF-301"))==450
+            await session.execute(text("UPDATE peer_trust SET state='REVOKED',revoked_at=now() WHERE tenant_id=:tenant AND peer_installation_id=:origin"),
+                                  {"tenant":tenant,"origin":edge_ids[1]})
+            assert not await scan(origin=edge_ids[1])
+            assert len(await scan())==450
     finally:
         await engine.dispose()

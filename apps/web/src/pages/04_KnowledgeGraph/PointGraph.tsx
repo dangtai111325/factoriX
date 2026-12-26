@@ -5,16 +5,29 @@ import {SharedSourcePicker} from '../../features/dataSources/SharedSourcePicker'
 import {SourceInspector} from '../../features/dataSources/SourceInspector';
 import type {Source,Evidence} from '../../features/dataSources/api';
 
-export function PointGraph({mode,assetId,originId}:{mode:'Data flow'|'Dependencies';assetId?:string;originId?:string}) {
-  const [source,setSource]=useState<Source|null>(null), [history,setHistory]=useState<Source[]>([]);
+export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data flow'|'Dependencies';assetId?:string;originId?:string;initialPointId?:string}) {
+  const [source,setSource]=useState<Pick<Source,'point_id'|'label'>|null>(initialPointId?{point_id:initialPointId,label:'point'}:null), [history,setHistory]=useState<Pick<Source,'point_id'|'label'>[]>([]);
   const [record,setRecord]=useState<{id:string;e?:Evidence;error?:string}>(), [inspect,setInspect]=useState(false);
-  const [pick,setPick]=useState(true),[map,setMap]=useState(false),[limit,setLimit]=useState(20);
+  const [pick,setPick]=useState(!initialPointId),[map,setMap]=useState(false),[limit,setLimit]=useState(20);
   const [direction,setDirection]=useState('both'),[opened,setOpened]=useState<Set<string>>(new Set());
+  const [requestedOffset,setRequestedOffset]=useState<{id:string;offset:number}|null>(null);
   const id=source?.point_id;
+  useEffect(()=>{
+    if(!id || requestedOffset?.id!==id)return;
+    const ctrl=new AbortController();
+    api<Evidence>('/api/v1/data-sources/'+encodeURIComponent(id)+'/inspect?dependency_offset='+requestedOffset.offset,{signal:ctrl.signal})
+      .then(next=>{if(!ctrl.signal.aborted)setRecord(previous=>{
+        if(previous?.id!==id || !previous.e)return previous;
+        if(previous.e.source.revision!==next.source.revision)return {id,e:next};
+        const links=new Map([...previous.e.dependencies,...next.dependencies].map(d=>[JSON.stringify([d.kind,d.id,d.relation,d.label]),d]));
+        return {id,e:{...next,dependencies:[...links.values()]}};
+      });}).catch(e=>{if(!ctrl.signal.aborted)setRecord({id,error:e.message});});
+    return ()=>ctrl.abort();
+  },[id,requestedOffset]);
   useEffect(()=>{
     if (!id) return;
     const controller=new AbortController();
-    setLimit(20);setOpened(new Set());
+    setLimit(20);setOpened(new Set());setRequestedOffset(null);
     api<Evidence>('/api/v1/data-sources/'+encodeURIComponent(id)+'/inspect',{signal:controller.signal})
       .then(e=>{if(!controller.signal.aborted)setRecord({id,e});})
       .catch(e=>{if(!controller.signal.aborted)setRecord({id,error:e.message});});
@@ -85,11 +98,13 @@ export function PointGraph({mode,assetId,originId}:{mode:'Data flow'|'Dependenci
         else if(n.id===id)setInspect(true);else{
         const link=evidence.dependencies.find(d=>n.id===d.kind+':'+d.id);
         if(link && ['signal','model_field'].includes(link.kind)) {
-          setHistory(old=>source?[...old,source]:old);setSource({...evidence.source,point_id:link.id,label:link.label});}
+          setHistory(old=>source?[...old,source]:old);setSource({point_id:link.id,label:link.label});}
       }}}><Controls/>{map&&<MiniMap/>}<Background/></ReactFlow></div>
       {!graph.total && <p>No recorded links visible for this source.</p>}
       {graph.total>limit && <button type="button" className="fx-btn-secondary" onClick={()=>setLimit(limit+20)}>Show more links</button>}
     </>}
+    {evidence?.next_dependency_offset!=null && id && <button type="button" className="fx-btn-secondary"
+      onClick={()=>{setLimit(n=>n+50);setRequestedOffset({id,offset:evidence.next_dependency_offset!});}}>Load more linked objects</button>}
     {inspect && id && <SourceInspector pointId={id} onClose={()=>setInspect(false)}/>}
   </section>;
 }

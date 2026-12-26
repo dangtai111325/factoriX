@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -38,6 +38,7 @@ from factorix.application.data_api.history_contracts import (
     HistoryAvailability, HistoryQuery, HistorySeries,
 )
 from factorix.application.data_api.signal_reader import SignalReader
+from factorix.application.data_api.reports import ReportReader, ReportSummary
 from factorix.application.integration_access.contracts import Principal
 from factorix.application.integration_access.postgres import access_for_key
 from factorix.application.integration_access.service import IntegrationAccess, token_key_id
@@ -72,6 +73,18 @@ class SignalQuery(ListQuery):
     source_type: Literal["signal"] = "signal"
 
 
+class ReportQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    q: str = Field(default="", max_length=256)
+    limit: int = Field(default=50, ge=1, le=200)
+    cursor: str | None = Field(default=None, min_length=1, max_length=2048)
+
+
+class ReportDownloadQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["pdf", "csv"] = "pdf"
+
+
 class ModelQuery(OriginQuery):
     q: str = Field(default="", max_length=256)
     origin_id: UUID | None = None
@@ -79,7 +92,7 @@ class ModelQuery(OriginQuery):
 
 def public_info(role: str) -> dict:
     return Info(role=role, capabilities=["assets.read", "signals.read", "values.read", "history.read",
-                                         "models.read", "dashboards.read", "monitoring.read", "alarms.read"],
+                                         "models.read", "dashboards.read", "monitoring.read", "alarms.read", "reports.read", "reports.download"],
                 limits={**admission.limits(), **STREAM_LIMITS, "page_default": 50, "page_max": 200, "latest_batch_max": 200,
                         "history_series_max": MAX_SERIES, "history_limit_max": MAX_LIMIT,
                         "history_rows_max": MAX_ROWS, "history_days_max": MAX_WINDOW.days}).model_dump()
@@ -190,7 +203,7 @@ Auth = Annotated[Context, Depends(authenticated)]
 _reads: list[tuple] = []
 
 
-def read(path: str, operation: str, *, post: bool = False, permission: str | None = None):
+def read(path: str, operation: str, *, post: bool = False, permission: str | None = None, previewable: bool = True, binary: bool = False):
     def register(handler):
         method = "POST" if post else "GET"
         args_type = get_type_hints(handler).get("args")
@@ -206,8 +219,13 @@ def read(path: str, operation: str, *, post: bool = False, permission: str | Non
             path, handler, methods=[method], operation_id=operation,
             dependencies=[Depends(guard, scope="function")],
             openapi_extra={"x-required-permission": permission} if permission else None,
+            **({"response_class": Response, "responses": {200: {"content": {
+                "application/pdf": {"schema": {"type": "string", "format": "binary"}},
+                "text/csv": {"schema": {"type": "string", "format": "binary"}},
+            }}}} if binary else {}),
         )
-        _reads.append((method, regex, args_type, handler))
+        if previewable:
+            _reads.append((method, regex, args_type, handler))
         return handler
     return register
 
@@ -494,3 +512,23 @@ async def sync_status(ctx: Auth, args: Annotated[MonitoringQuery, Query()]) -> S
 public_api.websocket("/stream")(integration_stream)
 
 __all__ = ["preview", "public_api", "public_info", "public_schema"]
+
+
+@read("/reports", "listReports", permission="reports.read")
+async def reports(ctx: Auth, args: Annotated[ReportQuery, Query()]) -> Page[ReportSummary]:
+    return await _page(ctx, "/reports", args, ReportReader(ctx.session, ctx.access).search, ReportSummary)
+
+
+@read("/reports/{run_id}", "getReport", permission="reports.read")
+async def report(ctx: Auth, run_id: UUID) -> ReportSummary:
+    return await ReportReader(ctx.session, ctx.access).metadata(ctx.principal, run_id)
+
+
+# Binary artifacts cannot be previewed as JSON by the console dispatcher.
+@read("/reports/{run_id}/download", "downloadReport", permission="reports.download", previewable=False, binary=True)
+async def report_download(ctx: Auth, run_id: UUID, args: Annotated[ReportDownloadQuery, Query()]) -> Response:
+    content = await ReportReader(ctx.session, ctx.access).download(ctx.principal, run_id, args.format)
+    media_type = "application/pdf" if args.format == "pdf" else "text/csv; charset=utf-8"
+    return Response(content=content, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="report-{run_id}.{args.format}"',
+                             "X-Content-Type-Options": "nosniff"})

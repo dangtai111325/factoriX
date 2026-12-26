@@ -1,3 +1,4 @@
+import { DependencyLinks } from '../../features/dataSources/DependencyLinks';
 import { InspectAction } from '../../features/dataSources/InspectAction';
 import { traceDom } from '../../lib/browserTrace';
 import { clampSignalPage } from './signalPagination';
@@ -1307,6 +1308,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onConfirm={handleDisable}
         onCancel={() => setDisableTarget(null)}
       >
+        {disableTarget && <DependencyLinks key={disableTarget.id} pointId={disableTarget.id}/>}
         {impactTarget && <InspectAction signalId={impactTarget.id}/>}
         <ModelUsageList
           state={usage}
@@ -1336,6 +1338,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
       >
+        {deleteTarget && <DependencyLinks key={deleteTarget.id} pointId={deleteTarget.id}/>}
         {impactTarget && <InspectAction signalId={impactTarget.id}/>}
         <ModelUsageList
           state={usage}

@@ -73,7 +73,7 @@ export function listApplications(signal: AbortSignal) {
   return api<{ items: Application[] }>(applications, { signal, cache: 'no-store' });
 }
 
-export type GrantKind = 'signal' | 'asset' | 'model' | 'model_field' | 'dashboard';
+export type GrantKind = 'signal' | 'asset' | 'model' | 'model_field' | 'dashboard' | 'report';
 export function searchGrants(query: string, signal: AbortSignal, kind: GrantKind = 'signal', cursor?: string) {
   const params = new URLSearchParams({ q: query.trim(), limit: '50' });
   params.set('kind', kind);
@@ -205,4 +205,44 @@ export function removesAccess(previous: Scope, next: Scope) {
   return previous.permissions.some(permission => !next.permissions.includes(permission)) ||
     previous.grants.some(grant => !next.grants.some(candidate =>
       grantIdentity(candidate) === grantIdentity(grant) && (!grant.include_descendants || candidate.include_descendants)));
+}
+
+
+export interface SignalExportBatch {
+  signal_ids: string[];
+  enabled: boolean;
+  peer_installation_id: string;
+  origin_epoch: number;
+  policy_revision: number;
+}
+export const MAX_SIGNAL_EXPORTS = 100;
+export function makeSignalExportBatch(rows: readonly ExportConsent[], enabled: boolean): SignalExportBatch {
+  const first = rows[0];
+  if (!first) throw new Error('Select at least one signal.');
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.enabled === enabled || row.peer_installation_id !== first.peer_installation_id ||
+        row.origin_epoch !== first.origin_epoch || row.policy_revision !== first.policy_revision) {
+      throw new Error('Select signals with the same current state, Center, epoch and policy revision.');
+    }
+    ids.add(row.signal_id);
+  }
+  if (ids.size > MAX_SIGNAL_EXPORTS) throw new Error('Select at most 100 signals.');
+  return {signal_ids:[...ids], enabled, peer_installation_id:first.peer_installation_id,
+    origin_epoch:first.origin_epoch, policy_revision:first.policy_revision};
+}
+export async function setSignalExportBatch(rows: readonly ExportConsent[], enabled: boolean) {
+  const body = makeSignalExportBatch(rows, enabled);
+  const response = await api<SignalExportBatch & {catalog_revision:number;center_confirmed?:boolean}>(
+    base+'/external-exports/signals/batch', {method:'POST',cache:'no-store',body:JSON.stringify(body)});
+  const ids = new Set(response.signal_ids);
+  if (!Array.isArray(response.signal_ids) || response.signal_ids.length !== body.signal_ids.length ||
+      ids.size !== body.signal_ids.length || body.signal_ids.some(id=>!ids.has(id)) ||
+      response.enabled !== enabled || response.peer_installation_id !== body.peer_installation_id ||
+      response.origin_epoch !== body.origin_epoch || response.policy_revision !== body.policy_revision ||
+      !Number.isSafeInteger(response.catalog_revision) || response.catalog_revision<1 ||
+      (response.center_confirmed !== undefined && typeof response.center_confirmed !== 'boolean')) {
+    throw new Error('Could not confirm the exact batch. Refresh the list before trying again.');
+  }
+  return response;
 }

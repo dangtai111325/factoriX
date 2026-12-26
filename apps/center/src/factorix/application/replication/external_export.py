@@ -134,36 +134,58 @@ async def set_owner_grant(
     expected_peer_installation_id: UUID, expected_origin_epoch: int, expected_policy_revision: int,
 ) -> dict:
     """Caller must authorize the Edge administrator, audit and commit this transaction."""
-    from .catalog_export import record_catalog_change
-
     selected = [(kind,val) for kind,val in (("signal",signal_id),("asset",asset_id),("model_field",model_field_id)) if val is not None]
     if len(selected) != 1:
         raise AppError(422, "INVALID_EXTERNAL_EXPORT", "Select exactly one source.")
     kind, source_id = selected[0]
+    return await _decide(session, tenant_id, kind, [source_id], enabled, expected_peer_installation_id,
+                         expected_origin_epoch, expected_policy_revision, expected_schema_revision, batch=False)
+
+
+async def set_signal_grants(session: AsyncSession, *, tenant_id: UUID, signal_ids: list[UUID], enabled: bool,
+                            peer_installation_id: UUID, origin_epoch: int, policy_revision: int) -> dict:
+    """Require a reviewed transition for every item. One conflict rejects the whole batch."""
+    if not 1 <= len(signal_ids) <= 100 or len(set(signal_ids)) != len(signal_ids):
+        raise AppError(422, "INVALID_EXTERNAL_EXPORT", "Select 1 to 100 distinct signals.")
+    return await _decide(session, tenant_id, "signal", signal_ids, enabled, peer_installation_id,
+                         origin_epoch, policy_revision, None, batch=True)
+
+
+async def _decide(session, tenant_id, kind, ids, enabled, expected_peer_installation_id,
+                  expected_origin_epoch, expected_policy_revision, expected_schema_revision, *, batch):
+    from .catalog_export import record_catalog_change
+
     if type(enabled) is not bool:
         raise AppError(422, "INVALID_EXTERNAL_EXPORT", "An explicit boolean decision is required.")
     ctx = await _owner_context(session, tenant_id, lock=True)
     if (not ctx or ctx["recipient"] != expected_peer_installation_id or ctx["epoch"] != expected_origin_epoch
             or ctx["policy_revision"] != expected_policy_revision):
         raise AppError(409, "EXPORT_CONTEXT_CHANGED", "Peer, epoch or policy changed. Reload before retrying.")
-    rows = await _sources(session, tenant_id, ctx, kind=kind, q="", after=None, source_id=source_id, limit=1)
-    if not rows or (enabled and not _shareable(ctx, rows[0], kind)):
+    rows = await _sources(session, tenant_id, ctx, kind=kind, q="", after=None, source_id=None,
+                          ids=ids, limit=len(ids))
+    if {r["id"] for r in rows} != set(ids) or (enabled and not all(_shareable(ctx,r,kind) for r in rows)):
         raise AppError(404, "NOT_AVAILABLE", "Source is not available for this peer.")
     if kind == "model_field" and rows[0]["schema_revision"] != expected_schema_revision:
         raise AppError(409, "MODEL_REVISION_CHANGED", "The Model changed. Reload before approving.")
-    result = {**_summary(ctx, kind, source_id, enabled), "catalog_revision": None}
-    if rows[0]["enabled"] == enabled:
+    result = {**_summary(ctx, kind, ids[0], enabled), "catalog_revision": None}
+    if batch:
+        del result["signal_id"]
+        result["signal_ids"] = [str(sid) for sid in ids]
+    if any(row["enabled"] == enabled for row in rows):
+        if batch:
+            raise AppError(409, "EXPORT_STATE_CHANGED", "A sharing decision changed. Reload before retrying.")
         return result
-    params = {**ctx, "tenant": tenant_id, "kind": kind, "source": source_id}
+    params = {**ctx, "tenant": tenant_id, "kind": kind, "ids": ids}
     revision = await record_catalog_change(session, tenant_id=tenant_id, entity_kind="catalog_snapshot",
                                            entity_id=ctx["trust"], operation="UPSERT", payload={"refresh": True})
     await execute(session, """DELETE FROM edge_external_export_grants
-        WHERE tenant_id=:tenant AND peer_trust_id=:trust AND source_id=:source AND source_kind=:kind""", params)
+        WHERE tenant_id=:tenant AND peer_trust_id=:trust AND source_id=ANY(CAST(:ids AS uuid[])) AND source_kind=:kind""", params)
     if enabled:
         await execute(session, """
             INSERT INTO edge_external_export_grants(tenant_id,peer_trust_id,origin_installation_id,
                 peer_installation_id,peer_key_version,origin_epoch,policy_revision,scope_revision,source_kind,source_id,catalog_revision,model_schema_revision)
-            VALUES (:tenant,:trust,:origin,:recipient,:key_version,:epoch,:policy_revision,:scope_revision,:kind,:source,:rev,:model_rev)
+            SELECT :tenant,:trust,:origin,:recipient,:key_version,:epoch,:policy_revision,:scope_revision,:kind,sid,:rev,:model_rev
+              FROM unnest(CAST(:ids AS uuid[])) AS signals(sid)
         """, {**params, "rev": revision, "model_rev":expected_schema_revision})
     result["catalog_revision"] = revision
     return result

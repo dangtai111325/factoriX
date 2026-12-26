@@ -58,3 +58,17 @@ Enter and Shift+Enter follow the matched resource ID, including its origin on Ce
 includes the signal group only when both nodes fit at a readable scale. Check the
 [viewport cases](../../../apps/web/tests/graphMatchView.test.ts) and the actual
 resource position on wide multi-origin layouts. A correct counter alone is insufficient.
+
+
+## Bounded graph and source inspection
+
+The authenticated console uses one operator catalog for signal and model-field lookup. Start at [the Graph router](../../../apps/center/src/factorix/transport/http/routers/graph.py) and [the source read model](../../../apps/center/src/factorix/application/data_sources.py). The list uses UUID keyset pagination. Multi-selection pages keep the current filter and de-duplicate by serving ID. Bulk selection cancels on filter changes and preserves the prior selection if it exceeds the binding limit. Only visible signal rows subscribe to live updates. Resolve compares the serving ID, owner installation, source kind, type, unit and revision. Inspection intersects mirror rows with current replica permissions. An integration application's Explorer uses its own signed-key projection; the operator catalog can reveal more than an external application grant permits.
+
+Model explanation uses the committed evaluation ID, schema revision and epoch. For strict summaries, input values, status and coverage come from that same persisted body; inspect individual input rows only after validating their present origin and visibility. Legacy evaluations can have output evidence alone. The Inspector never substitutes current readings for missing historical inputs. A replica without current revision-bound evaluation evidence reports an unknown value. An offline origin is identified in diagnostics. The model-field catalog transmits immutable identity metadata for fields already visible under pairing policy. External publication still requires a separate recipient-specific declaration.
+
+[Progressive tree](../../../apps/web/src/pages/04_KnowledgeGraph/progressiveTree.ts) constructs only the currently open branches and pinned ancestor paths. Structure and Data flow have independent display logic. To investigate slow layout, reproduce with 900 resource fixtures, compare the React Flow node count before and after revealing a distant branch, and check that sample updates do not change topology.
+
+- [PostgreSQL tests](../../../apps/center/tests/integration/test_operator_source_inspector.py) exercise accent-insensitive lookup, real HTTP resolution and revocation.
+- [Model identity tests](../../../apps/center/tests/integration/test_data_api_model_identity.py) distinguish ordinary metadata from onward grants.
+- [Strict evaluation tests](../../../apps/center/tests/unit/test_source_evaluation_explanation.py) exercise missing inputs and mismatched owners.
+- [Progressive tree tests](../../../apps/web/tests/progressiveTree.test.ts) check initial bounds, paging and search reveal.

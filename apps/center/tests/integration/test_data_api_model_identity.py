@@ -198,6 +198,13 @@ async def test_published_standalone_model_transfers_only_exact_field_and_current
                 **proof,"version":1,"trust_id":str(p["inbound"]),"key_version":1}}
             await sql("UPDATE fleet_installations SET health_summary_json=CAST(:health AS jsonb) WHERE id=:fleet",health=json.dumps(status))
             await receive(session,peer,frame)
+            from factorix.application.data_sources import source_page, preview_readings
+            operator_rows=(await source_page(session,p["tenant"],p["center"],node_label="Center",model=p["mapped"]))["items"]
+            assert {r["field_path"] for r in operator_rows}=={"public","private"}
+            readings=await preview_readings(session,p["tenant"],operator_rows,installation=p["center"])
+            by_path={r["field_path"]:readings[r["point_id"]] for r in operator_rows}
+            assert by_path["public"]["value"]==0 and by_path["public"]["evaluation_id"]==p["evaluation"]
+            assert by_path["private"]["value"] is None and by_path["private"]["reason"]=="EVALUATION_REVISION_UNVERIFIED"
             grant=Grant(p["edge"],"model",p["model"],origin_tenant_id=p["edge_tenant"],origin_epoch=1)
             app=Application(uuid4(),p["tenant"],p["center"],"Synthetic","",True,1,
                             Scope(frozenset({"models.read","values.read"}),frozenset({grant})))

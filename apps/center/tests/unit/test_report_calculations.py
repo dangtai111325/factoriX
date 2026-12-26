@@ -180,6 +180,9 @@ async def test_alarm_permissions_cannot_expand_after_queueing(monkeypatch):
     visible.append(dict(first, source=str(uuid4())))
     _, current = await jobs.authorize_run(None, context, stored)
     assert json.loads(current[journal]["journal_visibility"]) == [first]
+    incomplete = {"snapshot":dict(template=draft.payload(),proof={str(journal):proof[str(journal)]})}
+    with pytest.raises(AppError):
+        await jobs.authorize_run(None,context,incomplete)
     visible.remove(first)
     with pytest.raises(AppError):
         await jobs.authorize_run(None, context, stored)

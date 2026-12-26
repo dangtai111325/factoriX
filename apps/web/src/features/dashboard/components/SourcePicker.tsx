@@ -392,11 +392,17 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
           </button>
         </div>
         <button type="button" className="text-xs underline" onClick={()=>setSourceBrowser(!sourceBrowser)}>Browse source catalog</button>
-        {sourceBrowser && <SharedSourcePicker onChoose={chosen=>{
-          const source=chosen[0],token=source.kind==='signal'?source.point_id:'mod:'+source.model_id+':'+source.field_path;
-          const item=items.find(i=>i.token===token);
-          if(!item || !kindAccepted(itemKind(item),acceptKinds)) throw new Error('Choose a source compatible with this widget binding.');
-          onSelect(item);setSourceBrowser(false);
+        {sourceBrowser && <SharedSourcePicker max={batch?.remaining || 1} onChoose={chosen=>{
+          const available=new Map(items.map(item=>[item.token,item]));
+          const resolved=chosen.map(source=>{
+            const token=source.kind==='signal'?source.point_id:'mod:'+source.model_id+':'+source.field_path;
+            const item=available.get(token);
+            if(!item || !kindAccepted(itemKind(item),acceptKinds) || usedTokens?.has(token))
+              throw new Error('Choose an unused source compatible with this widget binding.');
+            return item;
+          });
+          if(batch && resolved.length>1)batch.add(resolved);else onSelect(resolved[0]);
+          setSourceBrowser(false);
         }}/>}
         <SearchInput
           value={query}

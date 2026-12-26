@@ -81,7 +81,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
         }}>
           <option value="signal">Signals</option><option value="asset">Assets</option>
           <option value="model">Data models</option><option value="model_field">Model fields</option>
-          <option value="dashboard">Dashboards</option>
+          <option value="dashboard">Dashboards</option><option value="report">Report runs</option>
         </select>
         <label htmlFor="app-source-filter" className="mt-2 block text-[13px] font-semibold">Sources</label>
         <div className="relative mt-1">
@@ -92,6 +92,11 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
         </div>
         {kind === 'dashboard' && <p className="mt-2 text-xs text-[#526580]">
           Published dashboards require matching signal grants for every direct source. Add those signals or asset descendants before saving.
+        </p>}
+        {kind === 'report' && <p className="mt-2 text-xs text-[#526580]">
+          Select a completed report run. Reading or downloading it also requires current history access to every input
+          and access to any scope metadata. Add those grants separately. Review the authored report text before sharing.
+          Reports containing alarm journals or operational metrics are unavailable externally.
         </p>}
         <div className="mt-2 max-h-44 overflow-y-auto rounded-control border border-[#E3EAF3] divide-y divide-[#E3EAF3]">
           {status === 'loading' && <p className="p-3" role="status">Finding sources…</p>}

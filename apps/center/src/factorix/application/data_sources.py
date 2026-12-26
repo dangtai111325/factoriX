@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from uuid import UUID
 
@@ -44,6 +45,9 @@ WITH RECURSIVE asset AS (
 SELECT s.*,COALESCE(t.path,ARRAY[]::text[]) AS asset_path,
        CASE WHEN s.kind='model_field' THEN i.model_id END AS model_id,
        connection.protocol,
+       CASE WHEN NOT s.replica THEN NULL
+            WHEN f.link_status='ONLINE' AND (f.last_seen_at IS NULL OR f.last_seen_at<now()-interval '20 seconds') THEN 'STALE'
+            ELSE f.link_status END AS link_status,
        CASE WHEN s.replica THEN f.label ELSE CAST(:node_label AS text) END AS origin_label
   FROM sources s LEFT JOIN tree t ON t.id=s.resource_id AND t.origin=s.origin_id
   LEFT JOIN integration_model_fields i ON i.tenant_id=:tenant AND i.point_id=s.point_id AND s.kind='model_field'
@@ -86,7 +90,9 @@ async def source_page(
 ):
     if not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
-    terms = [unicodedata.normalize("NFD", t).replace("đ", "d") for t in q.lower().split()]
+    terms = [
+        unicodedata.normalize("NFD", t).replace("đ", "d") for t in re.findall(r"[^\W\d_]+[ -]+\d+\b|\S+", q.lower())
+    ]
     args = dict(
         tenant=tenant,
         node=node,
@@ -147,7 +153,9 @@ async def describe(session, tenant, items):
     ]
 
 
-async def inspect_source(session, tenant, node, point, *, node_label, permissions):
+async def inspect_source(
+    session, tenant, node, point, *, node_label, permissions, dependency_offset=0, dependency_limit=50
+):
     from factorix.application.data_api.model_contracts import _body
     from factorix.application.live.latest_api import latest_states
     from factorix.domain.body import iter_fields, pointer, spec_refs
@@ -193,6 +201,21 @@ async def inspect_source(session, tenant, node, point, *, node_label, permission
                 latest.get("v") if isinstance(latest, dict) and set(latest) == {"v"} else latest
             )
     upstream = []
+    if row["kind"] == "model_field" and row["replica"]:
+        remote = (await preview_readings(session, tenant, [row], installation=node)).get(point)
+        if remote:
+            result["latest"] = {
+                "value_json": remote.get("value"),
+                "quality": remote["quality"],
+                "freshness": remote["freshness"],
+                "event_time": remote.get("evaluated_at"),
+                "reason_code": remote.get("reason"),
+            }
+            result["calculation"] = {
+                "evidence": "OUTPUT_ONLY" if remote.get("evaluation_id") else "UNVERIFIED_REPLICA",
+                "evaluation_id": remote.get("evaluation_id"),
+                "evaluated_at": remote.get("evaluated_at"),
+            }
     if row["kind"] == "model_field" and not row["replica"]:
         model = await fetch_one(
             session,
@@ -296,11 +319,47 @@ async def inspect_source(session, tenant, node, point, *, node_label, permission
     if ADMIN_SYSTEM in permissions:
         parts.append("""SELECT id,'output',name,'used_by' FROM integration_outputs WHERE tenant_id=:tenant
             AND state IN ('ACTIVE','PAUSED') AND :id=ANY(point_ids)""")
-    links = await fetch_all(
-        session, "SELECT DISTINCT * FROM (" + " UNION ALL ".join(parts) + ") d ORDER BY kind,label,id LIMIT 51", args
+    if ADMIN_SYSTEM in permissions:
+        parts.append("""SELECT a.id,'application',a.name,'granted_to' FROM integration_applications a
+            WHERE a.tenant_id=:tenant AND a.installation_id=:installation AND a.enabled AND EXISTS (
+              SELECT FROM jsonb_array_elements(a.scope_json->'grants') r
+              WHERE r->>'origin_id'=CAST(CAST(:origin AS uuid) AS text)
+                AND r->>'source_id'=CAST(CAST(:original AS uuid) AS text) AND r->>'source_kind'=:kind
+                AND (:kind='signal' OR r->>'field_id'=CAST(CAST(:field AS uuid) AS text))
+                AND (NOT CAST(:replica AS boolean) OR EXISTS (
+                    SELECT FROM replica_origin_epochs e WHERE e.tenant_id=:tenant AND e.origin_installation_id=:origin
+                     AND e.origin_tenant_id::text=r->>'origin_tenant_id' AND e.current_epoch::text=r->>'origin_epoch')))""")
+    args.update(
+        installation=node,
+        origin=row["origin_id"],
+        original=row["source_id"],
+        field=row["field_id"],
+        replica=row["replica"],
     )
-    result["dependencies"] = (upstream + links)[:50]
-    result["has_more_dependencies"] = len(upstream) + len(links) > 50
+    upstream.sort(key=lambda d: (d["kind"], d["label"], str(d["id"])))
+    selected_inputs = upstream[dependency_offset : dependency_offset + dependency_limit]
+    args.update(offset=max(0, dependency_offset - len(upstream)), limit=dependency_limit - len(selected_inputs))
+    linked = await fetch_one(
+        session,
+        "WITH links AS MATERIALIZED (SELECT DISTINCT * FROM ("
+        + " UNION ALL ".join(parts)
+        + """) found),
+            counts AS (SELECT kind,count(*) AS n FROM links GROUP BY kind),
+            page AS (SELECT * FROM links ORDER BY kind,label,id LIMIT :limit OFFSET :offset)
+            SELECT (SELECT jsonb_object_agg(kind,n) FROM counts) AS counts,
+                   (SELECT jsonb_agg(to_jsonb(page) ORDER BY kind,label,id) FROM page) AS items""",
+        args,
+    )
+    counts = dict(linked["counts"] or {})
+    for d in upstream:
+        counts[d["kind"]] = counts.get(d["kind"], 0) + 1
+    result["dependency_counts"] = counts
+    result["dependencies"] = selected_inputs + (linked["items"] or [])
+    total = sum(counts.values())
+    result["has_more_dependencies"] = dependency_offset + len(result["dependencies"]) < total
+    result["next_dependency_offset"] = (
+        dependency_offset + len(result["dependencies"]) if result["has_more_dependencies"] else None
+    )
     return result
 
 
@@ -365,7 +424,7 @@ def strict_explanation(strict, field_path, body, outcomes, visible):
     }
 
 
-async def preview_readings(session, tenant, items):
+async def preview_readings(session, tenant, items, installation=None):
     """Read only this candidate page, independent of how many sources the installation operates."""
     from datetime import UTC, datetime
     from factorix.application.data_api.model_contracts import _body
@@ -414,4 +473,60 @@ async def preview_readings(session, tenant, items):
                 acquired_at=r["sampled_at"],
                 reason=outcome.get("reason"),
             )
+    remote = [r for r in items if r["kind"] == "model_field" and r["replica"]]
+    if remote:
+        from factorix.application.data_api.signal_catalog import CATALOG_TREE
+        from factorix.application.fleet.clock import current_error
+
+        for r in remote:
+            offline = r.get("link_status") != "ONLINE"
+            values[r["point_id"]] = dict(
+                value=None,
+                quality="UNKNOWN",
+                freshness="STALE" if offline else "UNKNOWN",
+                reason="ORIGIN_OFFLINE" if offline else "EVALUATION_REVISION_UNVERIFIED",
+            )
+        if installation:
+            rows = await fetch_all(
+                session,
+                CATALOG_TREE
+                + """
+                SELECT i.point_id,l.quality,l.sampled_at,l.evaluation_id,l.value_json, x.field_policy,
+                    f.health_summary_json->'clock_bound' AS clock_bound
+                FROM integration_model_fields i JOIN replica_identity_map im ON im.tenant_id=i.tenant_id
+                 AND im.center_id=i.model_id AND im.kind='model'
+                JOIN external x ON x.origin_id=im.origin_installation_id AND x.otid=im.origin_tenant_id
+                 AND x.source_kind='model_field' AND x.source_id=i.field_id AND x.model_schema_revision=i.schema_revision
+                JOIN replica_external_model_latest l ON l.tenant_id=i.tenant_id AND l.point_id=i.point_id
+                 AND l.trust_id=x.trust_id AND l.epoch=x.epoch AND l.consent_revision=x.model_consent_revision
+                 AND l.schema_revision=i.schema_revision
+                JOIN fleet_installations f ON f.tenant_id=i.tenant_id AND f.origin_installation_id=x.origin_id
+                 AND f.origin_tenant_id=x.otid AND f.enrollment_state='CONFIRMED' AND f.revoked_at IS NULL
+                WHERE i.tenant_id=:tenant AND i.replica AND i.active AND i.point_id=ANY(CAST(:points AS uuid[]))""",
+                dict(tenant=tenant, installation=installation, points=[r["point_id"] for r in remote]),
+            )
+            now = datetime.now(UTC)
+            for r in rows:
+                policy = r["field_policy"] or {}
+                age = (now - r["sampled_at"]).total_seconds() * 1000
+                bound = current_error(r["clock_bound"], now)
+                status = (
+                    "UNKNOWN"
+                    if bound is None
+                    else "FRESH"
+                    if (
+                        policy.get("state") == "RUNNING"
+                        and age >= 0
+                        and age + bound <= canonical_stale_after_ms(policy.get("sample_ms"))
+                    )
+                    else "STALE"
+                )
+                values[r["point_id"]] = dict(
+                    value=(r["value_json"] or {}).get("value") if r["quality"] == "GOOD" else None,
+                    quality=r["quality"],
+                    freshness=status,
+                    evaluation_id=r["evaluation_id"],
+                    evaluated_at=r["sampled_at"],
+                    reason="CLOCK_UNVERIFIED" if bound is None else None,
+                )
     return values

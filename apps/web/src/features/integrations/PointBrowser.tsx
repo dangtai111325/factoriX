@@ -1,3 +1,4 @@
+import { AppPointInspector } from './AppPointInspector';
 import React, { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
 import { ApiError } from '../../api/client';
@@ -14,6 +15,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [page, setPage] = useState<PointPage | null>(null);
   const [selected, setSelected] = useState('');
+  const [inspect,setInspect]=useState(false);
   const [mode, setMode] = useState<HistoryMode>('operational');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -50,7 +52,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
       <label className="relative block max-w-lg">
         <Search size={16} className="absolute left-3 top-2.5 text-[#657794]" aria-hidden="true" />
         <input className="fx-input w-full pl-9" aria-label="Search data points" placeholder="Search name or code"
-          value={query} maxLength={256} onChange={e => { setQuery(e.target.value); setCursors([null]); }} />
+          value={query} maxLength={256} onChange={e => { setInspect(false); setQuery(e.target.value); setCursors([null]); }} />
       </label>
       {loading && <p role="status" className="mt-3 text-[13px] text-[#657794]">Loading points…</p>}
       {error && <p role="alert" className="mt-3 text-[13px] text-[#A61119]">{error}</p>}
@@ -85,6 +87,9 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
         <p className="break-all">Point ID · <code>{point.id}</code></p>
         <p className="break-all">Source · {point.source_type} · <code>{point.source_id}</code>{point.field_id ? ' / ' + point.field_id : ''}</p>
         <p>Schema revision · {point.schema_revision}</p>
+        <Button size="sm" variant="outline" onClick={()=>setInspect(true)}>Inspect point</Button>
+        {inspect && <AppPointInspector key={point.id} applicationId={applicationId} pointId={point.id}
+          canReadLatest={canReadLatest} canHistory={canHistory} onDenied={onDenied} onClose={()=>setInspect(false)}/>}
         <Button size="sm" disabled={!canReadLatest || !point.capabilities.latest} onClick={() => onLatest(point)}>Read latest</Button>
         {(!canReadLatest || !point.capabilities.latest) && <p>Latest values require values.read.</p>}
         {canHistory && activeMode && <div className="flex flex-wrap items-center gap-2">

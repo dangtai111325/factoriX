@@ -217,6 +217,26 @@ async def test_edge_owner_grant_is_bound_to_peer_epoch_and_policy():
             assert revoked["catalog_revision"] > saved["catalog_revision"]
             assert await marked(revoked["catalog_revision"]) is None
             saved = await set_owner_grant(session, enabled=True, **kwargs)
+            from factorix.application.replication.external_export import set_signal_grants
+
+            second = uuid4()
+            await run("""INSERT INTO signal_definitions
+                (id,tenant_id,resource_id,key,display_name,data_type,category,status,version,created_at,updated_at)
+                VALUES (:other,:tenant,:asset,'temp2','Temperature 2','float64','COLLECTED','ACTIVE',1,now(),now())""", other=second)
+            batch = dict(tenant_id=p["tenant"],peer_installation_id=p["center"],origin_epoch=1,policy_revision=1)
+            signals = [second,p["signal"]]
+            for ids, status in (([second,second],422), ([second,uuid4()],404), (signals,409)):
+                with pytest.raises(AppError) as problem:
+                    await set_signal_grants(session,signal_ids=ids,enabled=True,**batch)
+                assert problem.value.status == status
+            assert not (await list_owner_grants(session, tenant_id=p["tenant"],q="temp2"))[0]["enabled"]
+            await set_owner_grant(session,enabled=False,**kwargs)
+            started = await set_signal_grants(session,signal_ids=signals,enabled=True,**batch)
+            assert all(r["enabled"] for r in await list_owner_grants(session,tenant_id=p["tenant"]))
+            stopped = await set_signal_grants(session,signal_ids=signals,enabled=False,**batch)
+            assert stopped["catalog_revision"] == started["catalog_revision"] + 1
+            assert not any(r["enabled"] for r in await list_owner_grants(session,tenant_id=p["tenant"]))
+            saved = await set_owner_grant(session,enabled=True,**kwargs)
             await run("UPDATE peer_trust SET credential_id=:replacement,key_version=2 WHERE id=:trust")
             assert await marked(saved["catalog_revision"]) is None
             assert not (await list_owner_grants(session, tenant_id=p["tenant"]))[0]["enabled"]

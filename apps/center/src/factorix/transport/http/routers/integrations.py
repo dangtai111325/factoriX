@@ -17,11 +17,12 @@ from factorix.application.data_api.assets import AssetReader
 from factorix.application.data_api.dashboards import DashboardReader
 from factorix.application.data_api.model_publication import set_model_publication
 from factorix.application.data_api.model_reader import ModelReader
+from factorix.application.data_api.reports import ReportReader
 from factorix.application.data_api.signal_reader import SignalReader
 from factorix.application.integration_access import Application, IntegrationAccess, Principal, Scope
 from factorix.application.integration_access.postgres import access_for_admin
 from factorix.application.replication.export_withdrawal import Withdrawal, recipient
-from factorix.application.replication.external_export import list_owner_grants, set_owner_grant
+from factorix.application.replication.external_export import list_owner_grants, set_owner_grant, set_signal_grants
 from factorix.modules.common import audit
 from factorix.platform.errors import AppError
 from factorix.platform.http import correlation_id
@@ -77,6 +78,10 @@ class ExportUpdate(_Input):
     policy_revision: int = Field(strict=True, ge=1)
 
 
+class SignalBatchUpdate(ExportUpdate):
+    signal_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
 class FieldExportUpdate(ExportUpdate):
     expected_schema_revision: int = Field(strict=True, ge=0)
 
@@ -121,6 +126,8 @@ class _Admin:
                 available.update(("assets.read", "monitoring.read"))
             if grant.source_kind == "dashboard":
                 available.add("dashboards.read")
+            if grant.source_kind == "report":
+                available.update(("reports.read", "reports.download"))
             if grant.source_kind in {"model", "model_field"}:
                 available.add("models.read")
                 available.update(("values.read", "history.read","alarms.read"))
@@ -129,7 +136,7 @@ class _Admin:
         if not scope.permissions <= available:
             raise AppError(422, "INVALID_INTEGRATION_SCOPE", "Unsupported integration permission.")
         readers = {"signal": SignalReader, "asset": AssetReader, "dashboard": DashboardReader,
-                   "model": ModelReader, "model_field": ModelReader}
+                   "model": ModelReader, "model_field": ModelReader, "report": ReportReader}
         if any(grant.source_kind not in readers for grant in scope.grants):
             raise AppError(422, "INVALID_INTEGRATION_SCOPE", "Unsupported source kind.")
         for kind, reader in readers.items():
@@ -209,7 +216,7 @@ class CatalogQuery(_Input):
 
 
 class GrantQuery(CatalogQuery):
-    kind: Literal["signal", "asset", "model", "model_field", "dashboard"] = "signal"
+    kind: Literal["signal", "asset", "model", "model_field", "dashboard", "report"] = "signal"
 
 
 async def _options(ctx: Management, args: CatalogQuery, kind: str, *, owner: bool) -> dict:
@@ -225,7 +232,7 @@ async def _options(ctx: Management, args: CatalogQuery, kind: str, *, owner: boo
         key = f"{kind}_id"
     else:
         reader = {"asset": AssetReader, "signal": SignalReader, "dashboard": DashboardReader,
-                  "model": ModelReader, "model_field": ModelReader}[kind](ctx.session, ctx.access)
+                  "model": ModelReader, "model_field": ModelReader, "report": ReportReader}[kind](ctx.session, ctx.access)
         if kind in {"model", "model_field"}:
             params["kind"] = kind
         rows = await reader.grant_candidates(**params)
@@ -290,6 +297,22 @@ async def _change_owner_grant(kind: str, source_id: UUID, body: ExportUpdate, ct
     await _commit_now(ctx.session)
     notice = Withdrawal(source_kind=kind, source_id=source_id, origin_epoch=body.origin_epoch,
                         catalog_revision=result["catalog_revision"])
+    result["center_confirmed"] = await target.notify(notice) if target else False
+    return result
+
+
+@router.post(_BASE + "/external-exports/signals/batch")
+async def update_signal_exports(body: SignalBatchUpdate, ctx: Management) -> dict:
+    async with ctx.mutation("INTEGRATION_EXPORT_CHANGED", body.peer_installation_id, entity_type="signal_batch") as event:
+        require_protected_transport(ctx.request)
+        result = await set_signal_grants(ctx.session, tenant_id=ctx.access.tenant_id, **body.model_dump())
+        event.update(result)
+        if body.enabled:
+            return result
+        target = await recipient(ctx.session, ctx.access.tenant_id, body.peer_installation_id)
+    await _commit_now(ctx.session)
+    notice = Withdrawal(source_kind="signal", source_id=body.signal_ids[0], additional_signal_ids=body.signal_ids[1:],
+                        origin_epoch=body.origin_epoch, catalog_revision=result["catalog_revision"])
     result["center_confirmed"] = await target.notify(notice) if target else False
     return result
 

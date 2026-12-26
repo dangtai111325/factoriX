@@ -104,3 +104,16 @@ async def test_permission_change_schedules_snapshot_in_same_transaction(monkeypa
     c["scope"]["denied_signal_ids"] = [str(sid)]
     with pytest.raises(AppError):
         await ee.set_owner_grant(session, **kw)
+
+
+def test_withdrawal_scope_is_bounded_and_preserves_single_item_compatibility():
+    from factorix.application.replication.export_withdrawal import Withdrawal
+
+    sid, other = uuid4(), uuid4()
+    body = dict(source_id=sid, origin_epoch=3, catalog_revision=4)
+    single = Withdrawal(source_kind="signal", **body)
+    assert "additional_signal_ids" not in single.model_dump(exclude_defaults=True)
+    assert Withdrawal(source_kind="signal", additional_signal_ids=[other], **body).source_id == sid
+    for kind, ids in (("signal", [sid]), ("asset", [other]), ("signal", [uuid4() for _ in range(100)])):
+        with pytest.raises(ValueError):
+            Withdrawal(source_kind=kind, additional_signal_ids=ids, **body)

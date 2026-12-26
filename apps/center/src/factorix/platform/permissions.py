@@ -341,6 +341,7 @@ _add(
     "GET /api/v1/integrations/external-exports/model-fields",
     "PUT /api/v1/integrations/external-exports/model-fields/{model_field_id}",
     "GET /api/v1/integrations/external-exports",
+    "POST /api/v1/integrations/external-exports/signals/batch",
     "GET /api/v1/integrations/external-exports/assets",
     "PUT /api/v1/integrations/external-exports/assets/{asset_id}",
     "PUT /api/v1/integrations/external-exports/{signal_id}",

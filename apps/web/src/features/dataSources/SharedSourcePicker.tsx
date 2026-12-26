@@ -1,87 +1,147 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../../api/client';
-import { checkBindings, sourcePath, type Kind, type Source } from './api';
-import { SourceInspector } from './SourceInspector';
+import React, {useEffect,useMemo,useRef,useState} from 'react';
+import {api} from '../../api/client';
+import {subscribeSignals,type LatestMsg} from '../../lib/liveStream';
+import {useApp} from '../../store/AppContext';
+import {useInstallation} from '../installation';
+import {checkBindings,sourcePath,type Kind,type Source} from './api';
+import {SourceInspector} from './SourceInspector';
+import {allMatches} from './selection';
 
 interface Props {
-  onChoose: (sources:Source[])=>void; max?: number; kind?: Kind; assetId?:string; originId?:string;
+  onChoose:(sources:Source[])=>void; max?:number; kind?:Kind; assetId?:string; originId?:string;
   historyOnly?:boolean; dataType?:string; title?:string;
 }
+type Page={items:Source[];next_cursor:string|null};
+function readPage(filter:string,cursor:string|null,signal:AbortSignal) {
+  const params=new URLSearchParams(filter);
+  if(cursor)params.set('cursor',cursor);
+  return api<Page>('/api/v1/data-sources?'+params,{signal});
+}
 export function SharedSourcePicker({onChoose,max=1,kind:fixedKind,assetId,originId,historyOnly=false,dataType,title='Choose data sources'}:Props) {
-  const [q,setQ]=useState(''), [kind,setKind]=useState<Kind|''>(fixedKind || '');
+  const {resources}=useApp(), {profile}=useInstallation();
+  const [q,setQ]=useState(''),[kind,setKind]=useState<Kind|''>(fixedKind || '');
   const [quality,setQuality]=useState(''),[protocol,setProtocol]=useState(''),[dtype,setDtype]=useState(dataType || '');
-  const [history,setHistory]=useState(historyOnly);
-  const [cursor,setCursor]=useState<string|null>(null), [items,setItems]=useState<Source[]>([]);
-  const [next,setNext]=useState<string|null>(null), [busy,setBusy]=useState(true), [error,setError]=useState('');
-  const [picked,setPicked]=useState<Source[]>([]), [inspect,setInspect]=useState<string|null>(null);
-  const [saving,setSaving]=useState(false), queryKey=JSON.stringify([q,kind,assetId,originId,dtype,history,quality,protocol]);
-  const filterRef=useRef(queryKey);
-  useEffect(()=>{
-    const abort=new AbortController();
-    if (filterRef.current!==queryKey) {
-      filterRef.current=queryKey; setItems([]); setNext(null); setCursor(null);
-      if (cursor!==null) return;
+  const [history,setHistory]=useState(historyOnly),[origin,setOrigin]=useState(originId || ''),[asset,setAsset]=useState(assetId || '');
+  const [selection,setSelection]=useState<Source[]>([]),[inspect,setInspect]=useState<string|null>(null);
+  const [work,setWork]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0);
+  const [nav,setNav]=useState<{filter:string;cursors:(string|null)[]}>({filter:'',cursors:[null]});
+  const action=useRef<AbortController|null>(null);
+  const maximum=Math.min(200,Math.max(1,max));
+  const origins=useMemo(()=>{
+    const options=new Map<string,string>();
+    if(profile)options.set(profile.installation_id,profile.display_name);
+    for(const r of resources)if(r.originInstallationId)options.set(r.originInstallationId,r.originLabel || r.name);
+    return options;
+  },[resources,profile]);
+  const filter=useMemo(()=>{
+    const p=new URLSearchParams({q:q.trim(),limit:'40'});
+    for(const [key,value] of Object.entries({kind,asset_id:assetId || asset,origin_id:originId || origin,data_type:dtype,quality,protocol,history:history?'true':''})){
+      if(value)p.set(key,value);
     }
-    setBusy(true); setError('');
+    return p.toString();
+  },[q,kind,assetId,asset,originId,origin,dtype,quality,protocol,history]);
+  const cursors=nav.filter===filter?nav.cursors:[null],cursor=cursors[cursors.length-1],key=filter+'#'+cursor+'#'+reload;
+  const [record,setRecord]=useState<{key:string;page?:Page;error?:string}>();
+  const page=record?.key===key?record.page:undefined;
+  const pageError=record?.key===key?record.error:'';
+  useEffect(()=>{
+    const ctrl=new AbortController();
     const timer=window.setTimeout(()=>{
-      const params=new URLSearchParams({q,limit:'40'});
-      if (kind) params.set('kind',kind);
-      if (assetId) params.set('asset_id',assetId);
-      if (originId) params.set('origin_id',originId);
-      if (dtype) params.set('data_type',dtype);
-      if (quality) params.set('quality',quality);
-      if (protocol) params.set('protocol',protocol);
-      if (history) params.set('history','true');
-      if (cursor) params.set('cursor',cursor);
-      api<{items:Source[]; next_cursor:string|null}>('/api/v1/data-sources?'+params,{signal:abort.signal})
-        .then(page=>{ if (abort.signal.aborted) return;
-          const visible=page.items.filter(s=>!historyOnly || s.capabilities.historical);
-          setItems(old=>Array.from(new Map([...(cursor?old:[]),...visible].map(s=>[s.point_id,s])).values()));
-          setNext(page.next_cursor); })
-        .catch(e=>{if (!abort.signal.aborted) {setError(e.message);setNext(null);} })
-        .finally(()=>{if (!abort.signal.aborted) setBusy(false);});
+      readPage(filter,cursor,ctrl.signal).then(page=>{if(!ctrl.signal.aborted)setRecord({key,page});})
+        .catch(e=>{if(!ctrl.signal.aborted)setRecord({key,error:e.message});});
     },180);
-    return ()=>{abort.abort();window.clearTimeout(timer);};
-  },[queryKey,cursor]);
+    return ()=>{ctrl.abort();window.clearTimeout(timer);};
+  },[key,filter,cursor]);
+  useEffect(()=>{setError('');setWork(false);return ()=>action.current?.abort();},[filter]);
+  const list=useRef<HTMLUListElement>(null);
+  const [visible,setVisible]=useState<string[]>([]),[live,setLive]=useState<Record<string,LatestMsg>>({});
+  useEffect(()=>{
+    setVisible([]);setLive({});
+    const root=list.current;
+    if(!root || !page || typeof IntersectionObserver==='undefined')return;
+    const ids=new Set<string>();
+    const observer=new IntersectionObserver(entries=>{
+      for(const e of entries){
+        const id=(e.target as HTMLElement).dataset.signal;
+        if(id){if(e.isIntersecting)ids.add(id);else ids.delete(id);}
+      }
+      setVisible([...ids].sort());
+    },{root});
+    root.querySelectorAll('[data-signal]').forEach(row=>observer.observe(row));
+    return ()=>observer.disconnect();
+  },[page]);
+  const signalKey=visible.join(',');
+  useEffect(()=>{
+    if(!signalKey)return;
+    const ids=signalKey.split(',');
+    return subscribeSignals(ids,msg=>setLive(old=>({...old,[msg.signal_id]:msg})));
+  },[signalKey]);
+  const selected=new Set(selection.map(s=>s.point_id));
   function toggle(source:Source) {
-    setPicked(old=>old.some(s=>s.point_id===source.point_id)?old.filter(s=>s.point_id!==source.point_id):
-      max===1?[source]:old.length<max?[...old,source]:old);
+    setSelection(old=>old.some(s=>s.point_id===source.point_id)?old.filter(s=>s.point_id!==source.point_id):
+      maximum===1?[source]:old.length<maximum?[...old,source]:old);
   }
-  async function choose() {
-    setSaving(true);setError('');
-    try {onChoose(await checkBindings(picked));} catch(e){setError(e instanceof Error?e.message:'Unable to resolve sources.');}
-    finally{setSaving(false);}
+  function selectPage() {
+    const next=new Map(selection.map(s=>[s.point_id,s]));
+    for(const s of page?.items || [])next.set(s.point_id,s);
+    if(next.size>maximum){setError('This page exceeds the selection limit of '+maximum+'. Narrow the filters.');return;}
+    setError('');setSelection([...next.values()]);
+  }
+  async function run(all:boolean){
+    const ctrl=new AbortController();action.current?.abort();action.current=ctrl;setWork(true);setError('');
+    try{
+      if(all){
+        const choices=await allMatches(selection,maximum,c=>readPage(filter,c,ctrl.signal),ctrl.signal);
+        if(!ctrl.signal.aborted)setSelection(choices);
+      }else{
+        const current=await checkBindings(selection,ctrl.signal);
+        if(!ctrl.signal.aborted)onChoose(current);
+      }
+    }catch(e){if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Source lookup failed.');}
+    finally{if(!ctrl.signal.aborted)setWork(false);}
   }
   return <section aria-label={title} className="rounded-lg border bg-white p-3 space-y-2 text-sm">
-    <h3 className="font-semibold">{title}</h3><div className="flex gap-2">
+    <h3 className="font-semibold">{title}</h3><div className="flex flex-wrap gap-2">
       <input type="search" value={q} placeholder="Search origin, asset, signal or field" aria-label="Search sources"
         className="min-w-0 flex-1 rounded border px-2 py-1" onChange={e=>setQ(e.target.value)}/>
       {!fixedKind && <select aria-label="Source kind" value={kind} onChange={e=>setKind(e.target.value as Kind|'')}>
-        <option value="">All types</option><option value="signal">Signals</option><option value="model_field">Model fields</option></select>}</div>
+        <option value="">All kinds</option><option value="signal">Signals</option><option value="model_field">Model fields</option></select>}</div>
     <div className="flex flex-wrap gap-2">
+      {!originId && origins.size>0 && <select aria-label="Origin" value={origin} onChange={e=>{setOrigin(e.target.value);setAsset('');}}>
+        <option value="">All origins</option>{[...origins].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>}
+      {!assetId && <select aria-label="Factory, zone or asset" className="max-w-64" value={asset} onChange={e=>setAsset(e.target.value)}>
+        <option value="">All assets</option>{resources.filter(r=>!origin || (r.originInstallationId || profile?.installation_id)===origin).map(r=>
+          <option key={r.id} value={r.id}>{r.originLabel || profile?.display_name} · {r.name} · {r.code}</option>)}</select>}
       <select aria-label="Quality or freshness" value={quality} onChange={e=>setQuality(e.target.value)}>
         <option value="">All qualities</option>{['GOOD','BAD','UNCERTAIN','STALE','NO_DATA'].map(v=><option key={v}>{v}</option>)}</select>
       {!dataType && <input className="rounded border px-2 w-28" aria-label="Data type" placeholder="Data type" value={dtype} onChange={e=>setDtype(e.target.value)}/>}
       <input className="rounded border px-2 w-28" aria-label="Protocol" placeholder="Protocol" value={protocol} onChange={e=>setProtocol(e.target.value)}/>
       {!historyOnly && <label><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/> Has history</label>}
     </div>
-    {error && <p role="alert">{error}</p>}
-    <ul className="max-h-72 overflow-auto divide-y">{items.map(s=><li className="flex items-center gap-2 py-1" key={s.point_id}>
-      <label className="flex flex-1 items-center gap-2 min-w-0"><input type="checkbox" checked={picked.some(p=>p.point_id===s.point_id)}
-        disabled={max>1 && picked.length>=max && !picked.some(p=>p.point_id===s.point_id)} onChange={()=>toggle(s)}/>
-        <span>{s.label}<small className="block text-slate-500">{sourcePath(s)} · {s.data_type}{s.unit?' · '+s.unit:''}</small><small>{s.preview?.value==null?'—':String(s.preview.value)} · {s.preview?.quality || 'No reading'} · {s.preview?.freshness || '—'}</small></span></label>
-      <button type="button" className="underline" onClick={()=>setInspect(s.point_id)}>Inspect</button></li>)}</ul>
-    {!items.length && !busy && !error && <p>No matching sources.</p>}
-    {busy && <p role="status">Loading sources…</p>}
-    {next && <button type="button" className="fx-btn-secondary" disabled={busy} onClick={()=>setCursor(next)}>Show more</button>}
-    {max>1 && picked.length>0 && <ul aria-label="Selected sources" className="max-h-28 overflow-y-auto">{picked.map(s=>
-      <li key={s.point_id}>{sourcePath(s)} <button type="button" onClick={()=>toggle(s)}>Remove</button></li>)}</ul>}
+    {(error || pageError) && <p role="alert">{error || pageError} <button type="button" onClick={()=>setReload(n=>n+1)}>Reload</button></p>}
+    <ul ref={list} className="max-h-72 overflow-auto divide-y">{page?.items.map(s=>{
+      const pushed=live[s.point_id], value=pushed?pushed.value:s.preview?.value;
+      return <li data-signal={s.kind==='signal'?s.point_id:undefined} className="flex items-center gap-2 py-1" key={s.point_id}>
+        <label className="flex flex-1 items-center gap-2 min-w-0"><input type="checkbox" checked={selected.has(s.point_id)}
+          disabled={work || (maximum>1 && selected.size>=maximum && !selected.has(s.point_id))} onChange={()=>toggle(s)}/>
+          <span>{s.label}<small className="block text-slate-500">{sourcePath(s)} · {s.data_type}{s.unit?' · '+s.unit:''}</small>
+            <small>{value==null?'—':String(value)} · {pushed?.effective_status || s.preview?.quality || 'No reading'} · {pushed?.freshness || s.preview?.freshness || '—'}</small></span></label>
+        <button type="button" className="underline" onClick={()=>setInspect(s.point_id)}>Inspect</button></li>;
+    })}</ul>
+    {!page && !pageError && <p role="status">Loading sources…</p>}
+    {page?.items.length===0 && <p>No matching sources.</p>}
+    <div className="flex gap-2">
+      {cursors.length>1 && <button type="button" onClick={()=>setNav({filter,cursors:cursors.slice(0,-1)})}>Previous page</button>}
+      {page?.next_cursor && <button type="button" onClick={()=>setNav({filter,cursors:[...cursors,page.next_cursor]})}>Next page</button>}</div>
+    {maximum>1 && selection.length>0 && <ul aria-label="Selected sources" className="max-h-28 overflow-y-auto">{selection.map(s=>
+      <li key={s.point_id}>{sourcePath(s)} <button type="button" disabled={work} onClick={()=>toggle(s)}>Remove</button></li>)}</ul>}
     <div className="flex flex-wrap gap-2">
-      {max>1 && <button type="button" disabled={!items.length || saving} onClick={()=>setPicked(old=>Array.from(new Map(
-        [...old,...items].map(s=>[s.point_id,s])).values()).slice(0,max))}>Select visible (up to {max})</button>}
-      {picked.length>0 && <button type="button" onClick={()=>setPicked([])}>Clear</button>}
-      <button type="button" disabled={!picked.length || saving} className="fx-btn-primary" onClick={()=>void choose()}>
-        {saving?'Checking sources…':'Choose ('+picked.length+')'}</button></div>
+      {maximum>1 && <><button type="button" disabled={!page?.items.length || work} onClick={selectPage}>Select this page</button>
+        <button type="button" disabled={!page?.items.length || work} onClick={()=>void run(true)}>Select all matching</button>
+        <span>Limit {maximum}</span></>}
+      {selection.length>0 && <button type="button" disabled={work} onClick={()=>setSelection([])}>Clear</button>}
+      <button type="button" disabled={!selection.length || work} className="fx-btn-primary" onClick={()=>void run(false)}>Choose ({selection.length})</button>
+      {work && <span role="status">Checking sources…</span>}</div>
     {inspect && <SourceInspector pointId={inspect} onClose={()=>setInspect(null)}/>}
   </section>;
 }
