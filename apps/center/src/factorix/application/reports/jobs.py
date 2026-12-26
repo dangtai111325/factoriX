@@ -258,12 +258,19 @@ async def run_due(session, now):
             ctx = await access(session, row["tenant_id"], row["owner_id"])
             schedule = Schedule.model_validate(row["spec"])
             due = await preview_schedule(session, ctx, schedule, now, previous=True)
-            if due["next"] and (
-                schedule.missed_policy == "catch_up_one" or (now - row["next_run_at"]).total_seconds() < 60
-            ):
+            missed = (now - row["next_run_at"]).total_seconds() >= 60
+            if due["next"] and (schedule.missed_policy == "catch_up_one" or not missed):
                 period = Period.model_validate(due["next"][0]["range"])
                 template = await get(session, ctx.tenant, "templates", schedule.template_id)
-                await enqueue(session, ctx, template, period, schedule=row)
+                scheduled = await enqueue(session, ctx, template, period, schedule=row)
+                if missed:
+                    await note(session, ctx, "schedule", row["id"], "SCHEDULE_CAUGHT_UP",
+                               first_due=row["next_run_at"].isoformat(), period=period.payload(),
+                               run_id=str(scheduled["id"]), revision=row["revision"])
+            elif missed:
+                await note(session, ctx, "schedule", row["id"], "SCHEDULE_SKIPPED",
+                           first_due=row["next_run_at"].isoformat(), at=now.isoformat(),
+                           reason="MISSED_POLICY_SKIP", revision=row["revision"])
             plan = await preview_schedule(session, ctx, schedule, now)
             next_at = datetime.fromisoformat(plan["next"][0]["scheduled_at"]) if plan["next"] else None
     except AppError as exc:

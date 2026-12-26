@@ -12,7 +12,7 @@ from factorix.modules.history_repository import get_model_snapshot_provider
 from factorix.platform.errors import AppError
 from factorix.platform.permissions import ADMIN_SYSTEM, CONFIG_WRITE, HISTORY_READ, permissions_for_role
 
-from .contracts import Template, Scope
+from .contracts import Header, Template, Scope
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +177,8 @@ def in_scope(row, scope: Scope):
 
 
 async def resolve(session, ctx, template: Template):
+    if any(isinstance(block, Header) and block.logo_id for block in template.blocks):
+        raise AppError(422, "REPORT_LOGO_UNAVAILABLE", "No approved company logo is configured for this installation.")
     bindings = template.bindings()
     ids = list({b.source_id for b in bindings})
     items, _ = await sources(session, ctx, ids=ids, limit=len(ids) + 1) if ids else ([], None)

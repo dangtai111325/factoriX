@@ -13,7 +13,7 @@ from factorix.modules.common import fetch_all
 from factorix.modules.history_repository import get_history_provider
 from factorix.platform.errors import AppError
 
-from .calculations import Reading, Segment, coverage, intersection, ratio, result_unit, summarize, sample_extrema
+from .calculations import Reading, Segment, combined_ratio, coverage, intersection, ratio, result_unit, summarize, sample_extrema
 from .contracts import PREVIEW_ROWS, Sources
 
 PAGE = 1000
@@ -242,7 +242,7 @@ def issue(block, source, code):
         "PARTIAL_COVERAGE": "Part of the requested period lacks valid evidence.",
         "UNEXPLAINED_RESET": "Counter decreased without reset evidence.",
         "NO_VALIDITY_INTERVAL": "Set a maximum gap before computing time coverage.",
-        "INVALID_RATIO": "Choose two compatible interval totals with a nonzero denominator.",
+        "INVALID_RATIO": "Choose compatible numerator and denominator pairs with shared evidence and a nonzero denominator.",
         "NO_METRICS": "No complete measured minutes in this window.",
         "NO_JOURNAL_COVERAGE": "No verified journal incidents establish coverage for this window.",
         "UNSUPPORTED_UNIT": "Choose a supported rate or power unit.",
@@ -370,11 +370,14 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
         combined["time_fraction"], combined["longest_gap_ms"] = coverage(common, period)
     if getattr(block, "calculation", None) == "ratio":
         rows = []
-        if len(evidence) == 2 and all(
+        if len(evidence) == len(block.bindings) and all(
             b.method in {"integral", "counter_delta"} and result_unit(b) for b, _ in evidence
         ):
-            (x, a), (y, b) = evidence
-            value, intervals = ratio(a, b, x.method, y.method)
+            (x, a), (y, b) = evidence[:2]
+            if len(evidence) == 2:
+                value, intervals = ratio(a, b, x.method, y.method)
+            else:
+                value, intervals = combined_ratio(evidence, common)
             # Unknown validity policy stays unknown; counter deltas may also
             # require stricter boundaries than the raw source overlap.
             if common is not None:
@@ -399,6 +402,8 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
                       "schema_revision", "epoch", "quality_policy", "interpolation", "max_gap_ms")}
                     for item in provenance
                 ]
+                if len(evidence) > 2:
+                    rows[0]["label"] = "Combined ratio"
         if not rows:
             issues.append(issue(block, None, "INVALID_RATIO"))
     if block.kind in {"trend", "table"}:

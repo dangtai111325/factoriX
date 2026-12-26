@@ -143,8 +143,11 @@ class Kpi(Numeric):
 
     @model_validator(mode="after")
     def ratio(self):
-        if self.calculation == "ratio" and len(self.bindings) != 2:
-            raise ValueError("Choose a numerator and a denominator")
+        if self.calculation == "ratio":
+            if len(self.bindings) % 2:
+                raise ValueError("Choose complete numerator and denominator pairs")
+            if len(self.bindings) > 2 and len({b.source_id for b in self.bindings}) != len(self.bindings):
+                raise ValueError("Do not count the same source twice in a combined ratio")
         return self
 
 

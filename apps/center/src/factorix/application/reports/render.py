@@ -22,6 +22,7 @@ from factorix.platform.errors import AppError
 MAX_BYTES = 4 * 1024 * 1024
 _FONT = "FactoriX-DejaVu"
 _FONT_FILE = Path(__file__).parent / "fonts" / "DejaVuSans.ttf"
+_WEB_ROOT = Path(__file__).resolve().parents[5] / "web"
 _WIDTH, _HEIGHT = landscape(A4)
 _MARGIN = 32
 _SPAN = _WIDTH - 2 * _MARGIN
@@ -183,6 +184,10 @@ class _Report:
         self.page = 0
         self.footer = next((b for b in template["blocks"] if b["kind"] == "footer"), {})
         self.status = _status(run, result)
+        # The appliance serves Vite's dist. Source checkouts use the same public asset before a build.
+        self.logo = next((str(path) for path in (
+            _WEB_ROOT / "dist" / "factorix-logo.png", _WEB_ROOT / "public" / "factorix-logo.png",
+        ) if path.is_file()), None)
         self.new_page()
 
     def draw(self, x: float, y: float, label: str, size=9, ink=_INK) -> None:
@@ -205,7 +210,11 @@ class _Report:
             footer.append(f"Page {self.page} / {self.total}")
         self.draw(_MARGIN, 25, "  ·  ".join(footer), 8, "#9E3B1E" if self.status == "PARTIAL" else _ACCENT)
         self.y = _HEIGHT - _MARGIN
-        self.draw(_MARGIN, self.y, "FactoriX    /    " + self.status, 10, _ACCENT)
+        if self.logo:
+            self.canvas.drawImage(self.logo, _MARGIN, self.y - 5, width=78, height=20, mask="auto")
+            self.draw(_MARGIN + 92, self.y, self.status, 10, _ACCENT)
+        else:
+            self.draw(_MARGIN, self.y, "FactoriX    /    " + self.status, 10, _ACCENT)
         self.y -= 22
 
     def reserve(self, height: float) -> None:
@@ -366,6 +375,8 @@ class _Report:
                 continue
             self.heading(block["title"])
             if kind == "header":
+                if block.get("logo_id"):
+                    raise _error("No approved company logo is configured for this installation.")
                 self.text(block.get("company", ""), 12)
             elif kind == "text":
                 self.text(block["text"])

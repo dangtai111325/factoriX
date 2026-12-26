@@ -160,6 +160,30 @@ def ratio(left, right, left_method, right_method):
     return (total(x, left_method) / denominator if denominator else None), x
 
 
+def combined_ratio(evidence, common):
+    """Sum like units across pairs, restricted to the same verified interval for every input."""
+    units = [result_unit(binding) for binding, _ in evidence]
+    if not all(units) or len(set(units[::2])) != 1 or len(set(units[1::2])) != 1:
+        return None, []
+    if not common:
+        return None, []
+    windows = []
+    for span in common:
+        if windows and windows[-1].end == span.start:
+            windows[-1] = Segment(windows[-1].start, span.end, 1, 1)
+        else:
+            windows.append(span)
+    totals = []
+    for binding, segments in evidence:
+        clipped = [left for left, _ in intersection(segments, windows)]
+        # A counter spanning a gap or incompatible boundary cannot be prorated.
+        if fsum(s.seconds() for s in clipped) != fsum(s.seconds() for s in common):
+            return None, []
+        totals.append(total(clipped, binding.method))
+    divisor = fsum(totals[1::2])
+    return (fsum(totals[::2]) / divisor if divisor else None), common
+
+
 def result_unit(binding):
     if binding.method != "integral":
         return binding.unit

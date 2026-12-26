@@ -331,3 +331,22 @@ async def test_integration_report_keeps_durable_delivery_counts_and_latency_sepa
     assert values["mqtt.delivery.attempts"] == 3
     assert values["mqtt.delivery.retries"] == 1
     assert values["mqtt.delivery.p99_upper_ms"] == 100
+
+
+def test_combined_ratio_rejects_mixed_units_and_partial_counter_intervals():
+    from factorix.application.reports.calculations import combined_ratio, Segment
+    from factorix.application.reports.engine import common_spans
+
+    end = START + timedelta(minutes=10)
+    complete = [Segment(START, end, 10, 10)]
+    partial = [Segment(START + timedelta(minutes=5), end, 20, 20)]
+    totals = [(binding("integral", unit=unit), complete) for unit in ("kW", "t/h", "kW", "t/h")]
+    totals[-1] = (totals[-1][0], partial)
+    common = common_spans([spans for _, spans in totals])
+    value, spans = combined_ratio(totals, common)
+    assert value == pytest.approx(2 / 3)
+    assert coverage(spans, period(10)) == (0.5, 300000)
+    totals[0] = (binding("integral", unit="MW"), complete)
+    assert combined_ratio(totals, common) == (None, [])
+    totals[0] = (binding("counter_delta", unit="kWh"), [Segment(START, end, 1, 11, 10)])
+    assert combined_ratio(totals, common) == (None, [])

@@ -17,7 +17,7 @@ test('report skeletons have unique block identities and require real mappings', 
   const kpi = draft.blocks.find(b => b.kind === 'kpi');
   if (kpi?.kind !== 'kpi') throw new Error('Missing KPI');
   kpi.calculation = 'ratio';
-  assert.match(validateTemplate(draft) || '', /two/);
+  assert.match(validateTemplate(draft) || '', /pair/);
   kpi.bindings.push(bindSource(source));
   assert.match(validateTemplate(draft) || '', /integral/);
   kpi.bindings = kpi.bindings.map(b => ({ ...b, method: 'integral' }));
@@ -120,4 +120,23 @@ test('report display labels preserve API method, source and user text', () => {
   assert.equal(binding.method, 'alarm_summary');
   assert.equal(binding.kind, 'alarm_journal');
   assert.equal(binding.quality_policy, 'valid_only');
+});
+
+
+test('combined energy ratios accept complete pairs and reject duplicate sources', () => {
+  const draft = templateSkeleton('blank');
+  draft.name = 'Intensity';
+  const block = makeBlock('kpi', 'Intensity');
+  if (block.kind !== 'kpi') throw new Error('Missing KPI');
+  block.calculation = 'ratio';
+  draft.blocks = [block];
+  block.bindings = ['powerA', 'rateA', 'powerB', 'rateB'].map(id => ({
+    ...bindSource({ ...source, id, unit: id.startsWith('rate') ? 't/h' : 'kW' }),
+    method: 'integral', interpolation: 'step',
+  }));
+  assert.equal(validateTemplate(draft), null);
+  block.bindings[2] = block.bindings[0];
+  assert.match(validateTemplate(draft) || '', /only once/);
+  block.bindings.pop();
+  assert.match(validateTemplate(draft) || '', /pair/);
 });

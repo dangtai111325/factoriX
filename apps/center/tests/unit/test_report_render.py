@@ -132,6 +132,9 @@ def test_vietnamese_extraction_and_page_numbers():
     assert any("Dữ liệu cuối cùng" in page for page in pages)
     assert any("CRITICAL" in page for page in pages)
     assert sum("Label" in page and "Quality" in page for page in pages) >= 2
+    for page in reader.pages:
+        assert len(page.images) == 1
+        assert page.images[0].image.size == (779, 200)
     for index, page in enumerate(pages, 1):
         assert f"Page {index} / {len(pages)}" in page and "PARTIAL" in page
 
@@ -146,3 +149,20 @@ def test_alarm_table_uses_current_journal_projection():
     assert result["acked_at"] == "2026-12-24T15:00:12+00:00" and result["duration_ms"] == 12500
     assert render._alarm_row({**row, "ack_seconds": None})["acked_at"] is None
     assert "acked_at" not in row
+
+
+def test_report_rejects_unapproved_logo_and_wraps_long_vietnamese_text():
+    template, run, result = fixture()
+    template["blocks"][0]["logo_id"] = str(uuid4())
+    with pytest.raises(AppError):
+        render.render(template, run, result)
+    template["blocks"][0]["logo_id"] = None
+    original = "Đườngốngnướcđặcbiệt" * 8
+    template["blocks"][1]["text"] = original
+    data = render.render(template, run, result)
+    import unicodedata
+    from reportlab.pdfbase import pdfmetrics
+    lines = render._lines(original, 150, 10)
+    assert len(lines) > 1 and "".join(lines) == unicodedata.normalize("NFC", original)
+    assert all(pdfmetrics.stringWidth(s, render._FONT, 10) <= 150 for s in lines)
+    assert b"/Subtype /Image" in data["pdf"]

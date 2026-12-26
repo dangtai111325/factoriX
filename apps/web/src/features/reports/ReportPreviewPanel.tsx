@@ -22,7 +22,7 @@ export function CoverageSummary({ coverage, kinds }: { coverage: Coverage; kinds
 function SourceDetails({ source, role }: { source: SourceEvidence; role?: string }) {
   const { extrema } = source;
   return <details className="space-y-2 border-t border-fx-border pt-2 text-xs">
-    <summary className="cursor-pointer font-semibold">
+    <summary className="cursor-pointer font-semibold [overflow-wrap:anywhere]">
       {role && role + ' · '}{source.label || source.source_id} · {methodLabels[source.method]}
     </summary>
     <div className="break-all font-mono text-fx-muted">Origin {source.origin_id} · Source {source.source_id}</div>
@@ -52,22 +52,22 @@ export function ReportPreviewPanel({ preview, blocks }: { preview: ReportPreview
       const ratio = block.rows.some(row => row.metric === 'ratio' && Array.isArray(row.ratio_inputs));
       const rows = block.rows.map((record, index) => ({ record, index }));
       return <details key={block.block_id} className="space-y-2 rounded border border-fx-border p-3">
-        <summary className="cursor-pointer font-semibold">
+        <summary className="cursor-pointer font-semibold [overflow-wrap:anywhere]">
           {definition?.title || (definition ? blockLabels[definition.kind] : block.block_id)}
           {block.coverage.required_sources > 0 && ' · ' + block.coverage.valid_sources + '/' + block.coverage.required_sources + ' sources'}
           {incidents > 0 && ' · ' + incidents + (incidents === 1 ? ' incident shown' : ' incidents shown')}
         </summary>
         <CoverageSummary coverage={block.coverage} kinds={kinds} />
         {block.sources?.map((source, index) => <SourceDetails key={source.source_id + '-' + index}
-          source={source} role={ratio ? ['Numerator', 'Denominator'][index] : undefined} />)}
+          source={source} role={ratio ? (index % 2 ? 'Denominator' : 'Numerator') + ' ' + (1 + Math.floor(index / 2)) : undefined} />)}
         {range && <p className="text-xs">Displayed observation rows · min {range.min} · max {range.max} · {range.count} numeric samples</p>}
         {block.issues.map((issue, i) => <p key={i} className="text-xs text-amber-800">{issueLabel(issue.code)} · {issue.source_id ? issue.source_id + ' · ' : ''}{issue.message}</p>)}
         {!block.rows.length ? <p className="text-xs text-fx-muted">No verified result for this block.</p> :
           <DataTable label="Report preview results" rows={rows} rowKey={row => row.index} minWidth={680} columns={[
-            { key: 'source', label: 'Source', render: ({ record: row }) => row.metric === 'ratio'
+            { key: 'source', label: 'Source', className: 'max-w-xs [overflow-wrap:anywhere]', render: ({ record: row }) => row.metric === 'ratio'
               ? 'Numerator / denominator' : <>{valueText(row.label || row.source_id)}
                 <span className="block font-mono text-xs text-fx-muted">{valueText(row.origin_id)}</span></> },
-            { key: 'time', label: 'Time (UTC)', render: ({ record: row }) => displayUtc(typeof row.time === 'string' ? row.time : null) },
+            { key: 'time', label: 'Time (UTC)', className: 'whitespace-nowrap tabular-nums', render: ({ record: row }) => displayUtc(typeof row.time === 'string' ? row.time : null) },
             { key: 'metric', label: 'Metric', render: ({ record }) => metricLabel(record.metric) },
             { key: 'value', label: 'Value', render: ({ record }) => valueText(record.value) },
             { key: 'unit', label: 'Unit', render: ({ record }) => valueText(record.unit) },

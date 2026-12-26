@@ -53,5 +53,7 @@ export function RangeInputs({ maxDays, onRange, label = 'UTC range' }: {
   </fieldset>;
 }
 export function RangeText({ range }: { range: TimeRange }) {
-  return <span>{displayUtc(range.from)} – {displayUtc(range.to)}</span>;
+  return <span className="tabular-nums">
+    <span className="inline-block">{displayUtc(range.from)}</span> – <span className="inline-block">{displayUtc(range.to)}</span>
+  </span>;
 }

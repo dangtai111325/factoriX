@@ -67,7 +67,7 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
     {page && !page.items.length && <p className="text-xs">No authorized sources match.</p>}
     <div className="max-h-48 overflow-auto divide-y divide-fx-border">{page?.items.map(source =>
       <button key={source.id} type="button" disabled={source.latest_only || ((source.kind === 'signal' || source.kind === 'model_field') && !source.history_modes.length)}
-        className="block w-full p-2 text-left text-xs hover:bg-fx-bg-soft disabled:opacity-60" onClick={() => onSelect(source)}>
+        className="block w-full p-2 text-left text-xs [overflow-wrap:anywhere] hover:bg-fx-bg-soft disabled:opacity-60" onClick={() => onSelect(source)}>
         <strong>{source.label}</strong><span className="block text-fx-muted">{source.path} · {sourceLabels[source.kind]} · {source.origin_id}</span>
         {(source.kind === 'signal' || source.kind === 'model_field') && <span className="block text-fx-muted">
           {source.data_type} · {source.unit || 'No unit'} · {source.latest_only ? 'Latest only · unavailable for historical reports. Choose a source with history.' : source.history_modes.map(mode => modeLabels[mode]).join(', ') || 'No history mode'}
@@ -83,7 +83,7 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
 function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; source?: ReportSource; onChange: (binding: SourceBinding) => void }) {
   const modes = source ? (source.latest_only ? [] : source.history_modes) : (binding.mode ? [binding.mode] : []);
   const methods: SourceBinding['method'][] = binding.kind === 'alarm_journal' ? ['alarm_summary'] :
-    binding.kind === 'operational_metric' ? ['metric_summary', 'quality_summary'] : methodOptions.filter(m => !['alarm_summary', 'metric_summary'].includes(m));
+    binding.kind === 'operational_metric' ? ['metric_summary'] : methodOptions.filter(m => !['alarm_summary', 'metric_summary'].includes(m));
   const patch = (p: Partial<SourceBinding>) => onChange({ ...binding, ...p });
   return <div className="grid gap-2 sm:grid-cols-2 text-xs">
     <label>Method<select className="fx-input mt-1" value={binding.method} onChange={e => patch({ method: e.target.value as SourceBinding['method'] })}>
@@ -119,9 +119,9 @@ function BlockEditor({ block, scope, templateKind, onChange }: {
       <label><input type="checkbox" checked={block.show_page} onChange={e => onChange({ ...block, show_page: e.target.checked })} /> Page number</label>
     </div>}
     {block.kind === 'kpi' && <label className="block text-xs">Calculation<select className="fx-input mt-1" value={block.calculation}
-      onChange={e => onChange({ ...block, calculation: e.target.value as 'value' | 'ratio' })}><option value="value">Value</option><option value="ratio">Ratio (first / second)</option></select></label>}
+      onChange={e => onChange({ ...block, calculation: e.target.value as 'value' | 'ratio' })}><option value="value">Value</option><option value="ratio">Ratio of totals</option></select></label>}
     {block.kind === 'kpi' && block.calculation === 'ratio' && <p className="text-xs text-fx-muted">
-      Select numerator and denominator in order. Both use the report window and must use integral or counter_delta. Confirm units and interpolation.
+      Add numerator and denominator pairs in order. The report divides the totals over their shared coverage. Use integral or counter change with matching units for each side.
     </p>}
     {'decimals' in block && <label className="block text-xs">Decimals<input type="number" min={0} max={8} className="fx-input mt-1"
       value={block.decimals} onChange={e => onChange({ ...block, decimals: Math.max(0, Math.min(8, Number(e.target.value))) })} /></label>}
@@ -132,7 +132,7 @@ function BlockEditor({ block, scope, templateKind, onChange }: {
         onChange={e => onChange({ ...block, severity: e.target.checked ? [...block.severity, s] : block.severity.filter(x => x !== s) })} /> {severityLabels[s]}</label>)}</fieldset>}
     {'bindings' in block && <>
       {block.bindings.map((binding, i) => <div key={binding.source_id + ':' + i} className="space-y-2 rounded-card border border-fx-border p-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs"><strong className="break-all">{block.kind === 'kpi' && block.calculation === 'ratio' ? (i === 0 ? 'Numerator' : i === 1 ? 'Denominator' : 'Extra input') : i + 1}. {sources[binding.source_id]?.label || binding.source_id}</strong>
+        <div className="flex flex-wrap items-center gap-2 text-xs"><strong className="[overflow-wrap:anywhere]">{block.kind === 'kpi' && block.calculation === 'ratio' ? ((i % 2 ? 'Denominator' : 'Numerator') + ' ' + (1 + Math.floor(i / 2))) : i + 1}. {sources[binding.source_id]?.label || binding.source_id}</strong>
           {(binding.kind === 'signal' || binding.kind === 'model_field') && <Button size="sm" variant="outline" onClick={() => setInspectId(binding.source_id)}>Inspect data</Button>}
           <Button size="sm" variant="outline" disabled={!i} onClick={() => onChange({ ...block, bindings: moveItem(block.bindings, i, i - 1) })}>Up</Button>
           <Button size="sm" variant="outline" disabled={i === block.bindings.length - 1} onClick={() => onChange({ ...block, bindings: moveItem(block.bindings, i, i + 1) })}>Down</Button>
@@ -174,18 +174,31 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [addKind, setAddKind] = useState<ReportBlock['kind']>('text');
-  const [destinations, setDestinations] = useState<{ id: string; name: string }[]>([]);
+  const [destinations, setDestinations] = useState<{ id: string; name: string; state: 'ACTIVE' | 'PAUSED' }[]>([]);
+  const [loadingDestinations, setLoadingDestinations] = useState(!!existing);
   const [destinationError, setDestinationError] = useState('');
   const [rangeMode, setRangeMode] = useState<'utc' | 'shift'>('utc');
   const previewVersion = React.useRef(0);
   React.useEffect(() => {
+    if (!existing) return;
     const controller = new AbortController();
+    setLoadingDestinations(true);
+    setDestinationError('');
+    setDestinations([]);
     import('../integrations/outputsApi').then(({ listOutputs }) => listOutputs(controller.signal)).then(data => {
-      if (!controller.signal.aborted) setDestinations(data.items.filter(o => o.trigger === 'report' && 'report_ids' in o.scope &&
-        !!existing && o.scope.report_ids.includes(existing.id) && (o.state === 'ACTIVE' || o.state === 'PAUSED')));
-    }).catch(() => { if (!controller.signal.aborted) setDestinationError('Output destinations could not be loaded. Existing selections are retained.'); });
+      if (controller.signal.aborted) return;
+      setDestinations(data.items.flatMap(o => {
+        if (o.trigger !== 'report' || !('report_ids' in o.scope) || !o.scope.report_ids.includes(existing.id)
+          || (o.state !== 'ACTIVE' && o.state !== 'PAUSED')) return [];
+        return [{ id: o.id, name: o.name, state: o.state }];
+      }));
+    }).catch(() => {
+      if (!controller.signal.aborted) setDestinationError('Output destinations could not be loaded. Existing selections are retained.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingDestinations(false);
+    });
     return () => controller.abort();
-  }, [existing]);
+  }, [existing?.id]);
   const dirty = JSON.stringify(draft) !== initial.current;
   React.useEffect(() => {
     if (!dirty) return;
@@ -243,7 +256,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
       <ScopeEditor scope={draft.scope} onChange={scope => update({ scope })} />
       <fieldset className="space-y-2"><legend className="font-semibold">Report blocks</legend>
         {draft.blocks.map((block, i) => <details key={block.id} className="rounded-card border border-fx-border p-3" open={undefined}>
-          <summary className="cursor-pointer font-semibold">{i + 1}. {block.title && block.title + ' · '}{blockLabels[block.kind]}</summary>
+          <summary className="cursor-pointer font-semibold [overflow-wrap:anywhere]">{i + 1}. {block.title && block.title + ' · '}{blockLabels[block.kind]}</summary>
           <div className="mt-2 space-y-2">
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" disabled={!i} onClick={() => update({ blocks: moveItem(draft.blocks, i, i - 1) })}>Up</Button>
@@ -263,12 +276,22 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
         </div>
       </fieldset>
       <fieldset className="space-y-2"><legend className="font-semibold">Report destinations</legend>
+        {loadingDestinations && <p role="status" className="text-xs text-fx-muted">Loading report outputs…</p>}
         {destinationError && <InlineNotice>{destinationError}</InlineNotice>}
         {!existing && <p className="text-xs text-fx-muted">Save the template first, then configure a report output and attach it here.</p>}
-        {destinations.map(o => <label key={o.id} className="flex items-center gap-2"><input type="checkbox" checked={draft.destination_ids.includes(o.id)}
-          onChange={e => update({ destination_ids: e.target.checked ? [...draft.destination_ids, o.id] : draft.destination_ids.filter(id => id !== o.id) })} />{o.name}</label>)}
-        {draft.destination_ids.filter(id => !destinations.some(o => o.id === id)).map(id => <p key={id} className="text-xs">{id}
-          <Button size="sm" variant="ghost" onClick={() => update({ destination_ids: draft.destination_ids.filter(x => x !== id) })}>Remove</Button></p>)}
+        {existing && !loadingDestinations && !destinationError && !destinations.length &&
+          <p className="text-xs text-fx-muted">No active or paused outputs include this template. In Integrations → Outputs, choose the report trigger and select this template.</p>}
+        {destinations.map(o => <label key={o.id} className="flex min-w-0 items-start gap-2">
+          <input type="checkbox" className="mt-1" checked={draft.destination_ids.includes(o.id)}
+            onChange={e => update({ destination_ids: e.target.checked ? [...draft.destination_ids, o.id] : draft.destination_ids.filter(id => id !== o.id) })} />
+          <span className="[overflow-wrap:anywhere]">{o.name} {o.state === 'PAUSED' && <span className="text-xs text-fx-muted">· Paused</span>}</span>
+        </label>)}
+        {!loadingDestinations && draft.destination_ids.filter(id => !destinations.some(o => o.id === id)).map(id =>
+          <div key={id} className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-fx-muted">{destinationError ? 'Saved output' : 'Unavailable output'}</span>
+            <span className="break-all font-mono">{id}</span>
+            <Button size="sm" variant="ghost" onClick={() => update({ destination_ids: draft.destination_ids.filter(x => x !== id) })}>Remove</Button>
+          </div>)}
       </fieldset>
       <fieldset className="space-y-2 rounded-card border border-fx-border p-3"><legend className="px-1 font-semibold">Sample preview</legend>
         {draft.shift_id && <div className="flex gap-2">

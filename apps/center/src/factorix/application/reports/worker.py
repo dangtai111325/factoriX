@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -163,12 +164,17 @@ async def generate(row, pool):
 
 
 async def fail(session, row, code):
+    messages = {
+        "REPORT_STORAGE_FULL": "Report storage is full. Free space and regenerate the report.",
+        "REPORT_STORAGE_DENIED": "Report storage rejected the write. Check permissions and regenerate.",
+        "REPORT_TIMEOUT": "A history read or render exceeded the job time limit. Narrow the window or retry.",
+    }
     problems = [
         dict(
             block_id=row["snapshot"]["template"]["blocks"][0]["id"],
             source_id=None,
             code=code,
-            message="Report could not be published. Check source permissions, history and size limits.",
+            message=messages.get(code, "Report could not be published. Check source permissions, history and size limits."),
         )
     ]
     await execute(
@@ -197,6 +203,10 @@ async def process(pool):
             if isinstance(exc, AppError)
             else "REPORT_TIMEOUT"
             if isinstance(exc, TimeoutError)
+            else "REPORT_STORAGE_FULL"
+            if isinstance(exc, OSError) and exc.errno in {errno.ENOSPC, errno.EDQUOT}
+            else "REPORT_STORAGE_DENIED"
+            if isinstance(exc, PermissionError)
             else "REPORT_FAILED"
         )
         logger.warning("Report %s failed with %s (%s)", row["id"], code, type(exc).__name__)

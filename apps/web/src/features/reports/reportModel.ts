@@ -75,7 +75,9 @@ export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSource
       total += block.bindings.length;
       if (!block.bindings.length) return 'Select sources for every data block.';
       if (block.kind === 'kpi' && block.calculation === 'ratio') {
-        if (block.bindings.length !== 2) return 'A ratio requires exactly two ordered sources.';
+        if (block.bindings.length % 2) return 'Finish each numerator and denominator pair.';
+        if (block.bindings.length > 2 && new Set(block.bindings.map(b => b.source_id)).size !== block.bindings.length)
+          return 'Select each source only once for a combined ratio.';
         if (block.bindings.some(b => b.method !== 'integral' && b.method !== 'counter_delta'))
           return 'Ratio inputs must use integral or counter change over the same report window.';
       }
