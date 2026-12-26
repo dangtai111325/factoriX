@@ -23,7 +23,7 @@ def manifests() -> dict[str, dict[str, Any]]:
 
 
 def test_product_catalog_counts() -> None:
-    assert len(registry.WIDGET_TYPES) == 49
+    assert len(registry.WIDGET_TYPES) == 50
     assert len(symbols.SYMBOL_TYPES) == 82
 
 

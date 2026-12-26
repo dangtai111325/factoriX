@@ -126,7 +126,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               <div className="min-w-0 flex-1 flex flex-col min-h-0">
                 <h3 id={titleId} className="text-[14px] font-bold text-[#111B37] leading-snug break-words">{title}</h3>
                 <div className="overflow-y-auto min-h-0">
-                  <p id={messageId} className="text-[12px] text-[#657794] mt-1.5 leading-relaxed">{message}</p>
+                  <p id={messageId} className="text-[12px] text-fx-muted mt-1.5 leading-relaxed">{message}</p>
                   {children && <div className="mt-3 text-[12px] text-[#334568]">{children}</div>}
                   {error && (
                     <p role="alert" className="mt-3 text-[12px] text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5">

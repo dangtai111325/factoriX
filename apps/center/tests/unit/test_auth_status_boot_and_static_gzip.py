@@ -61,3 +61,28 @@ def test_gzipped_assets_round_trip_and_skip_tiny(tmp_path: Any) -> None:
     assert packed is not None and len(packed) < big.stat().st_size
     assert gzip.decompress(packed) == big.read_bytes()
     assert app_mod._gzipped(str(tiny), tiny.stat().st_mtime_ns) is None
+
+
+def test_console_font_is_served_as_woff2_without_system_mime_data(tmp_path: Any, monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (tmp_path / "index.html").write_text("shell", encoding="utf8")
+    font = assets / "inter-vietnamese-hash.woff2"
+    font.write_bytes(b"wOF2" * 2048)
+    app = FastAPI()
+    monkeypatch.setattr(app_mod, "app", app)
+    monkeypatch.setattr(app_mod, "_settings", lambda: SimpleNamespace(web_dist=tmp_path))
+    monkeypatch.setattr(app_mod.mimetypes, "guess_type", lambda *args, **kwargs: (None, None))
+    app_mod._mount_spa()
+    with TestClient(app) as client:
+        response = client.get("/assets/" + font.name, headers={"Accept-Encoding": "gzip"})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "font/woff2"
+    assert "immutable" in response.headers["cache-control"]
+    assert "content-encoding" not in response.headers
+    assert response.content == font.read_bytes()

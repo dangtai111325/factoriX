@@ -43,7 +43,7 @@ $env:PYTHONPATH = "apps/center/src;apps/acquisition/src;apps/shared/src"
 python -m uvicorn factorix.main:app --host 0.0.0.0 --port 8080
 ```
 
-Migration: `cd apps/center; python -m alembic upgrade head` (head hiện tại `0030_outbox_dispatch`).
+Migration: `cd apps/center; python -m alembic upgrade head` (head hiện tại `0040_output_policy`).
 
 Test: `apps/center/tests/unit` (không cần DB), `apps/center/tests/contracts` (golden wire format + route table),
 `apps/center/tests/integration` (cần stack thật, marker `integration`).
@@ -142,7 +142,11 @@ Nếu socket không mở được, UI tự lùi về polling REST (`src/lib/conn
 | `15_Dashboards` | `/dashboards`, `/dashboards/:dashboardId`, `/dashboards/:dashboardId/edit` |
 | `16_Edge` | `/edge/connection`, `/edge/instances`, `/edge/instances/:edgeId`, `/edge/sync` |
 | `Setup` | `/setup` (thiết lập lần đầu; `/login`, `/register`, `/forgot-password`, `/reset-password` là route công khai) |
-| `FutureModules` | "Coming soon" cho `/alarms`, `/analytics`, `/reports`, `/administration` |
+| `features/integrations` | `/integrations/explorer`, `/integrations/applications`, `/integrations/outputs`, `/integrations/deliveries` |
+| `features/alarms` | `/alarms/active`, `/alarms/history`, `/alarms/rules` |
+| `features/reports` | `/reports/library`, `/reports/generated`, `/reports/schedules` |
+| `features/administration` | `/administration/users`, `/administration/audit`, `/administration/settings`, `/administration/health` |
+| `FutureModules` | `/analytics` và fallback của Administration |
 | `NotFound` | Route không khớp |
 
 URL cũ (`/signals`, `/acquisition/*`, `/historian/explorer`, `/topology`, `/knowledge-graph`, `/live/*`, …) và các alias

@@ -20,6 +20,7 @@ from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_on
 from factorix.platform.errors import AppError
 from factorix.platform.permissions import (
     ADMINISTRATOR,
+    ROLE_DISPLAY_NAMES,
     VIEWER,
     legacy_0026_compat_enabled,
     permissions_for_role,
@@ -882,6 +883,7 @@ async def touch_me(row: dict[str, Any]) -> dict[str, Any]:
         "locale": row["locale"],
         "timezone": row["timezone"],
         "role": role,
+        "role_label": ROLE_DISPLAY_NAMES.get(role, "Unknown"),
         "permissions": permissions_for_role(role),
     }
 

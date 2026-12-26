@@ -259,7 +259,8 @@ async def test_v2_latest_ids_seeds_live_cache(live_provider: TDengineLiveStatePr
     async def fake_session():
         yield None
 
-    async def fake_latest_states(_session: Any, _tid: Any, _ids: Any) -> list[dict[str, Any]]:
+    async def fake_latest_states(_session: Any, _tid: Any, _ids: Any, *, include_trace: bool) -> list[dict[str, Any]]:
+        assert include_trace is True
         return [row]
 
     monkeypatch.setattr(A, "session_factory", lambda: fake_session)
@@ -307,7 +308,8 @@ async def test_v2_bridge_feeds_every_v1_consumer(live_provider: TDengineLiveStat
     async def fake_session():
         yield None
 
-    async def fake_latest_states(_session: Any, _tid: Any, _ids: Any) -> list[dict[str, Any]]:
+    async def fake_latest_states(_session: Any, _tid: Any, _ids: Any, *, include_trace: bool) -> list[dict[str, Any]]:
+        assert include_trace is True
         return [row]
 
     evidence = PipelineEvidence()

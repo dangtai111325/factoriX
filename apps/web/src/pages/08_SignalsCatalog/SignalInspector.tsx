@@ -1,4 +1,8 @@
-import React from 'react';
+import { useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { SourceInspector } from '../../features/dataSources/SourceInspector';
+import { SourceActions } from '../../features/integrations/SourceActions';
+import { useIntegrationManagement } from '../../features/integrations/useIntegrationManagement';
 import {
   X,
   Edit2,
@@ -49,6 +53,9 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
   connectionName,
   edgeName,
 }) => {
+  const [inspectId, setInspectId] = useState<string | null>(null);
+  const integration = useIntegrationManagement();
+  const navigate = useNavigate();
   if (!isOpen || !signal) return null;
 
   const isEnabled = signal.enabled !== false;
@@ -91,6 +98,14 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 p-3">
+          {signal.resourceId && <Button type="button" size="sm" variant="outline" icon={<Network size={14} />}
+            onClick={() => navigate('/factory/graph?pointId=' + encodeURIComponent(signal.id))}>View in graph</Button>}
+          <Button type="button" size="sm" variant="outline" onClick={() => setInspectId(signal.id)}>Data Inspector</Button>
+          {!integration.loading && !integration.error && integration.capabilities.includes('outputs.manage') &&
+            <SourceActions key={signal.id} signalId={signal.id} canViewApi canCreateOutput />}
+        </div>
+        {inspectId === signal.id && <SourceInspector pointId={signal.id} onClose={()=>setInspectId(null)}/>}
         {/* Live Value & Quality Card */}
         <div className="p-4 bg-slate-50 border-b border-slate-100 space-y-3">
           <div className="flex items-start justify-between">

@@ -1127,8 +1127,9 @@ async def validate_design(
     *,
     design_id: UUID | None = None,
     body: Mapping[str, Any] | None = None,
+    persist_result: bool = False,
 ) -> dict[str, Any]:
-    """Lossless DSL round-trip check, catalog resolution, and row width byte budget verification."""
+    """Validate a design. Only a writer may explicitly persist the validation result."""
     effective = dict(payload or body or {})
     if not effective and design_id:
         detail = await get_design(session, tenant_id, design_id)
@@ -1198,7 +1199,7 @@ async def validate_design(
         "dataset_row_widths": dataset_row_widths,
     }
 
-    if design_id:
+    if persist_result and design_id:
         await execute(
             session,
             """

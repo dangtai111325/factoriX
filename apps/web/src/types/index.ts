@@ -178,6 +178,7 @@ export type EdgeSignalState = Pick<SignalItem,
   'id' | 'quality' | 'freshness' | 'originInstallationId' | 'originLabel' | 'linkStatus' | 'lastAcquiredAt' | 'receivedTime'>;
 
 export interface SignalItem {
+  traceEvent?: string;
   id: string;
   name: string;
   key?: string;

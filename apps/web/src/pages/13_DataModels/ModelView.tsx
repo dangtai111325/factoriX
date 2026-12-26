@@ -1,7 +1,11 @@
-// Model view: live full body (pretty / compact, copy, download), fields table, recent snapshots and the
-// "Outputs — coming soon" placeholder.
+import { ModelResources } from './ModelResources';
+import { ModelConnections } from './ModelConnections';
+import { FunctionReference } from './FunctionReference';
+import { InspectAction } from '../../features/dataSources/InspectAction';
+import { TableFrame } from '../../components/common/DataTable';
+// Model detail, field quality, snapshot history and configured links.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
+import { Archive, AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { errorText, getModel, getSnapshots } from './api';
 import { useCatalogSync } from '../../lib/catalogSync';
@@ -23,16 +27,18 @@ interface Props {
   refreshToken: number;
   busy: boolean;
   onBack: () => void;
-  onEdit: () => void;
-  onDuplicate: (m: ModelListItem) => void;
-  onDuplicateToMachines: (m: ModelListItem) => void;
-  onToggleRunning: (m: ModelListItem) => void;
+  onEdit?: () => void;
+  onDuplicate?: (m: ModelListItem) => void;
+  onDuplicateToMachines?: (m: ModelListItem) => void;
+  onToggleRunning?: (m: ModelListItem) => void;
+  onArchive?: (m: ModelListItem) => void;
   onDelete?: (m: ModelListItem) => void;
 }
 
-export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, busy, onBack, onEdit, onDuplicate, onDuplicateToMachines, onToggleRunning, onDelete }) => {
+export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, busy, onBack, onEdit, onDuplicate, onDuplicateToMachines, onToggleRunning, onArchive, onDelete }) => {
   const [detail, setDetail] = useState<ModelDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fieldsOpen, setFieldsOpen] = useState(false);
   const [pretty, setPretty] = useState(true);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [snapError, setSnapError] = useState<string | null>(null);
@@ -144,11 +150,11 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         <Button variant="ghost" size="sm" icon={<ArrowLeft className="w-3.5 h-3.5" />} onClick={onBack}>
           Data models
         </Button>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 basis-full sm:flex-1">
           {info ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[20px] font-bold text-[#111B37] truncate">{info.name}</h1>
+                <h1 className="text-[20px] font-bold text-[#111B37] [overflow-wrap:anywhere]">{info.name}</h1>
                 <StateChip state={info.state} size="md" />
                 {running && (evaluation ? (
                   <span className={`rounded-md border px-2 py-1 text-xs font-semibold ${evaluation.valid
@@ -158,14 +164,17 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                   </span>
                 ) : <QualityChip quality={q.quality} />)}
               </div>
-              {info.description && <p className="text-[13px] text-[#657794]">{info.description}</p>}
+              {info.description && <details className="my-1 text-[13px] text-[#657794] [overflow-wrap:anywhere]">
+                <summary className="cursor-pointer font-semibold hover:underline">Description</summary>
+                <p>{info.description}</p>
+              </details>}
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#334568]">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-slate-400" /> every {sampleLabel(info.sample_ms)}
                 </span>
-                <span>{info.field_count} fields</span>
-                <span>{info.ref_count} references</span>
-                {info.machines.length > 0 && <span>Resources: {info.machines.join(', ')}</span>}
+                <span>{info.field_count} {info.field_count === 1 ? 'field' : 'fields'}</span>
+                <span>{info.ref_count} {info.ref_count === 1 ? 'reference' : 'references'}</span>
+                {info.machines.length > 0 && <ModelResources key={modelId} names={info.machines} />}
               </div>
             </>
           ) : (
@@ -177,21 +186,23 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         </div>
         {info && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" icon={running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />} disabled={busy} onClick={() => onToggleRunning(info)}>
+            {onToggleRunning && <Button variant="outline" size="sm" icon={running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />} disabled={busy} onClick={() => onToggleRunning?.(info)}>
               {running ? 'Pause' : 'Resume'}
-            </Button>
-            <Button variant="outline" size="sm" icon={<Copy className="w-3.5 h-3.5" />} onClick={() => onDuplicate(info)}>
+            </Button>}
+            {onDuplicate && <Button variant="outline" size="sm" icon={<Copy className="w-3.5 h-3.5" />} onClick={() => onDuplicate?.(info)}>
               Duplicate…
-            </Button>
-            <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines(info)}>
+            </Button>}
+            {onDuplicateToMachines && <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines?.(info)}>
               Duplicate to resources…
-            </Button>
-            <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!onDelete} title={onDelete ? undefined : "Permanent deletion unavailable"} onClick={() => onDelete?.(info)}>
+            </Button>}
+            {onArchive && !running && <Button size="sm" variant="outline" icon={<Archive size={14} />} disabled={busy}
+              onClick={() => onArchive(info)}>Archive…</Button>}
+            {onDelete && <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => onDelete(info)}>
               Delete
-            </Button>
-            <Button variant="primary" size="sm" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
+            </Button>}
+            {onEdit && <Button variant="primary" size="sm" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
               Edit
-            </Button>
+            </Button>}
           </div>
         )}
       </div>
@@ -294,7 +305,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                 <li key={key}>
                   <button type="button" aria-expanded={open} onClick={() => setOpenSnap(open ? null : key)} className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-[#F8FAFC]">
                     {open ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
-                    <span className="font-mono text-[11px] text-[#111B37]">{s.sampledAt ? new Date(s.sampledAt).toLocaleTimeString(undefined, { hour12: false }) : '—'}</span>
+                    <span className="tabular-nums text-[12px] text-[#111B37]">{s.sampledAt ? new Date(s.sampledAt).toLocaleTimeString(undefined, { hour12: false }) : '—'}</span>
                     <span className="text-[10px] text-[#94A3B8]">{timeAgo(s.sampledAt, now)}</span>
                     {s.errorCount > 0 && <span className="ml-auto text-[10px] font-semibold text-red-700">{s.errorCount} error(s)</span>}
                     {!open && !s.errorCount && <span className="ml-auto font-mono text-[10px] text-[#657794] truncate max-w-[55%]">{formatJsonText(s.body, false).slice(0, 80)}</span>}
@@ -314,89 +325,90 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         </section>
       </div>
 
-      <section aria-label="Fields" className="bg-white border border-[#CBD5E1] rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex items-center">
-          <h2 className="text-[14px] font-bold text-[#111B37]">Fields</h2>
-          <span className="ml-2 text-[12px] text-[#657794]">{rows.filter((r) => !isContainer(r.node)).length}</span>
+      <section aria-label="Fields" className="overflow-hidden rounded-xl border border-fx-border bg-white">
+        <div className="flex items-center">
+          <h2 className="min-w-0 flex-1">
+            <button type="button" aria-expanded={fieldsOpen} aria-controls="model-fields"
+              onClick={() => setFieldsOpen(open => !open)}
+              className="flex w-full flex-wrap items-center gap-2 px-4 py-3 text-left hover:bg-fx-surface focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-fx-ink">
+              {fieldsOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+              <span className="text-[14px] font-bold text-fx-ink">Fields</span>
+              <span className="text-[12px] text-fx-muted">{info?.field_count ?? (error ? 'Unavailable' : 'Loading…')}</span>
+              {issueMap.size > 0 && <span className="text-[12px] font-semibold text-amber-800">
+                {issueMap.size} with issues
+              </span>}
+              <span className="ml-auto text-[12px] text-fx-muted">{fieldsOpen ? 'Hide' : 'Show'} mappings and rules</span>
+            </button>
+          </h2>
+          {fieldsOpen && <div className="px-3"><FunctionReference /></div>}
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-[12px] min-w-[720px]">
-            <thead className="bg-[#F8FAFC] text-[10px] uppercase tracking-wide text-[#657794]">
-              <tr>
-                <th scope="col" className="text-left font-bold px-4 py-2">Key path</th>
-                <th scope="col" className="text-left font-bold px-2 py-2">Type</th>
-                <th scope="col" className="text-left font-bold px-2 py-2">Mapping / Rule</th>
-                <th scope="col" className="text-left font-bold px-2 py-2">Current value</th>
-                <th scope="col" className="text-left font-bold px-2 py-2">Data</th>
-                <th scope="col" className="text-left font-bold px-4 py-2">Error</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {!root &&
-                Array.from({ length: 5 }).map((_, i) => (
-                  <tr key={i}>
-                    <td colSpan={6} className="px-4 py-2">
-                      <Skeleton className="h-3 w-full" />
-                    </td>
+        <div id="model-fields" hidden={!fieldsOpen} className="border-t border-slate-100">
+          {fieldsOpen && (
+            <TableFrame label="Model fields" minWidth={720}>
+                <thead className="bg-[#F8FAFC] text-[10px] uppercase tracking-wide text-[#657794]">
+                  <tr>
+                    <th scope="col" className="text-left font-bold px-4 py-2">Key path</th>
+                    <th scope="col" className="text-left font-bold px-2 py-2">Type</th>
+                    <th scope="col" className="text-left font-bold px-2 py-2">Mapping / Rule</th>
+                    <th scope="col" className="text-left font-bold px-2 py-2">Current value</th>
+                    <th scope="col" className="text-left font-bold px-2 py-2">Data</th>
+                    <th scope="col" className="text-left font-bold px-4 py-2">Error</th>
                   </tr>
-                ))}
-              {rows.map((r) => {
-                const n = r.node;
-                const errs = issueMap.get(n.uid) || [];
-                const container = isContainer(n);
-                const f = container ? null : (n as FieldNode);
-                const currentRef = f && f.mode === 'mapping' && f.signalId && !f.missing ? signalRef(index, f.signalId) : null;
-                const ref = f && f.mode === 'mapping' ? currentRef || (f.missing && f.refDisplay ? `Missing: ${missingLabel(f.refDisplay)}` : f.refDisplay) : '';
-                const value = container ? '' : nodeText(nodeAt(parsed, r.segments));
-                const fq = container ? undefined : qualityByUid.get(n.uid);
-                return (
-                  <tr key={n.uid} className={errs.length ? 'bg-red-50/40' : ''}>
-                    <td className="px-4 py-1.5 font-mono text-[#111B37] whitespace-nowrap" style={{ paddingLeft: 16 + r.depth * 14 }}>
-                      {r.path || '(root)'}
-                    </td>
-                    <td className="px-2 py-1.5 text-[#657794]">{container ? n.type : f!.valueType}</td>
-                    <td className="px-2 py-1.5 max-w-[420px]">
-                      {container ? (
-                        <span className="text-[#94A3B8]">{n.children.length} item(s)</span>
-                      ) : f!.mode === 'mapping' ? (
-                        <span
-                          className={`font-mono text-[11px] ${f!.missing ? 'text-red-700' : 'text-[#1D4ED8]'}`}
-                          title={f!.missing ? f!.missingReason || 'The mapped data point was deleted or disabled.' : f!.signalId && index.sigById.has(f!.signalId) ? signalTooltip(index, f!.signalId) : f!.refTooltip}
-                        >
-                          {ref || '—'}
-                        </span>
-                      ) : (
-                        <RuleText text={f!.exprText} index={index} />
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5 font-mono text-[11px] text-[#334568] max-w-[260px] truncate" title={value}>
-                      {value || (container ? '' : '—')}
-                    </td>
-                    <td className="px-2 py-1.5">{fq && running ? <QualityDot quality={fq.quality} reason={fq.reason} /> : null}</td>
-                    <td className="px-4 py-1.5 text-[11px] text-red-700">{errs.map((e: { message: string }) => e.message).join(' · ')}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {!root &&
+                    Array.from({ length: 5 }).map((_, i) => (
+                      <tr key={i}>
+                        <td colSpan={6} className="px-4 py-2">
+                          <Skeleton className="h-3 w-full" />
+                        </td>
+                      </tr>
+                    ))}
+                  {rows.map((r) => {
+                    const n = r.node;
+                    const errs = issueMap.get(n.uid) || [];
+                    const container = isContainer(n);
+                    const f = container ? null : (n as FieldNode);
+                    const currentRef = f && f.mode === 'mapping' && f.signalId && !f.missing ? signalRef(index, f.signalId) : null;
+                    const ref = f && f.mode === 'mapping' ? currentRef || (f.missing && f.refDisplay ? `Missing: ${missingLabel(f.refDisplay)}` : f.refDisplay) : '';
+                    const value = container ? '' : nodeText(nodeAt(parsed, r.segments));
+                    const fieldPath = r.segments.map(segment=>String(segment).replace(/~/g,'~0').replace(/\//g,'~1')).join('/');
+                    const fq = container ? undefined : qualityByUid.get(n.uid);
+                    return (
+                      <tr key={n.uid} className={errs.length ? 'bg-red-50/40' : ''}>
+                        <td className="px-4 py-1.5 font-mono text-[#111B37] whitespace-nowrap" style={{ paddingLeft: 16 + r.depth * 14 }}>
+                          {r.path || '(root)'}
+                        </td>
+                        <td className="px-2 py-1.5 text-[#657794]">{container ? n.type : f!.valueType}</td>
+                        <td className="px-2 py-1.5 max-w-[420px]">
+                          {container ? (
+                            <span className="text-[#94A3B8]">{n.children.length} item(s)</span>
+                          ) : f!.mode === 'mapping' ? (
+                            <span
+                              className={`font-mono text-[11px] ${f!.missing ? 'text-red-700' : 'text-[#1D4ED8]'}`}
+                              title={f!.missing ? f!.missingReason || 'The mapped data point was deleted or disabled.' : f!.signalId && index.sigById.has(f!.signalId) ? signalTooltip(index, f!.signalId) : f!.refTooltip}
+                            >
+                              {ref || '—'}
+                            </span>
+                          ) : (
+                            <RuleText text={f!.exprText} index={index} />
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5 tabular-nums text-[13px] text-[#334568] max-w-[260px] truncate" title={value}>
+                          {value || (container ? '' : '—')}
+                        </td>
+                        <td className="px-2 py-1.5">{!container && <InspectAction modelId={modelId} path={fieldPath} revision={detail?.version}/>} {fq && running ? <QualityDot quality={fq.quality} reason={fq.reason} /> : null}</td>
+                        <td className="px-4 py-1.5 text-[11px] text-red-700">{errs.map((e: { message: string }) => e.message).join(' · ')}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+            </TableFrame>
+          )}
         </div>
       </section>
 
-      <section aria-label="Outputs" aria-disabled="true" className="bg-white border border-dashed border-[#CBD5E1] rounded-xl p-4 opacity-80">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[14px] font-bold text-[#64748B]">Outputs</h2>
-          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#FEF2F2] text-[#EF1B24] border border-[#FECACA]">Coming soon</span>
-        </div>
-        <p className="mt-1 text-[12px] text-[#657794]">Deliver this body to other systems (MES, WMS, …). Today the body stays on the platform and is shown live here.</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled icon={<Radio className="w-3.5 h-3.5" />} title="Coming soon">
-            MQTT topic
-          </Button>
-          <Button variant="outline" size="sm" disabled icon={<Send className="w-3.5 h-3.5" />} title="Coming soon">
-            REST endpoint
-          </Button>
-        </div>
-      </section>
+      {detail && <ModelConnections modelId={modelId} revision={detail.version} />}
     </div>
   );
 };

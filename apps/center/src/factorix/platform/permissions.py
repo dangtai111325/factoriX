@@ -277,6 +277,81 @@ def _add(permission: str, *entries: str) -> None:
         ROUTE_PERMISSIONS[key] = permission
 
 
+_add(METADATA_READ,
+     "GET /api/v1/alarms/info","GET /api/v1/alarms/sources","GET /api/v1/alarms/rules",
+     "GET /api/v1/alarms/rules/{rule_id}","GET /api/v1/alarms/rules/{rule_id}/revisions",
+     "GET /api/v1/alarms/incidents","GET /api/v1/alarms/incidents/{incident_id}","GET /api/v1/alarms/history",
+     "GET /api/v1/alarms/counts","GET /api/v1/alarms/filter-options")
+_add(CONFIG_WRITE,"POST /api/v1/alarms/rules","PUT /api/v1/alarms/rules/{rule_id}",
+     "POST /api/v1/alarms/rules/{rule_id}/duplicate","POST /api/v1/alarms/preview")
+_add(CONNECTIONS_OPERATE,"POST /api/v1/alarms/incidents/{incident_id}/ack")
+
+_add(
+    HISTORY_READ,
+    "GET /api/v1/reports/info",
+    "GET /api/v1/reports/sources",
+    "GET /api/v1/reports/templates",
+    "GET /api/v1/reports/runs",
+    "GET /api/v1/reports/runs/{run_id}",
+    "GET /api/v1/reports/runs/{run_id}/pdf",
+    "GET /api/v1/reports/runs/{run_id}/csv",
+    "GET /api/v1/reports/shifts",
+)
+_add(
+    CONFIG_WRITE,
+    "POST /api/v1/reports/templates",
+    "PUT /api/v1/reports/templates/{report_template_id}",
+    "POST /api/v1/reports/templates/{report_template_id}/duplicate",
+    "POST /api/v1/reports/templates/preview",
+    "POST /api/v1/reports/runs",
+    "POST /api/v1/reports/runs/{run_id}/cancel",
+    "POST /api/v1/reports/runs/{run_id}/regenerate",
+    "GET /api/v1/reports/schedules",
+    "POST /api/v1/reports/schedules",
+    "PUT /api/v1/reports/schedules/{schedule_id}",
+    "POST /api/v1/reports/schedules/preview",
+    "POST /api/v1/reports/shifts",
+    "PUT /api/v1/reports/shifts/{shift_id}",
+    "POST /api/v1/reports/shifts/preview",
+)
+
+# Issuing an external credential or previewing its grant requires system administration.
+_add(
+    ADMIN_SYSTEM,
+    "POST /api/v1/data-models/{model_id}/archive",
+    "GET /api/v1/integrations/metrics",
+    "GET /api/v1/integrations/outputs",
+    "POST /api/v1/integrations/outputs",
+    "PUT /api/v1/integrations/outputs/{output_id}/state",
+    "POST /api/v1/integrations/outputs/{output_id}/test",
+    "POST /api/v1/integrations/outputs/{output_id}/duplicate",
+    "POST /api/v1/integrations/outputs/{output_id}/rotate-secret",
+    "POST /api/v1/integrations/outputs/{output_id}/deliveries/{delivery_id}/replay",
+    "GET /api/v1/integrations/outputs/{output_id}/deliveries",
+    "GET /api/v1/integrations/model-result-consents",
+    "PUT /api/v1/integrations/model-result-consents",
+    "GET /api/v1/integrations/applications",
+    "POST /api/v1/integrations/applications",
+    "PUT /api/v1/integrations/applications/{application_id}/scope",
+    "PUT /api/v1/integrations/applications/{application_id}/enabled",
+    "POST /api/v1/integrations/applications/{application_id}/keys",
+    "POST /api/v1/integrations/applications/{application_id}/keys/{key_id}/rotate",
+    "POST /api/v1/integrations/applications/{application_id}/keys/{key_id}/revoke",
+    "GET /api/v1/integrations/grants",
+    "GET /api/v1/integrations/model-publications",
+    "PUT /api/v1/integrations/model-publications/{model_id}/{field_id}",
+    "GET /api/v1/integrations/external-exports/model-fields",
+    "PUT /api/v1/integrations/external-exports/model-fields/{model_field_id}",
+    "GET /api/v1/integrations/external-exports",
+    "POST /api/v1/integrations/external-exports/signals/batch",
+    "GET /api/v1/integrations/external-exports/assets",
+    "PUT /api/v1/integrations/external-exports/assets/{asset_id}",
+    "PUT /api/v1/integrations/external-exports/{signal_id}",
+    "GET /api/v1/integrations/explorer/info",
+    "GET /api/v1/integrations/explorer/openapi.json",
+    "POST /api/v1/integrations/explorer/query",
+)
+
 # --- self-service authentication (any authenticated role) -----------------------------------------
 _add(
     AUTH_SELF,
@@ -289,18 +364,26 @@ _add(
 _add(
     ADMIN_USERS,
     "GET /api/v1/admin/users",
+    "GET /api/v1/admin/roles",
     "POST /api/v1/admin/users",
     "PATCH /api/v1/admin/users/{user_id}",
     "POST /api/v1/admin/users/{user_id}/password",
 )
 _add(
     ADMIN_SYSTEM,
+    "POST /api/v1/system/browser-trace",
+    "POST /api/v1/system/browser-trace/{trace_id}/renew",
+    "POST /api/v1/system/browser-trace/{trace_id}/stop",
+    "POST /api/v1/system/browser-trace/{trace_id}/rows",
+    "GET /api/v1/system/browser-trace/{trace_id}",
     "POST /api/v1/admin/revert-to-zero",
     "GET /api/v1/admin/telemetry-reset/preview",
     "POST /api/v1/admin/telemetry-reset/preview",
     "POST /api/v1/admin/telemetry-reset/execute",
     "GET /api/v1/admin/telemetry-reset/status",
     "GET /api/v1/admin/telemetry-reset/{operation_id}",
+    "GET /api/v1/system/health",
+    "POST /api/v1/system/diagnostics",
     "PATCH /api/v1/installation/settings",
     "GET /api/software-updates/status",
     "POST /api/software-updates/check",
@@ -340,6 +423,9 @@ _add(
     "POST /api/v1/formulas/evaluate-preview",
     "POST /api/v1/formulas/validate",
     "GET /api/v1/graph/neighbors",
+    "GET /api/v1/data-sources",
+    "POST /api/v1/data-sources/resolve",
+    "GET /api/v1/data-sources/{point_id}/inspect",
     "GET /api/v1/hierarchy-presets",
     "POST /api/v1/hierarchy-views/{view_id}/validate",
     "POST /api/v1/mappings/preview",
@@ -650,6 +736,7 @@ PATH_OBJECT_TABLES: dict[str, str] = {
     "dashboard_id": "dashboards",
     "remote_dashboard_id": "replica_dashboards",
     "template_id": "dashboard_templates",
+    "report_template_id": "report_templates",
     "model_id": "output_groups",
     "edge_id": "fleet_installations",
     "policy_id": "retention_policies",

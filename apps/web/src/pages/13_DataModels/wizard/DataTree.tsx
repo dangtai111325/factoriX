@@ -1,3 +1,4 @@
+import { SharedSourcePicker } from '../../../features/dataSources/SharedSourcePicker';
 // Left pane of the body builder: the hierarchy tree (same tree as the Add Data target step) with the
 // signals of every resource, live values and search. Click / Enter on a signal adds a mapping field;
 // "Map all" on a resource auto-maps everything below it; signals can be dragged onto body rows.
@@ -37,6 +38,7 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
   const { resources } = useApp();
   const { profile } = useInstallation();
   const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
+  const [openSources,setOpenSources]=useState(false);
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -242,6 +244,9 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+      <details className="mb-2" onToggle={e=>setOpenSources(e.currentTarget.open)}><summary className="cursor-pointer text-xs">Browse source catalog</summary>
+        {openSources && <SharedSourcePicker kind="signal" onChoose={items=>{const source=index.sigById.get(items[0].point_id);
+          if(!source)throw new Error('Reload the model catalog before selecting this source.');onPickSignal(source);}}/>}</details>
       <div className="relative mb-2">
         <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
         <input

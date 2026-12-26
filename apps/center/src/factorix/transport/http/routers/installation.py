@@ -105,3 +105,58 @@ async def patch_installation_settings(
         body=body,
         data_dir=_settings().data_dir,
     )
+
+
+# Browser timing capture is explicitly enabled alongside LIVE_TRACE and is
+# process-local, bounded and restricted to the requesting administrator.
+from pydantic import BaseModel, Field
+from uuid import UUID
+from factorix.application import browser_trace
+from factorix.modules.common import fetch_all
+
+class BrowserTraceStart(BaseModel):
+    signal_ids: list[UUID] = Field(min_length=1, max_length=32)
+
+class BrowserTraceBatch(BaseModel):
+    batch_id: UUID
+    rows: list[dict[str, Any]] = Field(max_length=64)
+    dropped: int = Field(default=0, ge=0, le=1000000)
+
+@router.post("/api/v1/system/browser-trace")
+async def start_browser_trace(body: BrowserTraceStart, principal: dict[str, Any] = Depends(admin),
+                              session: AsyncSession = Depends(db_session, scope="function")) -> dict:
+    tenant, actor = _ids(principal)
+    rows = await fetch_all(session, """
+        SELECT id FROM signal_definitions WHERE tenant_id=:tenant AND id=ANY(:ids)
+        UNION
+        SELECT rs.center_id AS id FROM replica_signals rs
+        JOIN fleet_installations fi ON fi.tenant_id=rs.tenant_id
+          AND fi.origin_installation_id=rs.origin_installation_id
+        WHERE rs.tenant_id=:tenant AND rs.center_id=ANY(:ids) AND rs.status='ACTIVE'
+          AND rs.accessible=TRUE AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+    """, {"tenant": tenant, "ids": body.signal_ids})
+    if {str(r["id"]) for r in rows} != set(map(str, body.signal_ids)):
+        raise AppError(404, "TRACE_SCOPE", "One or more signals are unavailable.")
+    return browser_trace.start(tenant, actor, body.signal_ids)
+
+@router.post("/api/v1/system/browser-trace/{trace_id}/renew")
+async def renew_browser_trace(trace_id: UUID, principal: dict[str, Any] = Depends(admin)) -> dict:
+    tenant, actor = _ids(principal)
+    return browser_trace.renew(str(trace_id), tenant, actor)
+
+@router.post("/api/v1/system/browser-trace/{trace_id}/stop")
+async def stop_browser_trace(trace_id: UUID, principal: dict[str, Any] = Depends(admin)) -> dict:
+    tenant, actor = _ids(principal)
+    return browser_trace.stop(str(trace_id), tenant, actor)
+
+@router.post("/api/v1/system/browser-trace/{trace_id}/rows")
+async def append_browser_trace(trace_id: UUID, body: BrowserTraceBatch,
+                               principal: dict[str, Any] = Depends(admin)) -> dict:
+    tenant, actor = _ids(principal)
+    return browser_trace.append(str(trace_id), tenant, actor, body.batch_id, body.rows, body.dropped)
+
+@router.get("/api/v1/system/browser-trace/{trace_id}")
+async def read_browser_trace(trace_id: UUID, after: int = 0, limit: int = 1000,
+                             principal: dict[str, Any] = Depends(admin)) -> dict:
+    tenant, actor = _ids(principal)
+    return browser_trace.read(str(trace_id), tenant, actor, after, limit)

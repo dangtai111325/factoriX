@@ -391,7 +391,9 @@ export function sourceKey(s: SourceRef): string {
     case 'signal':
       return `signal:${s.signal_id}`;
     case 'model_field':
-      return `model_field:${s.model_id}:${s.field_path}`;
+      return s.point_id || s.field_id
+        ? JSON.stringify([s.kind, s.model_id, s.field_path, s.point_id, s.field_id])
+        : `model_field:${s.model_id}:${s.field_path}`;
     case 'signal_key':
       return `signal_key:${s.variable}:${s.key}`;
     case 'role':

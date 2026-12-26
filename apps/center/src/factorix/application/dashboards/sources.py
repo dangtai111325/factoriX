@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.dashboards import registry as R
 from factorix.application.dashboards.documents import normalize_source, source_key
+from factorix.application.dashboards.field_identity import current_field_points, field_ref
 from factorix.application.history.query_service import pg_fallback_enabled
 from factorix.application.replication.adapters import (
     load_replica_resource_index,
@@ -449,6 +450,7 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
             session, tenant_id, missing_key_rids, sorted({key for _r, key in key_targets.values()})
         ))
 
+    pinned = await current_field_points(session, tenant_id, [src for src in unique.values() if src.get("point_id")])
     models = await _models(session, tenant_id, model_ids)
     missing_mod_ids = [mid for mid in model_ids if str(mid).lower() not in models]
     if missing_mod_ids:
@@ -512,7 +514,10 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
                                      extra={"variable": src.get("variable"), "key": key}))
         else:  # model_field
             m = models.get(src["model_id"])
-            if m is None:
+            identity = pinned.get(field_ref(src))
+            if src.get("point_id") and (identity is None or not identity.matches(src)):
+                results[k] = ("SOURCE_IDENTITY_CHANGED", "The model field binding no longer matches its source.", {})
+            elif m is None:
                 results[k] = ("NOT_FOUND", "Data Model not found in this tenant.",
                               _row_diagnostics("model_field", f"mod:{src['model_id']}:{src.get('field_path') or ''}",
                                                lifecycle_status="NOT_FOUND"))
@@ -528,7 +533,7 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
 
                     raw_leaves = _extract_model_leaves({"safe_spec_json": m.get("spec_json"), "fields_json": m.get("fields_json")})
                 leaves = {leaf["path"]: leaf for leaf in raw_leaves}
-                leaf = leaves.get(src["field_path"])
+                leaf = leaves.get(identity.path if identity else src["field_path"])
                 results[k] = ("FIELD_NOT_FOUND", f"Field '{src['field_path']}' is not a field of Data Model "
                               f"'{m['display_name']}'.",
                               _row_diagnostics("model_field", f"mod:{src['model_id']}:{src.get('field_path') or ''}", m,

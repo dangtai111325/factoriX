@@ -1,3 +1,4 @@
+import { storageActions } from './access';
 import { storageObjectPath } from '../../lib/storageRoutes';
 import { formatRetention } from './recordingFormat';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -47,6 +48,7 @@ const SUBTABLE_TREE_PAGE_LIMIT = 100;
 export type ObjectTypeFilter = 'all' | 'database' | 'stable' | 'subtable';
 
 interface StorageObjectsTableProps {
+  writable: boolean;
   selectedObjectId?: string | null;
   onSelectObject: (objectId: string) => void;
   onRefresh: () => void;
@@ -189,6 +191,7 @@ const RowMenu: React.FC<{ items: MenuItem[]; label: string }> = ({ items, label 
 const TYPE_LABEL: Record<string, string> = { database: 'Database', stable: 'Supertable', subtable: 'Subtable' };
 
 export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
+  writable,
   selectedObjectId,
   onSelectObject,
   onRefresh,
@@ -254,6 +257,12 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
   );
 
   useEffect(() => setPage(1), [typeFilter, statusFilter]);
+  useEffect(() => {
+    if (!writable) {
+      setSelection(new Map());
+      setLifecycle(null);
+    }
+  }, [writable]);
 
   const loadStablesForDb = useCallback(async (dbName: string, includeSystem: boolean, signal?: AbortSignal) => {
     setStablesByDb((prev) => ({
@@ -643,6 +652,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
   };
 
   const runBulk = async (action: 'pause' | 'resume') => {
+    if (!writable) return;
     const targets = selected.filter((r) => (action === 'pause' ? r.status === 'ACTIVE' : r.status !== 'ACTIVE'));
     if (!targets.length) {
       onNotice(action === 'pause' ? 'None of the selected subtables is recording.' : 'All selected subtables are already recording.');
@@ -747,7 +757,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
       danger: !locked,
       onSelect: () => setLifecycle(target),
     });
-    return list;
+    return storageActions(list, writable);
   };
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -837,7 +847,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
         </span>
       </FilterBar>
 
-      {(selection.size > 0 || visibleSelectableSubtables.length > 0) && (
+      {writable && (selection.size > 0 || visibleSelectableSubtables.length > 0) && (
         <div
           role="toolbar"
           aria-label="Selection"
@@ -905,7 +915,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                 </thead>
                 <tbody>
                   {items.map((obj) => {
-                    const canSelect = obj.object_type === 'subtable' && !isProtectedTarget(lifecycleTargetOf(obj.id));
+                    const canSelect = writable && obj.object_type === 'subtable' && !isProtectedTarget(lifecycleTargetOf(obj.id));
                     const { dbLabel, stableLabel } = resolveBreadcrumb(obj);
                     const breadcrumb = dbLabel && stableLabel ? `${dbLabel} › ${stableLabel}` : dbLabel || obj.parent_name || '—';
                     const display = displayLabelOf(obj, obj.physical_name);
@@ -914,7 +924,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                       <tr
                         key={obj.id}
                         tabIndex={0}
-                        data-selected={selectedObjectId === obj.id || selection.has(obj.id) ? 'true' : undefined}
+                        data-selected={selectedObjectId === obj.id || (writable && selection.has(obj.id)) ? 'true' : undefined}
                         onClick={() => onSelectObject(obj.id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && e.target === e.currentTarget) onSelectObject(obj.id);
@@ -1047,7 +1057,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
         </div>
       ) : databases.length === 0 ? (
         <EmptyState dashed title="No user databases yet">
-          Create a database for Managed recording or show system storage to inspect Operational History.
+          {writable ? 'Create a database for Managed recording or show system storage to inspect Operational History.' : 'Show system storage to inspect Operational History.'}
         </EmptyState>
       ) : (
         <div className="bg-white border border-[#E3EAF3] rounded-xl overflow-hidden">
@@ -1127,18 +1137,20 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                         </td>
                         <td className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center gap-1">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              icon={<Plus className="w-3.5 h-3.5" />}
-                              onClick={() =>
-                                navigate(`/historian/storage/create?kind=stable&database=${encodeURIComponent(db.physical_name)}`, {
-                                  state: { from },
-                                })
-                              }
-                            >
-                              Supertable
-                            </Button>
+                            {writable && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon={<Plus className="w-3.5 h-3.5" />}
+                                onClick={() =>
+                                  navigate(`/historian/storage/create?kind=stable&database=${encodeURIComponent(db.physical_name)}`, {
+                                    state: { from },
+                                  })
+                                }
+                              >
+                                Supertable
+                              </Button>
+                            )}
                             <RowMenu
                               items={menuItemsFor({
                                 id: dbObjId,
@@ -1301,7 +1313,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                               {stExpanded &&
                                 subItems.map((sub) => {
                                   const subObjId = canonicalSubtableId(sub);
-                                  const canSelect = !sub.is_system && !isProtectedTarget(lifecycleTargetOf(subObjId));
+                                  const canSelect = writable && !sub.is_system && !isProtectedTarget(lifecycleTargetOf(subObjId));
                                   const subLabel = displayLabelOf(sub, sub.physical_name);
                                   const subDiffers = Boolean(sub.physical_name && sub.physical_name !== subLabel);
                                   const bindCount = sub.binding_count ?? sub.bindings?.length ?? 0;
@@ -1310,7 +1322,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                                     <tr
                                       key={subObjId}
                                       tabIndex={0}
-                                      data-selected={selectedObjectId === subObjId || selection.has(subObjId) ? 'true' : undefined}
+                                      data-selected={selectedObjectId === subObjId || (writable && selection.has(subObjId)) ? 'true' : undefined}
                                       onClick={() => onSelectObject(subObjId)}
                                       onKeyDown={(e) => {
                                         if (e.key === 'Enter' && e.target === e.currentTarget) onSelectObject(subObjId);
@@ -1404,7 +1416,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
         </div>
       )}
 
-      {lifecycle && (
+      {writable && lifecycle && (
         <StorageLifecycleDialog
           target={lifecycle}
           onClose={() => setLifecycle(null)}

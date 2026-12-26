@@ -150,7 +150,26 @@ def connection_health_payload(*, connection_id: Any, health: str, effective_heal
 _LATEST_TIME_FIELDS = ("event_time", "received_time", "source_time", "last_good_event_time", "updated_at")
 
 
-async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list[UUID]) -> list[dict[str, Any]]:
+def _project_live_record(row: dict[str, Any], rec: Any) -> None:
+    """Project the selected live record and its own identity as one unit."""
+    # The live record may be newer than the PG row. Never attach
+    # the old persisted observation ID to the new value.
+    row["observation_id"] = rec.observation_id
+    row["value"] = rec.value
+    row["value_json"] = {"v": rec.value}
+    row["raw_quality"] = rec.raw_quality
+    row["event_time"] = rec.event_time
+    row["received_time"] = rec.last_acquired_at
+    row["source_time"] = rec.source_time
+    row["last_acquired_at"] = rec.last_acquired_at
+    row["last_value_changed_at"] = rec.last_value_changed_at
+    row["data_epoch"] = rec.data_epoch
+    row["last_good_value_json"] = {"v": rec.last_good_value} if rec.last_good_value is not None else None
+    row["last_good_event_time"] = rec.last_good_at
+    row["updated_at"] = rec.updated_at or rec.last_acquired_at
+
+
+async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list[UUID], *, include_trace: bool = False) -> list[dict[str, Any]]:
     if not signal_ids:
         return []
     if len(signal_ids) > 200:
@@ -302,6 +321,8 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
         sid = as_uuid(row["signal_id"])
         seen_sids.add(sid)
 
+        from factorix.application import browser_trace, live_trace
+        trace_event = live_trace.local_event(tenant_id, row) if include_trace and browser_trace.wants(tenant_id, sid) else None
         if live_provider is not None:
             pg_rec, pg_seq, pg_upd = record_from_pg_row(row, tenant_id=tenant_id)
             post_boot = live_provider.is_verified_in_session(tenant_id, sid) or (
@@ -337,18 +358,11 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
             eval_result = evaluated.evaluation
             dims = evaluated.health_dimensions
             if rec is not None:
-                row["value"] = rec.value
-                row["value_json"] = {"v": rec.value}
-                row["raw_quality"] = rec.raw_quality
-                row["event_time"] = rec.event_time
-                row["received_time"] = rec.last_acquired_at
-                row["source_time"] = rec.source_time
-                row["last_acquired_at"] = rec.last_acquired_at
-                row["last_value_changed_at"] = rec.last_value_changed_at
-                row["data_epoch"] = rec.data_epoch
-                row["last_good_value_json"] = {"v": rec.last_good_value} if rec.last_good_value is not None else None
-                row["last_good_event_time"] = rec.last_good_at
-                row["updated_at"] = rec.updated_at or rec.last_acquired_at
+                entry = live_provider.get_entry(tenant_id, sid) if trace_event else None
+                if trace_event and (entry is None or entry.record is not rec or rec.event_uid != pg_rec.event_uid
+                                    or rec.data_epoch != pg_rec.data_epoch or entry.source_sequence != pg_seq):
+                    trace_event = None
+                _project_live_record(row, rec)
             else:
                 row["value"] = None
                 row["raw_quality"] = row.get("quality")
@@ -392,6 +406,8 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
             )
             row["raw_quality"] = row.get("quality")
 
+        if trace_event:
+            row["_trace_event"] = trace_event
         row["source_quality"] = eval_result.source_quality
         row["freshness"] = eval_result.freshness
         row["delivery_lag_ms"] = eval_result.delivery_lag_ms
@@ -498,7 +514,7 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
     resolved = {as_uuid(row["signal_id"]) for row in out_rows}
     missing_for_replica = [sid for sid in map(as_uuid, signal_ids) if sid not in resolved]
     if missing_for_replica:
-        out_rows.extend(await load_replica_latest_states(session, tenant_id, missing_for_replica, now=now))
+        out_rows.extend(await load_replica_latest_states(session, tenant_id, missing_for_replica, now=now, include_trace=include_trace))
     return out_rows
 
 

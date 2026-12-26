@@ -27,6 +27,7 @@ from factorix.application.dashboards import sources as S
 from factorix.application.dashboards import store
 from factorix.application.dashboards import templates as T
 from factorix.application.dashboards import validation as V
+from factorix.application.dashboards.field_identity import pin_published_fields
 from factorix.application.dashboards.documents import (
     default_document,
     has_errors,
@@ -354,6 +355,7 @@ async def publish_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID,
     document, issues = await V.validate_document(session, tenant_id, raw, dashboard_id=dashboard_id)
     if document is None or has_errors(issues):
         raise _invalid(issues, code="PUBLISH_BLOCKED", message="The dashboard cannot be published until the errors are fixed.")
+    await pin_published_fields(session, tenant_id, document)
     revision = await store.next_revision(session, dashboard_id)
     now = utcnow()
     if not await store.update_dashboard(session, tenant_id, dashboard_id, expected_version=body.version, actor=actor, now=now,

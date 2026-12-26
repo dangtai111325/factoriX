@@ -7,14 +7,14 @@ import type {
   InstallationSettingsPatch,
 } from './types';
 
-const DEFAULT_EDGE_CAPABILITIES: InstallationCapabilities = {
-  can_collect_ot: true,
-  can_manage_local_resources: true,
-  can_pair_as_edge: true,
+const UNAVAILABLE_CAPABILITIES: InstallationCapabilities = {
+  can_collect_ot: false,
+  can_manage_local_resources: false,
+  can_pair_as_edge: false,
   can_manage_fleet: false,
   can_manage_enterprise_resources: false,
-  can_execute_owned_models: true,
-  can_manage_local_storage: true,
+  can_execute_owned_models: false,
+  can_manage_local_storage: false,
   can_view_mirrors: false,
 };
 
@@ -78,7 +78,7 @@ export const InstallationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     initialized,
     setupRequired,
     profile,
-    capabilities: profile?.capabilities ?? DEFAULT_EDGE_CAPABILITIES,
+    capabilities: profile?.capabilities ?? UNAVAILABLE_CAPABILITIES,
     refresh,
     saveSettings,
   }), [loading, initialized, setupRequired, profile, refresh, saveSettings]);

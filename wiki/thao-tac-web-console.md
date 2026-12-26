@@ -32,6 +32,14 @@
 4. **Address** đặt thông số đọc theo giao thức, chu kỳ/timeout nếu có. Preview đọc mẫu để kiểm địa chỉ và kiểu; với SQL chỉ dùng lệnh/query đọc được phép và đúng quy tắc Snapshot. **Fields** xác nhận đường dẫn, key, kiểu và đơn vị, dùng **Configure Address**, Browse hoặc Quick-Parse khi giao thức hỗ trợ. **Review** đối chiếu đích, nguồn, mapping và lỗi. **Start collecting** ghi cấu hình và bắt đầu thu; nếu thấy **Start collecting anyway**, chỉ dùng có chủ đích vì có thể tạo signal ở trạng thái Bad/No data. Không coi bỏ qua test là sửa lỗi.
 5. **Signals**: **Table / Live** đổi cách xem; **Refresh** đọc lại, **Add data** mở wizard. Lọc bằng cây **Hierarchy / All**, search tên/key, **All Resources / All Connections**, loại và chất lượng. Đọc `stale`, `paused`, `no data`, `disabled` riêng với `bad`; so timestamp nguồn và thời điểm nhận trước khi kết luận. Checkbox chọn dòng; **Export CSV** tạo bản sao dữ liệu theo màn hình, xử lý theo quyền dữ liệu, không dùng để gửi nội dung nhà máy ra ngoài. Nếu tên hiển thị bị rút gọn trong bảng, rê chuột lên tên hoặc mở dòng để đọc đầy đủ. Trên màn hình hẹp, cuộn trong phần chi tiết. **Edit signal** ở Edge cho đổi tên hiển thị và giữ nguyên key. [Tra thêm Job và Signal Inspector](README.md#3-kết-nối-và-tín-hiệu).
 
+## Chọn bố cục danh mục
+
+Dùng **List** để so sánh nhiều mục theo hàng hoặc **Grid** để xem từng thẻ. Nút đang chọn được tô nền. **Data Models**, **Connections** và **Edge Instances** mở ở dạng danh sách lần đầu. Tab **Dashboards** trong **Dashboard** mở ở dạng lưới. Trình duyệt nhớ riêng lựa chọn của từng danh mục trên máy chủ hiện tại khi cho phép lưu tùy chọn. Việc chuyển bố cục giữ nguyên bộ lọc và trang đang xem, không thay đổi quyền truy cập.
+
+Quản trị viên có thể **Pause** một Model thuộc máy hiện tại rồi chọn **Archive…** và xác nhận **Archive model**. Khi còn nơi tham chiếu, hãy kiểm tra thông báo và xử lý trước. Thao tác này bỏ Model khỏi danh mục đang dùng, xóa trạng thái mới nhất và không có nút hoàn tác. Hệ thống có thể dọn dữ liệu lưu trữ theo thời hạn cấu hình, mặc định 30 ngày. Nút **Delete** chỉ xuất hiện khi được cấp quyền xóa vĩnh viễn.
+
+Trong **Data Models**, thẻ hiển thị bản xem trước dữ liệu của Model. Mở Model để xem nội dung và mẫu gần đây. Bấm **Description** để đọc mô tả đầy đủ. Khi tên tài sản quá dài hoặc có nhiều tài sản, bấm vào số lượng **resources** trong bảng hoặc ở đầu trang chi tiết để xem danh sách. Có thể dùng Enter hoặc Space. Mục **Fields** ban đầu thu gọn. Bấm **Show mappings and rules** hoặc dùng phím Enter hay Space khi đang chọn tiêu đề để xem các trường, quy tắc, hàm và phép tính. Bấm lại để thu gọn. Các thông báo lỗi ở phần dữ liệu trực tiếp vẫn hiển thị khi thu gọn.
+
 ## Model, lịch sử và dashboard
 
 - **Data Models**: **Create model** mở Designer; tìm theo tên/mô tả/tài sản, lọc **All resources**, **Running/Paused** và dùng **Reload**. **Select all shown models** chọn theo danh sách đang lọc, không phải toàn hệ thống. Mở từng model để xem body, trạng thái và ngữ cảnh; menu **Edit**, **Duplicate…**, **Duplicate to resources…**, **Pause**, **Delete…** áp dụng đúng model đã chọn. Khi nhân sang tài sản khác, đối chiếu tham chiếu từng field/rule trước khi dùng kết quả. [Quy trình Basics → Body → Rule → Review và Live body](README.md#4-data-models-và-rules).
@@ -77,13 +85,13 @@ Bấm ngôi sao để ghim. Chọn **Favorites** để dùng lại hoặc **Rece
 
 Chọn cổng trên thiết bị khi vẽ đường nối. Kiểm tra đầu nối sau khi xoay hoặc thay đổi kích thước. Khi nguồn mất dữ liệu, BAD hoặc Stale, ký hiệu dừng chuyển động. Xem chất lượng và thời gian của nguồn trước khi diễn giải số đo. Ký hiệu dùng cho hiển thị và không gửi lệnh về thiết bị.
 
-## Edge, đồng bộ và mục chưa khả dụng
+## Edge, đồng bộ và cập nhật
 
 Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
 
 - **Center Connection**: **Refresh** cập nhật trạng thái; **Rename** sửa tên workspace, không thay installation ID. **Copy TLS fingerprint** sao chép dấu vân tay để xác minh trên Center, không sao chép khóa riêng. Khi **Unpaired**, Edge vẫn thu/lưu độc lập; không coi là lỗi nếu triển khai standalone. [Quy trình ghép cặp và chọn phạm vi](README.md#7-edge-và-center).
 - **Synchronization**: **Policies** xem phạm vi, **Open Center Connection** về màn hình ghép; **Progress** xem Stream Queues và checkpoint Received/Applied/Next Send; **Backfill** yêu cầu chỉ rõ biểu diễn lịch sử và phạm vi nguồn, cân nhắc tải/trùng thời gian; **Sync Health** dùng để chẩn đoán. **Run Sync Now** điều phối gửi dữ liệu theo cấu hình hiện tại, không phải nút xem thử; kiểm đúng peer/phạm vi và quyền trước khi dùng. **Refresh** chỉ đọc lại tiến độ.
-- **Software Updates** cho phép quản trị viên kiểm tra và phê duyệt cập nhật trên từng bản cài có Agent. Xem [hướng dẫn và xử lý lỗi](README.md#software-updates). Các mục có nhãn **Soon** (General Settings, Users & Roles, Integrations, Audit Log, nhóm Alarms & Events, Analytics, Reports) là trang giới thiệu dự kiến trong giao diện đã khảo sát; không làm theo mô tả dự kiến như thể có nút vận hành. Quyền và menu thực tế có thể khác ở bản khác.
+- **Software Updates** cho phép quản trị viên kiểm tra và phê duyệt cập nhật trên từng bản cài có Agent. Xem [hướng dẫn và xử lý lỗi](README.md#software-updates). Các chức năng quản trị và tích hợp hiển thị theo quyền. Xem [cách cấp quyền và kiểm tra đầu ra](tich-hop-du-lieu.md).
 
 ### Đối chiếu phiên bản trong Software Updates
 
@@ -94,3 +102,51 @@ Khi hai mã phiên bản khác nhau, thông tin từ Agent chỉ mô tả bản 
 ### Làm việc với nhiều tab
 
 Khi đăng xuất, luồng dữ liệu của cùng phiên sẽ đóng ở lần kiểm tra tiếp theo. Thao tác này có thể để lại số liệu cuối trên màn hình cũ trong giây lát. Đăng nhập lại trước khi dùng số liệu đó. Nếu mất phản hồi khi lưu dashboard, kiểm tra bản nháp và phiên bản đã công bố trước khi lưu lại. Nếu có người khác vừa lưu, đối chiếu thay đổi của họ trước khi sửa tiếp.
+
+
+## Quản trị, cảnh báo và báo cáo
+
+### Tài khoản và quyền
+
+Trong Administration, mở Users & Roles để xem tài khoản và quyền của từng vai trò cố định. Quản trị viên có thể tạo tài khoản, đổi vai trò, vô hiệu hóa hoặc đặt lại mật khẩu theo các điều khiển được cấp. Kiểm tra vai trò và tài khoản đích trước khi xác nhận. Chỉ dùng kết nối HTTPS khi nhập mật khẩu. Máy chủ kiểm quyền và ghi nhật ký. Đổi vai trò, khóa hoặc đặt lại mật khẩu làm hết hiệu lực phiên cũ của tài khoản đích. Nếu chỉ còn một Administrator hoạt động, máy chủ chặn thao tác khóa hoặc hạ vai trò. Trong Audit Log, tìm `USER_UPDATE_DENIED` và mã `LAST_ADMIN` để đối chiếu người thực hiện và tài khoản đích.
+
+Audit Log hỗ trợ lọc theo thời gian và sự kiện. Chi tiết hiển thị bản tóm tắt giới hạn, tránh đưa mật khẩu, khóa truy cập và nội dung nhạy cảm vào ghi chú. Dùng System Settings để xem múi giờ của installation và thông tin hệ thống. Trong Administration → Health, đối chiếu phiên bản, mã build và thời gian đo. Khi không có bằng chứng, chỉ số hiển thị Unknown. Mức dùng đĩa từ 80% là cảnh báo, từ 95% là nghiêm trọng. Khi tải chẩn đoán, kiểm tra khoảng thời gian và đối chiếu request ID của tệp với sự kiện `SYSTEM_DIAGNOSTICS_DOWNLOADED`. Tệp JSON chỉ chứa metadata và số đo được phép.
+
+### Độ mới của tín hiệu
+
+Trong **Administration → System Health**, thẻ **Signal freshness** đếm tín hiệu cục bộ. Khi Center chỉ nhận dữ liệu từ Edge, số cục bộ có thể bằng 0. Xem thêm **Edge signal freshness** để biết số tín hiệu chia sẻ mà Center có thể đọc. Mỗi nhóm lấy mẫu tối đa 2.000 tín hiệu. Khi có nhãn *limited sample*, số hiển thị chỉ đại diện cho mẫu.
+
+Khi mất liên lạc, giá trị cuối có thể vẫn còn trên màn hình. Kiểm tra trạng thái **STALE** và thời điểm đọc cuối trước khi dùng số liệu. **NO_DATA** nghĩa là chưa có quan sát. Để đối chiếu, mở **Signals**, chọn đúng nhà máy, sau đó xem trạng thái kết nối trong **Edge Instances**.
+
+### Cảnh báo
+
+Alarms hiển thị sự cố đang hoạt động và các sự cố đã hết điều kiện nhưng còn chờ ACK. Mở chi tiết để xem nguồn, chất lượng, thời điểm, diễn biến và ghi chú. ACK ghi người thực hiện và không tự xóa điều kiện cảnh báo. Rules cho phép người có quyền chỉnh quy tắc tại installation sở hữu. Dùng Preview với mẫu thử trước khi lưu và nhập lý do khi thay đổi quy tắc đang có sự cố. Lịch sử giữ thời điểm phát sinh và thời điểm nhận riêng biệt.
+
+Biểu tượng chuông và widget Alarm summary trên Dashboard cùng đếm các sự cố trong phạm vi bạn được xem. Kiểm tra máy phát sinh, ca và trạng thái ACK trong Alarms trước khi xử lý. Khi nguồn bị mất hoặc đổi thế hệ, xem bằng chứng mới trước khi diễn giải giá trị cũ.
+
+Với Signal hoặc Model field, chọn Inspect data để xem nguồn và bằng chứng hiện có. Các nguồn hệ thống và kết nối có thông tin riêng trong chi tiết cảnh báo.
+
+### Báo cáo
+
+Reports gồm thư viện mẫu, báo cáo đã tạo và lịch chạy. Chọn nguồn có lịch sử phù hợp khi cấu hình khối. Nguồn chỉ có giá trị mới nhất không đáp ứng báo cáo lịch sử. Với KPI tỷ lệ, thêm từng cặp tử số rồi mẫu số, theo thứ tự công suất và sản lượng của từng nhà máy. Kiểm tra đơn vị và chọn tích phân hoặc chênh lệch bộ đếm. Hệ thống chia tổng tử số cho tổng mẫu số trên thời gian có bằng chứng chung. Không dùng lại cùng một nguồn trong nhiều cặp. Preview dùng dữ liệu mẫu và không tạo tệp báo cáo. Mở Generated Reports để kiểm tra trạng thái, độ bao phủ, lỗi và tải PDF hoặc CSV khi tệp sẵn có và tài khoản có quyền. Lịch chạy và ca sản xuất dùng múi giờ đã chọn. Xem ba kỳ tiếp theo trước khi lưu. Nếu máy nghỉ, chọn bỏ qua hoặc bù một kỳ. Xem Audit Log để kiểm tra lý do. Nếu nhận `REPORT_STORAGE_CRITICAL`, kiểm tra dung lượng và giải phóng chỗ trước khi tạo lại báo cáo. Hệ thống không xóa telemetry để nhường chỗ cho báo cáo.
+
+### Đo thời gian hiển thị trong đợt thử
+
+Browser timing capture trong System Settings chỉ dùng khi được phép thử nghiệm và máy chủ đã bật live trace. Chọn các Signal cần đo, bắt đầu phiên rồi mở Signals trong cùng tab. T6 ghi thời điểm trình duyệt nhận frame và T7 ghi lúc ô DOM cập nhật. Đây là thời điểm cập nhật DOM, chưa xác nhận thời điểm pixel xuất hiện. Phiên tự hết hạn, có thể gia hạn trong giới hạn tối đa của đợt thử. Dừng và xuất metadata sau khi đo. Phiên không lưu giá trị nghiệp vụ. Xem runbook edge-center-acceptance để đối chiếu digest và kiểm tra mất mẫu.
+
+
+### Chọn nguồn và kiểm tra một giá trị
+
+Trong **Browse source catalog**, gõ tên Edge, khu vực, máy hoặc trường. Ví dụ, `dong bac nhiet do` tìm được “Đông Bắc” và “Nhiệt độ”. Đọc cả tên origin và đường dẫn thiết bị trước khi chọn hai điểm cùng tên. Dùng bộ lọc kiểu dữ liệu, giao thức, chất lượng hoặc lịch sử khi cần. **Next page** tải thêm một trang. Trong đợt gán nhiều nguồn cho widget, **Select this page** chọn các dòng trên trang đang mở; **Select all matching** đọc hết kết quả cùng bộ lọc và giữ nguyên lựa chọn cũ nếu vượt giới hạn. Nút **Choose** kiểm lại ID, phiên bản, kiểu và đơn vị trên máy chủ. Nếu nguồn thay đổi hoặc bị thu hồi, hãy tải lại và chọn lại trong phạm vi hiện tại.
+
+Mở **Data Inspector** ở bảng Signals, **ƒx · Calculation** sau khi mở bảng Fields của Data Models, hoặc **Inspect** ở picker hay Dashboard. **History** đọc tối đa 100 mẫu trong giờ vừa qua từ Historian theo quyền hiện tại. **Diagnostics** hiển thị thời gian thu, thời gian nhận và độ trễ khi máy chủ có bằng chứng. **Functions** sau khi mở bảng Fields lấy danh mục hàm từ máy chủ đang phục vụ.
+
+Trong **Calculation**, kiểm tra evaluation ID và revision. Với Model tổng hợp nhiều Edge, bảng input và biểu thức thay số dùng các giá trị evaluator đã lưu cùng kết quả. Ngày giờ thu và trạng thái giải thích vì sao một input thiếu. Khi chỉ giữ output hoặc quyền nguồn đã thay đổi, drawer giới hạn phần bằng chứng tương ứng.
+
+**Knowledge Graph** mở sẵn cây tài sản theo quyền. Các nhánh nằm theo hàng, mỗi cấp tài sản ở một cột. Với cây lớn, dùng bản đồ nhỏ để di chuyển hoặc **Fit the graph** để xem toàn cảnh. Kéo thả để đổi chỗ trên màn hình. **Reset layout** đưa các nút về vị trí tự động. Bấm **Signals** trên Zone, Line, Machine hoặc bất kỳ tài sản có tín hiệu để mở nhóm và đọc giá trị. Bấm lại để thu gọn. Từ chi tiết **Signals**, chọn **View in graph** để tới đúng tài sản và xem tín hiệu được tô sáng ở đầu danh sách. Tìm thiết bị rồi nhấn Enter để định vị, chọn **Focus here** để thu hẹp phạm vi và **Back** để trở lại. Dùng **Source details** và **Diagnostics** trong **Overview** của Data Inspector để kiểm nguồn và độ trễ.
+
+Trong **Alarms & Events**, mở **Alarm History** từ **Active Alarms**. Quy tắc ở **Alarm Rules**. Trong **Reports**, tài khoản có quyền lập lịch mở **Schedules** từ **Report Library**. Các tệp đã tạo nằm ở **Generated Reports**. Khi tải PDF hoặc CSV, máy chủ kiểm lại quyền và phiên sau khi đọc tệp.
+
+## Data Analyst
+
+Nhóm **Data Analyst** ở cuối thanh bên giữ lại hai mục **Analysis Workspace** và **Advanced Trends**. Nhãn **Coming soon** cho biết đây là màn hình giới thiệu. Hai mục này chưa chạy phân tích hoặc ghi cấu hình. Chọn **Open Historian** để xem và so sánh dữ liệu lịch sử hiện có.

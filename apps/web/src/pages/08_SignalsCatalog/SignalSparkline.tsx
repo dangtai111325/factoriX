@@ -97,7 +97,7 @@ export const SignalSparkline: React.FC<SignalSparklineProps> = ({ signalId, qual
 
   if (!points || points.length < 1) {
     return (
-      <span ref={hostRef} className="text-slate-300 text-[11px]">
+      <span ref={hostRef} className="text-fx-muted text-[11px]">
         —
       </span>
     );

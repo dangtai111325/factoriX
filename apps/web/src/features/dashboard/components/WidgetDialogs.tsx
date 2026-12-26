@@ -1,3 +1,4 @@
+import { InspectAction } from '../../dataSources/InspectAction';
 /** Read-only widget actions of view mode: the data table of a widget's series, and a full-screen widget. */
 import React, { useMemo, useState } from 'react';
 import { Dialog } from '../../../pages/13_DataModels/ui';
@@ -44,6 +45,8 @@ const WidgetDataBody: React.FC<{ widget: DashboardWidget }> = ({ widget }) => {
             {data.series.map((s) => (
               <tr key={s.binding.id}>
                 <td>
+                  {s.resolved && (s.resolved.kind==='model_field' || s.resolved.signal_id) &&
+                    <InspectAction signalId={s.resolved.signal_id} modelId={s.resolved.model_id} path={s.resolved.field_path}/>}
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: s.color }} aria-hidden="true" />
                     <div className="min-w-0">

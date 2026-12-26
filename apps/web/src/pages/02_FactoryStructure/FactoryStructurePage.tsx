@@ -31,6 +31,7 @@ import { useApp } from '../../store/AppContext';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useAuth } from '../../features/auth';
 import { useInstallation } from '../../features/installation';
+import { structureAccess } from './structureAccess';
 import {
   getMountedFactoryTree,
   listFleetEdges,
@@ -369,7 +370,8 @@ export const FactoryStructurePage: React.FC = () => {
   const [deleteImpact, setDeleteImpact] = useState<{ version: number; impact_token: string; can_promote: boolean; parent_name?: string; direct_children: Array<{id: string; name: string}>; blockers: Array<{message: string}>; conflicts: Array<{message: string}>; strict_violations: Array<{message: string}> } | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteTyped, setDeleteTyped] = useState('');
-  const canDelete = authState.status === 'authenticated' && Boolean(authState.user.permissions?.includes('config.write')) && (capabilities.can_manage_local_resources || capabilities.can_manage_enterprise_resources);
+  const access = structureAccess(authState.status === 'authenticated' ? authState.user.permissions : undefined, capabilities);
+  const canDelete = access.canConfigure;
   useEffect(() => {
     setDeleteImpact(null); setDeleteError(null); setDeleteTyped('');
     if (!deleteTarget) return;
@@ -1054,6 +1056,7 @@ export const FactoryStructurePage: React.FC = () => {
       }
       const add = event.key === 'Insert' || (event.key.toLowerCase() === 'n' && event.altKey);
       if (event.key === 'F2' || event.key === 'Delete' || add) {
+        if (!access.canConfigure) return;
         event.preventDefault();
         if (mirroredById.has(resource.id) || isMirroredResource(resource)) {
           showToast({ message: add
@@ -1081,7 +1084,7 @@ export const FactoryStructurePage: React.FC = () => {
         }
       }
     },
-    [expandedNodes, flatVisibleOrder, mirroredById, setSelectedResourceId, showToast, toggleExpand, treeSource],
+    [access.canConfigure, expandedNodes, flatVisibleOrder, mirroredById, setSelectedResourceId, showToast, toggleExpand, treeSource],
   );
 
   const goToAddData = () => {
@@ -1135,13 +1138,13 @@ export const FactoryStructurePage: React.FC = () => {
           </p>
         )}
         <div className="flex items-center gap-2.5">
-          <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setIsAddModalOpen(true)}>
+          {access.canConfigure && <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setIsAddModalOpen(true)}>
             Add resource
-          </Button>
+          </Button>}
           {canDelete && <Button variant="secondary" icon={<Archive className="w-4 h-4" />} onClick={() => setShowArchived(true)}>
             Archived resources
           </Button>}
-          {capabilities.can_manage_local_resources && (
+          {access.canImport && (
             <Button variant="secondary" icon={<UploadCloud className="w-4 h-4" />} onClick={() => setIsImportModalOpen(true)}>
               Import from MQTT topics
             </Button>
@@ -1149,7 +1152,7 @@ export const FactoryStructurePage: React.FC = () => {
           {archivedDialog}
         </div>
         <AddResourceModal
-          isOpen={isAddModalOpen}
+          isOpen={access.canConfigure && isAddModalOpen}
           onClose={() => setIsAddModalOpen(false)}
           resources={resources}
           defaultParentId={null}
@@ -1158,7 +1161,7 @@ export const FactoryStructurePage: React.FC = () => {
           onCloneExisting={handleCloneExisting}
         />
         <ImportTopicsModal
-          isOpen={isImportModalOpen}
+          isOpen={access.canImport && isImportModalOpen}
           onClose={() => setIsImportModalOpen(false)}
           onSuccess={async (count) => {
             await safeRefresh();
@@ -1197,7 +1200,7 @@ export const FactoryStructurePage: React.FC = () => {
               className="fx-input !pl-9 h-9 text-[13px]"
             />
           </div>
-          <Button
+          {access.canConfigure && <Button
             variant="primary"
             icon={<Plus className="w-4 h-4" />}
             onClick={() => setIsAddModalOpen(true)}
@@ -1205,8 +1208,8 @@ export const FactoryStructurePage: React.FC = () => {
             title={defaultAddParentName ? `Add a resource under ${defaultAddParentName}` : 'Add a resource'}
           >
             Add resource
-          </Button>
-          {capabilities.can_manage_fleet && (
+          </Button>}
+          {access.canAttachEdge && (
             <Button
               variant="secondary"
               icon={<Share2 className="w-4 h-4" />}
@@ -1235,7 +1238,7 @@ export const FactoryStructurePage: React.FC = () => {
                 icon: <Archive className="w-4 h-4" />,
                 onSelect: () => setShowArchived(true),
               }] : []),
-              ...(capabilities.can_manage_local_resources ? [{
+              ...(access.canImport ? [{
                 key: 'import',
                 label: 'Import from MQTT topics…',
                 icon: <UploadCloud className="w-4 h-4" />,
@@ -1433,8 +1436,8 @@ export const FactoryStructurePage: React.FC = () => {
               ) : childResources.length === 0 ? (
                 <div className="text-center py-12 px-4 space-y-1.5">
                   <p className="text-[13px] font-semibold text-[#334568]">Nothing under {selectedResource.name} yet</p>
-                  <p className="text-[12px] text-[#94A3B8]">Use Add resource to add a level or asset here.</p>
-                  {allowedChildTypes(selectedResource.type).length > 0 && (
+                  {access.canConfigure && <p className="text-[12px] text-[#94A3B8]">Use Add resource to add a level or asset here.</p>}
+                  {access.canConfigure && allowedChildTypes(selectedResource.type).length > 0 && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -1528,14 +1531,14 @@ export const FactoryStructurePage: React.FC = () => {
                 </div>
               ) : (
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={goToAddData}>
+                {access.canAddData && <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={goToAddData}>
                   Add data
-                </Button>
-                <Button size="sm" variant="secondary" icon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => setEditTargetId(selectedResource.id)}>
+                </Button>}
+                {access.canConfigure && <Button size="sm" variant="secondary" icon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => setEditTargetId(selectedResource.id)}>
                   Edit
-                </Button>
-                {canDelete && capabilities.can_permanent_delete && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => setDeleteTarget(selectedResource)}>Delete</Button>}
-                <MenuButton
+                </Button>}
+                {access.canDelete && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => setDeleteTarget(selectedResource)}>Delete</Button>}
+                {access.canConfigure && <MenuButton
                   size="sm"
                   label="More"
                   ariaLabel={`More actions for ${selectedResource.name}`}
@@ -1590,7 +1593,7 @@ export const FactoryStructurePage: React.FC = () => {
                       onSelect: () => setArchiveTarget(selectedResource),
                     },
                   ]}
-                />
+                />}
               </div>
               )}
             </div>
@@ -1695,7 +1698,7 @@ export const FactoryStructurePage: React.FC = () => {
                                 {edge.from_path || edge.from_code}
                               </span>
                             </button>
-                            {!selectedIsMirrored && (
+                            {access.canConfigure && !selectedIsMirrored && (
                               <button
                                 type="button"
                                 onClick={() => void handleUnlinkReference(edge)}
@@ -1728,7 +1731,7 @@ export const FactoryStructurePage: React.FC = () => {
                                 {edge.to_path}
                               </span>
                             </button>
-                            {!selectedIsMirrored && (
+                            {access.canConfigure && !selectedIsMirrored && (
                               <button
                                 type="button"
                                 onClick={() => void handleUnlinkReference(edge)}
@@ -1754,7 +1757,7 @@ export const FactoryStructurePage: React.FC = () => {
                   ))}
                 </div>
               )}
-              {!selectedIsMirrored && (
+              {access.canConfigure && !selectedIsMirrored && (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -1804,7 +1807,7 @@ export const FactoryStructurePage: React.FC = () => {
       </div>
 
       <AddResourceModal
-        isOpen={isAddModalOpen}
+        isOpen={access.canConfigure && isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         resources={resources}
         defaultParentId={defaultAddParentId}
@@ -1814,7 +1817,7 @@ export const FactoryStructurePage: React.FC = () => {
       />
 
       <ImportTopicsModal
-        isOpen={isImportModalOpen}
+        isOpen={access.canImport && isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
         onSuccess={async (count) => {
           await safeRefresh();
@@ -1826,7 +1829,7 @@ export const FactoryStructurePage: React.FC = () => {
       {/* Never expose the previous record for a render while detail is reloading. */}
       <EditResourceModal
         key={editTarget?.id ?? 'closed'}
-        isOpen={Boolean(editTarget)}
+        isOpen={access.canConfigure && Boolean(editTarget)}
         onClose={() => setEditTargetId(null)}
         resource={editTarget}
         resources={resources}
@@ -1846,7 +1849,7 @@ export const FactoryStructurePage: React.FC = () => {
         }}
       />
 
-      {moveTarget && (
+      {access.canConfigure && moveTarget && (
       <MoveResourceModal
         isOpen
         onClose={() => setMoveTargetId(null)}
@@ -1866,7 +1869,7 @@ export const FactoryStructurePage: React.FC = () => {
         </div>}
       </ConfirmDialog>
       <ConfirmDialog
-        isOpen={Boolean(deleteTarget)} title={`Delete ${deleteTarget?.name || 'resource'} permanently?`}
+        isOpen={access.canDelete && Boolean(deleteTarget)} title={`Delete ${deleteTarget?.name || 'resource'} permanently?`}
         message="Only this resource will be deleted. Its direct children will move to its parent. This cannot be undone."
         confirmLabel="Delete permanently" variant="danger" wide
         error={deleteError}
@@ -1892,7 +1895,7 @@ export const FactoryStructurePage: React.FC = () => {
       </ConfirmDialog>
 
       <ArchiveResourceModal
-        isOpen={Boolean(archiveTarget)}
+        isOpen={access.canConfigure && Boolean(archiveTarget)}
         resource={archiveTarget}
         childCount={archiveTarget ? resources.filter((item) => item.parentId === archiveTarget.id).length : 0}
         signalCount={archiveTarget ? signals.filter((s) => s.resourceId === archiveTarget.id).length : 0}
@@ -1901,7 +1904,7 @@ export const FactoryStructurePage: React.FC = () => {
         onPromote={archiveTarget ? () => handlePromoteResource(archiveTarget) : undefined}
       />
 
-      {insertTarget && (
+      {access.canConfigure && insertTarget && (
         <InsertResourceModal
           isOpen
           onClose={() => setInsertTargetId(null)}
@@ -1912,7 +1915,7 @@ export const FactoryStructurePage: React.FC = () => {
         />
       )}
 
-      {referenceAnchor && (
+      {access.canConfigure && referenceAnchor && (
         <ReferenceResourceModal
           isOpen
           onClose={() => setReferenceAnchorId(null)}
@@ -1922,7 +1925,7 @@ export const FactoryStructurePage: React.FC = () => {
         />
       )}
 
-      {cloneSource && (
+      {access.canConfigure && cloneSource && (
         <CloneResourceModal
           isOpen
           onClose={() => setCloneSourceId(null)}
@@ -1932,7 +1935,7 @@ export const FactoryStructurePage: React.FC = () => {
         />
       )}
 
-      {isAttachOpen && (
+      {access.canAttachEdge && isAttachOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
             <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">

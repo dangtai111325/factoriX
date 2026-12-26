@@ -1,3 +1,4 @@
+import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
 import {
@@ -35,6 +36,7 @@ import { translateApiError } from '../../utils/apiErrors';
 type DetailTab = 'overview' | 'resources' | 'data' | 'dashboards' | 'storage';
 
 export const EdgeDetailPage: React.FC = () => {
+  const { manageFleet } = useReplicationAccess();
   const { edgeId } = useParams<{ edgeId: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -214,24 +216,26 @@ export const EdgeDetailPage: React.FC = () => {
           <Button variant="secondary" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={busy}>
             Refresh
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => void handleTest()} disabled={busy}>
-            Test Connection
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={edge?.desired_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-            onClick={() => void handlePauseResume()}
-            disabled={busy || edge?.enrollment_state === 'REVOKED'}
-          >
-            {edge?.desired_paused ? 'Resume' : 'Pause'}
-          </Button>
-          <Button variant="secondary" size="sm" icon={<RotateCw className="w-3.5 h-3.5" />} onClick={() => void handleRotate()} disabled={busy || edge?.enrollment_state === 'REVOKED'}>
-            Rotate Key
-          </Button>
-          <Button variant="secondary" size="sm" icon={<ShieldOff className="w-3.5 h-3.5 text-red-600" />} onClick={() => setRevokeOpen(true)} disabled={busy || edge?.enrollment_state === 'REVOKED'}>
-            Revoke
-          </Button>
+          {manageFleet && (<>
+            <Button variant="secondary" size="sm" onClick={() => void handleTest()} disabled={busy}>
+              Test Connection
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={edge?.desired_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              onClick={() => void handlePauseResume()}
+              disabled={busy || edge?.enrollment_state === 'REVOKED'}
+            >
+              {edge?.desired_paused ? 'Resume' : 'Pause'}
+            </Button>
+            <Button variant="secondary" size="sm" icon={<RotateCw className="w-3.5 h-3.5" />} onClick={() => void handleRotate()} disabled={busy || edge?.enrollment_state === 'REVOKED'}>
+              Rotate Key
+            </Button>
+            <Button variant="secondary" size="sm" icon={<ShieldOff className="w-3.5 h-3.5 text-red-600" />} onClick={() => setRevokeOpen(true)} disabled={busy || edge?.enrollment_state === 'REVOKED'}>
+              Revoke
+            </Button>
+          </>)}
         </div>
       </div>
 
@@ -292,21 +296,23 @@ export const EdgeDetailPage: React.FC = () => {
               <h2 className="text-[15px] font-bold text-[#111B37]">Mirrored Resources (Read-Only)</h2>
               <p className="text-[12px] text-[#657794]">Mount status: {edge?.mount_status} {edge?.mount_alias ? `· Alias "${edge.mount_alias}"` : ''}</p>
             </div>
-            <div className="flex gap-2">
-              {edge?.mount_status === 'ACTIVE' && (
-                <Button variant="secondary" size="sm" icon={<Unlink className="w-3.5 h-3.5" />} onClick={() => void handleDetach()} disabled={busy}>
-                  Detach mount
+            {manageFleet && (
+              <div className="flex gap-2">
+                {edge?.mount_status === 'ACTIVE' && (
+                  <Button variant="secondary" size="sm" icon={<Unlink className="w-3.5 h-3.5" />} onClick={() => void handleDetach()} disabled={busy}>
+                    Detach mount
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setMountOpen(true)}
+                  disabled={!edge || edge.enrollment_state === 'REVOKED'}
+                >
+                  {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Asset Hierarchy'}
                 </Button>
-              )}
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => setMountOpen(true)}
-                disabled={!edge || edge.enrollment_state === 'REVOKED'}
-              >
-                {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Asset Hierarchy'}
-              </Button>
-            </div>
+              </div>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -427,7 +433,7 @@ export const EdgeDetailPage: React.FC = () => {
         </Card>
       )}
 
-      {mountOpen && edgeId && (
+      {manageFleet && mountOpen && edgeId && (
         <EdgeMountPreview
           edgeId={edgeId}
           centerResources={centerResources}
@@ -440,7 +446,7 @@ export const EdgeDetailPage: React.FC = () => {
         />
       )}
 
-      {revokeOpen && edge && (
+      {manageFleet && revokeOpen && edge && (
         <ConfirmDialog
           isOpen={revokeOpen}
           title={`Revoke "${edge.label}"?`}

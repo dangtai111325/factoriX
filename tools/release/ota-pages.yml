@@ -80,7 +80,7 @@ jobs:
               </article>
               <article>
                 <h2>Already running FactoriX?</h2>
-                <p>On each OTA-enabled installation, open <b>Administration &rarr; Software Updates</b> and select <b>Check for updates</b>. The original 1.0.0 installer did not include OTA.</p>
+                <p>On each OTA-enabled installation, open <b>Administration &rarr; Software Updates</b> and select <b>Check for updates</b>. Updates require the same database schema. The original 1.0.0 installer did not include OTA.</p>
               </article>
             </section>
             <footer>

@@ -12,7 +12,7 @@ from factorix.transport.hub import Channel
 from factorix_core.contracts.notify import LatestIdsV2
 
 
-async def test_https_worker_starts_listener_without_starting_writers(monkeypatch):
+async def test_https_worker_starts_only_local_metrics_and_listener_tasks(monkeypatch):
     cfg = SimpleNamespace(tdengine_dsn=None, database_url="postgresql://local", run_background_workers=False)
     monkeypatch.setattr(app, "_settings", lambda: cfg)
     listening = asyncio.Event()
@@ -26,14 +26,24 @@ async def test_https_worker_starts_listener_without_starting_writers(monkeypatch
         finally:
             stopped.set()
 
+    from factorix.application import integration_metrics
+
+    metrics_started = asyncio.Event()
+
+    async def local_metrics(*, leader):
+        assert not leader
+        metrics_started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(integration_metrics, "run_metrics", local_metrics)
     monkeypatch.setattr(app, "_pg_notify_bridge_loop", listen)
     application = SimpleNamespace(state=SimpleNamespace())
     async with app.lifespan(application):
         await asyncio.sleep(0)
-        assert listening.is_set()
+        assert listening.is_set() and metrics_started.is_set()
         assert not application.state.is_background_leader
         assert {task.get_name() for task in application.state.background_tasks} == {
-            "stream-heartbeat", "pg-notify-bridge"
+            "stream-heartbeat", "pg-notify-bridge", "integration-metrics"
         }
     assert stopped.is_set()
 
@@ -164,6 +174,6 @@ async def test_passive_mirror_keeps_only_subscriptions_and_never_falls_back_on_r
     monkeypatch.setattr(bridge, "load_replica_latest_states", mirror)
     monkeypatch.setattr(bridge.telemetry, "latest_states", local)
     await bridge._dispatch_latest_ids(str(tenant), list(filtered.signal_ids), replica=filtered.replica)
-    mirror.assert_awaited_once_with(connection, tenant, [subscribed])
+    mirror.assert_awaited_once_with(connection, tenant, [subscribed], include_trace=True)
     local.assert_not_awaited()
     assert channel.pending == 0

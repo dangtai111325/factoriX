@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ApiError } from '../src/api/client';
+import { sourceKey } from '../src/features/dashboard/document';
 import { dashboardWriteUnconfirmed } from '../src/features/dashboard/api';
 import { summarizeFreshness } from '../src/features/dashboard/runtime/freshness';
 import { capabilityBadge } from '../src/features/dashboard/sources';
@@ -191,6 +192,8 @@ test('historian LATEST policy helpers explain snapshot-only replication', () => 
   };
   assert.equal(isLatestOnlySeries(s), true);
   const summary = provenanceSummary(s);
+  const edge = provenanceSummary({ ...s, provenance: { ...s.provenance, origin_label: 'Edge 02' } });
+  assert.equal(edge?.split(' · ')[0], 'Edge 02');
   assert.ok(summary && summary.includes('Plant A Edge'));
   assert.match(summary || '', /LATEST/);
   assert.match(summary || '', /history not replicated/i);
@@ -244,4 +247,12 @@ test('panel edit preserves sibling drafts, layout, canvas objects and settings, 
   assert.equal(editablePanel(doc, { ...widget, id: 'deleted' }), null);
   assert.equal(editablePanel({ ...doc, widgets: [widget, widget] }, widget), null);
   assert.throws(() => panelDocument(doc, { ...widget, type: 'trend' }));
+});
+
+test('published and re-bound model fields with the same path retain independent resolution cache entries', () => {
+  const legacy = { kind: 'model_field' as const, model_id: 'model', field_path: 'total' };
+  const first = { ...legacy, point_id: 'served-one', field_id: 'origin-one' };
+  const replacement = { ...legacy, point_id: 'served-two', field_id: 'origin-two' };
+  assert.equal(new Set([legacy, first, replacement].map(sourceKey)).size, 3);
+  assert.equal(sourceKey({ ...first }), sourceKey(first));
 });

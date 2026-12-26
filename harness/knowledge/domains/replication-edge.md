@@ -101,6 +101,8 @@ Scope and revision are origin-specific. Reconcile a replacement snapshot as a un
 
 The background leader reconciles a scoped snapshot once per active Edge trust before its normal incremental cycle. The same business revision can have incomplete derived relations after an upgrade. Record the leader baseline only after an applied acknowledgement and local commit. Back off failed attempts up to 60 seconds. Signal and connection changes also require a scoped snapshot because COLLECTED_VIA links depend on both endpoints. Paused or security-suspended peers must not push a catalog.
 
+A model delta keeps its origin and authoritative resource binding. A detached model must clear the previous mapped resource. Reject out-of-scope deltas and revalidate the catalog before using a field in a dashboard or report. For restoration after an interruption, require fresh evidence for the current epoch. Old observations cannot establish a new recovery.
+
 ## Transaction ordering under concurrent Live and history
 
 - On Center, Live authorization and heartbeat access the fleet row before trust. After the TDengine wait, the history materializer reserves that origin's fleet row for its progress update, then rechecks trust and scope. Snapshot activation reserves the same fleet row before modifying the projection. Retain per-origin advisory serialization for permission changes. A peer lock alone cannot serialize Live readers.

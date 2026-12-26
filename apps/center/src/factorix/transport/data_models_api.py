@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,10 +30,15 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
         q: str | None = None,
         state: str | None = None,
         machine: str | None = None,
+        limit: int | None = Query(None, ge=1, le=200),
+        offset: int = Query(0, ge=0),
         principal: dict[str, Any] = Depends(admin),
         session: AsyncSession = Depends(db_session, scope="function"),
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         tenant_id, _actor = ids(principal)
+        if limit is not None:
+            return await DM.model_page(session, tenant_id, q=q or "", state=state or "", machine=machine or "",
+                                       offset=offset, limit=limit)
         return await DM.list_models(session, tenant_id, q=q, state=state, machine=machine)
 
     @router.post("", status_code=201)
@@ -79,7 +84,8 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
     @router.patch("/{model_id}")
     async def patch(model_id: str, body: DM.DataModelPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
-        return await DM.patch_model(session, tenant_id, actor, parse_uuid(model_id), body, correlation_id(request))
+        return await DM.patch_model(session, tenant_id, actor, parse_uuid(model_id), body, correlation_id(request),
+                                    permissions=frozenset(principal.get("permissions", ())))
 
     @router.delete("/{model_id}")
     async def delete(model_id: str, request: Request, version: int | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
@@ -87,6 +93,13 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
         from factorix.platform.permissions import require_permanent_delete
         require_permanent_delete()
         return await DM.delete_model(session, tenant_id, actor, parse_uuid(model_id), correlation_id(request), version=version)
+
+    @router.post("/{model_id}/archive")
+    async def archive(model_id: str, body: DM.ArchiveIn, request: Request,
+                      principal: dict[str, Any] = Depends(admin),
+                      session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
+        tenant_id, actor = ids(principal)
+        return await DM.archive_model(session, tenant_id, actor, parse_uuid(model_id), body, correlation_id(request))
 
     @router.post("/{model_id}/pause")
     async def pause(model_id: str, request: Request, body: DM.StateChangeIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:

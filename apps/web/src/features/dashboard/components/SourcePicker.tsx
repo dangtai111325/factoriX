@@ -1,3 +1,5 @@
+import { SharedSourcePicker } from '../../dataSources/SharedSourcePicker';
+import { InspectAction } from '../../dataSources/InspectAction';
 /**
  * Source picker of the Studio and the template role mapping: Data Collector signals from the Asset Model
  * tree and independent Data Models (`models[]` of `GET /dashboards/sources`, each listed once with its own
@@ -106,6 +108,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
   const localNavigation = useSourceNavigation();
   const { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions, queries, setQueries } = navigation ?? localNavigation;
   const query = queries[tab];
+  const [sourceBrowser,setSourceBrowser]=useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   // The first accepted kind of the target is the preferred filter (contract §4).
   const acceptKey = acceptKinds.join(',');
@@ -241,10 +244,10 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
               </span>
             )}
           </span>
-          {sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{sub}</span>}
+          {sub && <span className="block truncate text-[12px] font-normal text-[#657794]">{sub}</span>}
         </span>
         {used && <span className="text-[9px] font-bold uppercase text-[#2A82E7] shrink-0">in use</span>}
-        {it.has_last_value && <span className="text-[10px] font-mono text-[#657794] shrink-0 max-w-[70px] truncate">{formatValue(it.last_value, { unit: null })}</span>}
+        {it.has_last_value && <span className="text-[12px] tabular-nums text-[#657794] shrink-0 max-w-[70px] truncate">{formatValue(it.last_value, { unit: null })}</span>}
       </button>
     );
   };
@@ -388,6 +391,19 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
+        <button type="button" className="text-xs underline" onClick={()=>setSourceBrowser(!sourceBrowser)}>Browse source catalog</button>
+        {sourceBrowser && <SharedSourcePicker max={batch?.remaining || 1} onChoose={chosen=>{
+          const available=new Map(items.map(item=>[item.token,item]));
+          const resolved=chosen.map(source=>{
+            const token=source.kind==='signal'?source.point_id:'mod:'+source.model_id+':'+source.field_path;
+            const item=available.get(token);
+            if(!item || !kindAccepted(itemKind(item),acceptKinds) || usedTokens?.has(token))
+              throw new Error('Choose an unused source compatible with this widget binding.');
+            return item;
+          });
+          if(batch && resolved.length>1)batch.add(resolved);else onSelect(resolved[0]);
+          setSourceBrowser(false);
+        }}/>}
         <SearchInput
           value={query}
           onChange={(value) => setQueries((previous) => ({ ...previous, [tab]: value }))}
@@ -554,6 +570,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <CapabilityChip item={item} />
+          <InspectAction signalId={item.signal_id} modelId={item.model_id} path={item.field_path}/>
           {mirror && (
             <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 whitespace-nowrap">
               Read-only{origin ? ` · ${edgeDisplayName(origin)}` : ''}
@@ -570,7 +587,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
       )}
       <div className="flex items-center gap-2 text-[12px]">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
-        <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
+        <span className="tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
         <span className="text-[10px] text-[#94A3B8] ml-auto whitespace-nowrap">
           {dot.title}
           {at ? ` · ${mirror ? 'synced' : 'updated'} ${formatAge(at, now)}` : ''}

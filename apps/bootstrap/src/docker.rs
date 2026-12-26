@@ -87,6 +87,9 @@ pub struct Docker {
     mock: Option<std::sync::Arc<dyn DockerRunner + Send + Sync>>,
 }
 
+#[cfg(windows)]
+mod windows_job;
+
 pub fn process(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> Result<Output> {
     let mut child = command
         .stdout(Stdio::piped())
@@ -98,6 +101,8 @@ pub fn process(mut command: Command, input: Option<&[u8]>, timeout: Duration) ->
         })
         .spawn()
         .context("Could not start required command")?;
+    #[cfg(windows)]
+    let job = windows_job::CommandJob::attach(&child);
     let stdout = child
         .stdout
         .take()
@@ -117,7 +122,14 @@ pub fn process(mut command: Command, input: Option<&[u8]>, timeout: Duration) ->
             break status;
         }
         if start.elapsed() >= timeout {
-            let _ = child.kill();
+            // docker.exe delegates Compose to a child process on Windows.
+            #[cfg(windows)]
+            let stopped = job.as_ref().is_some_and(windows_job::CommandJob::terminate);
+            #[cfg(not(windows))]
+            let stopped = false;
+            if !stopped {
+                let _ = child.kill();
+            }
             let _ = child.wait();
             bail!("Command timed out; any Docker-side operation must be reconciled");
         }

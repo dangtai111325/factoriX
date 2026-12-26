@@ -54,7 +54,7 @@ Volume: `/data` — trong `docker-compose.yml` là volume tên `factorix-data` (
 
 ## Phiên bản PostgreSQL cho bản đóng gói
 
-Head của mã nguồn là `0030_outbox_dispatch`, sau `0028_peer_live_transport` và `0029_signal_raw_policy`.
+Head của mã nguồn là `0040_output_policy`, sau `0039_integration_metrics`, `0037_output_events` và `0038_report_jobs`.
 Kiểm tra head khi dựng bản đóng gói, đối chiếu với `distribution/clean-state-allowlist.json` và xác minh
 trên từng node. Sau nâng cấp, kiểm tra cờ Raw từng tín hiệu và chế độ truyền đã chọn của từng peer.
 Hai chỉ mục riêng cho lease hết hạn và receipt giúp giới hạn phần hàng đợi phải quét.

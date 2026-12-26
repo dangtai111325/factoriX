@@ -18,7 +18,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.websockets import WebSocketDisconnect
 
 from factorix.modules import common as common_mod
-from factorix.modules import identity
+from factorix.modules import identity, storage_designs
 from factorix.platform import permissions as P
 from factorix.platform.errors import AppError
 from factorix.platform.security import hash_token
@@ -414,6 +414,11 @@ async def test_touch_me_strict_roles_never_elevates_missing_role(monkeypatch: py
     legacy = {"admin_id": "a1", "tenant_id": "t1", "login": "admin", "email": "", "full_name": None, "locale": "en", "timezone": "UTC"}
     me = await identity.touch_me(legacy)
     assert me["role"] == "UNKNOWN" and me["permissions"] == []
+    assert me["role_label"] == "Unknown"
+    for role in P.ROLE_CATALOG:
+        user = await identity.touch_me(legacy | {"role": role})
+        assert user["role_label"] == P.ROLE_DISPLAY_NAMES[role]
+        assert user["permissions"] == P.permissions_for_role(role)
     assert P.principal_role({"role": "admin"}) is None
 
     admin = legacy | {"role": "ADMINISTRATOR"}
@@ -568,7 +573,7 @@ def test_rbac_migration_is_single_head_and_round_trip_sane() -> None:
         migrations[values["revision"]] = values
     parents = {item["down_revision"] for item in migrations.values()}
     heads = [rev for rev in migrations if rev not in parents]
-    assert heads == ["0030_outbox_dispatch"]
+    assert heads == ["0040_output_policy"]
     assert all(len(rev) <= 32 for rev in migrations)
     assert migrations["0027_rbac_roles"]["down_revision"] == "0026_archive_retention"
     source = (versions / "0027_rbac_roles.py").read_text(encoding="utf-8")
@@ -1041,6 +1046,24 @@ def _client(monkeypatch: pytest.MonkeyPatch, role: str) -> _ClientContext:
     ("method", "path", "body"),
     [
         ("DELETE", "/api/v1/connections/{id}", None),
+        ("PATCH", "/api/v1/connections/{id}", {}),
+        ("POST", "/api/v1/connections/{id}/tests", {}),
+        ("POST", "/api/v1/connections/{id}/capture", {}),
+        ("POST", "/api/v1/jobs", {"connection_id": str(uuid4())}),
+        ("PATCH", "/api/v1/jobs/{id}", {"version": 1}),
+        ("POST", "/api/v1/signals/bulk", {}),
+        ("PATCH", "/api/v1/signals/{id}", {"version": 1}),
+        ("POST", "/api/v1/signals/bulk-address", {}),
+        ("POST", "/api/v1/signals/bulk-properties", {}),
+        ("POST", "/api/v1/signals/bulk-action", {}),
+        ("POST", "/api/v1/resources", {}),
+        ("PATCH", "/api/v1/resources/{id}", {}),
+        ("POST", "/api/v1/data-models", {}),
+        ("PATCH", "/api/v1/data-models/{id}", {}),
+        ("POST", "/api/v1/data-models/{id}/pause", None),
+        ("POST", "/api/v1/fleet/edges/{id}/pause", None),
+        ("PATCH", "/api/v1/sync/sharing", {"export_scope": {}}),
+        ("POST", "/api/v1/sync/run-once", None),
         ("POST", "/api/v1/resources/{id}/archive", None),
         ("DELETE", "/api/v1/signals/{id}", None),
         ("DELETE", "/api/v1/dashboards/{id}", None),
@@ -1064,6 +1087,39 @@ async def test_viewer_denied_representative_mutations(
         response = await client.request(method, resolved, **kwargs)
     assert response.status_code == 403, response.text
     assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_viewer_polling_stale_commissioning_job_is_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    job_id = uuid4()
+
+    async def stale_job(*_args, **_kwargs):
+        return {"id": job_id, "connection_id": uuid4(), "status": "RUNNING",
+                "started_at": datetime.now(timezone.utc) - timedelta(minutes=5)}
+
+    async def reject_write(*_args, **_kwargs):
+        pytest.fail("Polling a commissioning job must never update it")
+
+    monkeypatch.setattr(connections_router, "fetch_one", stale_job)
+    monkeypatch.setattr(connections_router, "execute", reject_write)
+    async with _client(monkeypatch, P.VIEWER) as client:
+        response = await client.get(f"/api/v1/commissioning/{job_id}")
+    assert response.status_code == 200
+    assert response.json()["status"] == "RUNNING"
+
+
+@pytest.mark.parametrize(("role", "persist"), [(P.VIEWER, False), (P.OPERATOR, False),
+                                                (P.ENGINEER, True), (P.ADMINISTRATOR, True)])
+async def test_storage_validation_persists_only_for_writers(monkeypatch, role, persist) -> None:
+    async def validate(*_args, **kwargs):
+        assert kwargs["persist_result"] is persist
+        return {"valid": True}
+
+    monkeypatch.setattr(storage_designs, "validate_design", validate)
+    async with _client(monkeypatch, role) as client:
+        response = await client.post(f"/api/v1/storage/designs/{uuid4()}/validate", json={},
+                                     headers={"x-csrf-token": CSRF})
+    assert response.status_code == 200
+    assert response.json()["valid"] is True
 
 
 async def test_viewer_reads_metadata_and_auditor_only_reads_audit(monkeypatch: pytest.MonkeyPatch) -> None:

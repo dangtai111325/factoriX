@@ -2,6 +2,8 @@
 
 The dashboard document: widgets, bindings to signals or model fields, layout, theming, validation, revisions and publication.
 
+The registry has 50 widgets. Alarm summary uses the scoped incident counts shared with the console bell and needs no data binding. Check the published field identity and current source permission together when opening a published dashboard.
+
 ## What it owns
 
 - The document model, source kinds and the depth limits on grouping.

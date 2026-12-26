@@ -343,6 +343,7 @@
       "apps/center/src/factorix/domain/rules.py",
       "apps/center/src/factorix/domain/formula.py",
       "apps/center/src/factorix/modules/data_models.py",
+      "apps/center/src/factorix/modules/data_model_impact.py",
       "apps/center/src/factorix/modules/models_engine.py",
       "apps/center/src/factorix/transport/data_models_api.py",
       "apps/center/migrations/versions/0007_data_model_v2.py",
@@ -356,6 +357,7 @@
       "apps/center/src/factorix/domain/body.py",
       "apps/center/src/factorix/domain/rules.py",
       "apps/center/src/factorix/modules/data_models.py",
+      "apps/center/src/factorix/modules/data_model_impact.py",
       "apps/center/src/factorix/modules/models_engine.py",
       "apps/center/src/factorix/transport/data_models_api.py"
     ],
@@ -528,7 +530,7 @@
   },
   {
     "id": "auth-session",
-    "title": "Single-admin authentication, sessions, CSRF and password policy",
+    "title": "Role-based human authentication, sessions, CSRF and password policy",
     "paths": [
       "apps/center/src/factorix/modules/identity.py",
       "apps/center/src/factorix/platform/security.py",
@@ -536,22 +538,27 @@
       "apps/center/src/factorix/transport/http/routers/auth.py",
       "apps/center/src/factorix/transport/http/deps.py",
       "apps/web/src/features/auth/**",
-      "apps/center/src/factorix/transport/http/routers/audit.py"
+      "apps/center/src/factorix/transport/http/routers/audit.py",
+      "apps/center/src/factorix/platform/permissions.py",
+      "apps/center/migrations/versions/0027_rbac_roles.py"
     ],
     "entrypoints": [
       "apps/center/src/factorix/modules/identity.py",
       "apps/center/src/factorix/platform/security.py",
       "apps/center/src/factorix/transport/http/routers/auth.py",
       "apps/center/src/factorix/transport/http/deps.py",
-      "apps/center/src/factorix/domain/passwords.py"
+      "apps/center/src/factorix/domain/passwords.py",
+      "apps/center/src/factorix/platform/permissions.py"
     ],
     "tests": [
       "apps/center/tests/unit/test_auth_sessions.py",
       "apps/center/tests/unit/test_auth_status_boot_and_static_gzip.py",
       "apps/center/tests/unit/test_gate.py",
-      "apps/center/tests/unit/test_safety_guards.py"
+      "apps/center/tests/unit/test_safety_guards.py",
+      "apps/center/tests/unit/test_authorization_and_audit.py",
+      "apps/center/tests/unit/test_admin_audit_search.py"
     ],
-    "summary": "One active administrator per appliance. Login hashes the password with Argon2 (`platform/security.py`), stores a hashed session token and CSRF token in `sessions`, and sets the `fx_session` / `fx_csrf` cookies; every admin-protected request resolves the principal, and methods outside GET, HEAD and OPTIONS additionally compare the `X-CSRF-Token` header (`assert_csrf`) before the router body runs. Bootstrap of the first admin, throttled logins, the password-reset code flow and the permanently retired `revert-to-zero` live behind the auth router.",
+    "summary": "First-run bootstrap creates an Administrator. Installations support multiple named accounts with five fixed roles. Cookie sessions resolve current account state and permissions; cookie-authenticated mutations require CSRF validation. Integration credentials belong to a separate application principal.",
     "aliases": [
       "auth",
       "csrf",
@@ -1048,7 +1055,7 @@
     "tests": [
       "tests/release/test_release_builder.py"
     ],
-    "summary": "Demo V1 installer-only: harness/runbooks/installer-release.md and COMMERCIALIZATION_BACKLOG.md define current build, installation, verification and deferred work. tools.release builds from exact clean committed VPS source with dedicated Buildx, official pinned dependencies and strict ZIP inventory/manifest checks. Linux acceptance promotes the canonical app-only ZIP; tools.release.owner build from native Windows transfers and verifies it, exporting two byte-identical platform names with checksums and commit metadata. Native Windows acceptance and real browser flows are independent evidence. No updater IPC, Agent, signing, GHCR or metadata required for this demo; the OTA implementation and contracts remain under the historical OTA runbook."
+    "summary": "Build the online installer from a clean VPS commit with pinned dependencies. Verify the app-only ZIP, manifest and checksum aliases. Linux installation and native Windows acceptance require separate evidence. OTA-capable media include a channel-pinned trust root and Agent. Application updates require the same schema. Follow the installer and OTA runbooks for signing, distribution and recovery. Historical installer-only packages require their original media for repair."
   },
   {
     "id": "deployment-configuration",
@@ -1076,5 +1083,267 @@
       "tests/distribution/test_distribution_contracts.py"
     ],
     "summary": "Installation settings schema v1 accepts the access modes `local_only`, `lan_https` and `lan_http_advanced`; the two LAN modes require `lan_host` and `lan_ip`, and the advanced HTTP mode additionally requires `allow_lan_http_demo_ack` to be true, the typed acknowledgement that demo traffic is unencrypted. Defaults are local-only access, restart `unless-stopped`, HTTP 8080-8179 and HTTPS 8443-8542. In the distribution template only the app service publishes ports; PostgreSQL, RabbitMQ and TDengine stay on the project network. `ports::allocate` skips ports already published to the Docker daemon, never returns an excluded or unsafe port and reports exhaustion instead of leaving the configured range, and `network::allocate` picks a private /24 outside existing Docker subnets and host routes and refuses to move a recorded subnet silently. Reference to the running deployment: `docker-compose.yml` still publishes the three data services, but bound to `127.0.0.1` only. Tests: inline unit tests for the allocators; no Python contract test yet."
+  },
+  {
+    "id": "integration-access",
+    "title": "Application credentials, exact grants and Edge onward consent",
+    "paths": [
+      "apps/center/src/factorix/application/integration_access/*.py",
+      "apps/center/src/factorix/application/replication/*export*.py",
+      "apps/center/src/factorix/application/replication/model_*consent.py",
+      "apps/center/src/factorix/transport/http/routers/integrations*.py",
+      "apps/web/src/features/integrations/*Consent.tsx",
+      "apps/center/src/factorix/transport/http/integration_transport.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/transport/http/routers/integrations.py",
+      "apps/center/src/factorix/application/integration_access/service.py",
+      "apps/center/src/factorix/application/replication/external_export.py",
+      "apps/center/src/factorix/transport/http/routers/integrations_consent.py",
+      "apps/web/src/features/integrations/EdgeExportConsent.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_integration_access.py",
+      "apps/center/tests/unit/test_integration_admin_http.py",
+      "apps/center/tests/integration/test_integration_credentials.py",
+      "apps/center/tests/integration/test_data_api_signal_catalog.py",
+      "apps/center/tests/integration/test_data_api_model_identity.py",
+      "apps/web/tests/edgeExportBatch.test.ts"
+    ],
+    "summary": "Each enabled application has scoped grants and revocable credentials. Edge ownership, current pairing policy, epoch and model schema govern onward export at Center. Result-only consent is specific to the receiving model field and revision.",
+    "aliases": [
+      "application key",
+      "API key",
+      "onward export",
+      "grant",
+      "phân quyền ứng dụng",
+      "cho phép xuất",
+      "result-only",
+      "batch consent"
+    ]
+  },
+  {
+    "id": "integration-data-api",
+    "title": "Public v1 Data API, Explorer, history and stream",
+    "paths": [
+      "apps/center/src/factorix/application/data_api/*.py",
+      "apps/center/src/factorix/transport/http/data_api_v1/*.py",
+      "apps/web/src/features/integrations/*Browser.tsx",
+      "apps/web/src/features/integrations/*xplorer*.ts*",
+      "apps/web/src/features/integrations/StreamGuide.tsx"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/transport/http/data_api_v1/__init__.py",
+      "apps/center/src/factorix/transport/http/data_api_v1/stream.py",
+      "apps/center/src/factorix/application/data_api/points.py",
+      "apps/center/src/factorix/application/data_api/history.py",
+      "apps/web/src/features/integrations/ExplorerPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_data_api_contract_http.py",
+      "apps/center/tests/unit/test_data_api_history.py",
+      "apps/center/tests/unit/test_data_api_stream.py",
+      "apps/center/tests/unit/test_data_api_admission.py",
+      "apps/center/tests/unit/test_external_reports.py",
+      "apps/center/tests/integration/test_integration_data_http.py",
+      "apps/center/tests/integration/test_external_report_download.py",
+      "apps/web/tests/explorerHistory.test.ts",
+      "apps/web/tests/explorerExamples.test.ts"
+    ],
+    "summary": "Public discovery and OpenAPI describe v1. Scoped reads project points, topology, models, dashboards, alarms, reports and monitoring. Application-bound cursors, quality, measured ages, history modes and WebSocket subscriptions preserve source identity. Console Explorer dispatches JSON reads as the selected app.",
+    "aliases": [
+      "public API",
+      "API Explorer",
+      "API tích hợp",
+      "WebSocket tích hợp",
+      "model field history",
+      "external report download",
+      "points latest"
+    ]
+  },
+  {
+    "id": "integration-outputs",
+    "title": "MQTT and webhook output delivery and integration metrics",
+    "paths": [
+      "apps/center/src/factorix/application/integration_outputs/*.py",
+      "apps/center/src/factorix/application/integration_metrics.py",
+      "apps/center/src/factorix/transport/http/routers/integration_outputs.py",
+      "apps/center/src/factorix/transport/http/routers/integration_metrics.py",
+      "apps/web/src/features/integrations/Output*.tsx",
+      "apps/web/src/features/integrations/IntegrationMetricsCard.tsx",
+      "apps/center/src/factorix/transport/http/integration_metrics.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/transport/http/routers/integration_outputs.py",
+      "apps/center/src/factorix/application/integration_outputs/worker.py",
+      "apps/center/src/factorix/application/integration_outputs/transport.py",
+      "apps/center/src/factorix/application/integration_outputs/events.py",
+      "apps/center/src/factorix/application/integration_metrics.py",
+      "apps/web/src/features/integrations/OutputsPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_integration_outputs.py",
+      "apps/center/tests/unit/test_output_acceptance_transport.py",
+      "apps/center/tests/unit/test_integration_metrics.py",
+      "apps/center/tests/integration/test_integration_outputs.py",
+      "apps/center/tests/integration/test_output_acceptance_delivery.py",
+      "apps/center/tests/integration/test_integration_metrics.py"
+    ],
+    "summary": "Scoped MQTT and HTTPS delivery, durable events, best-effort telemetry, change thresholds and webhook key rotation. Distinguish unique events, delivery attempts, retries and broker acknowledgement.",
+    "aliases": [
+      "webhook",
+      "MQTT output",
+      "outbox retry",
+      "đích nhận",
+      "delivery attempts",
+      "integration metrics"
+    ]
+  },
+  {
+    "id": "alarm-management",
+    "title": "Owner alarm rules, incidents, acknowledgements and replicated events",
+    "paths": [
+      "apps/center/src/factorix/application/alarms/*.py",
+      "apps/center/src/factorix/transport/http/routers/alarms.py",
+      "apps/web/src/features/alarms/*.tsx",
+      "apps/web/src/features/alarms/*.ts"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/transport/http/routers/alarms.py",
+      "apps/center/src/factorix/application/alarms/evaluator.py",
+      "apps/center/src/factorix/application/alarms/worker.py",
+      "apps/center/src/factorix/application/alarms/replication.py",
+      "apps/web/src/features/alarms/AlarmPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_alarm_evaluator.py",
+      "apps/center/tests/unit/test_fleet_optional_transfer.py",
+      "apps/center/tests/integration/test_alarm_lifecycle.py",
+      "apps/center/tests/integration/test_alarm_counts.py",
+      "apps/web/tests/alarmRuleModel.test.ts"
+    ],
+    "summary": "Owner-side rules, source quality, epoch, ACK and clear lifecycle. Replication preserves the origin. Alarm summary counts follow the same scope in the bell and dashboard. Public reads require app and source grants.",
+    "aliases": [
+      "alarm rules",
+      "acknowledge",
+      "incident",
+      "cảnh báo",
+      "xác nhận cảnh báo",
+      "alarm journal",
+      "hysteresis"
+    ]
+  },
+  {
+    "id": "report-jobs",
+    "title": "Report definitions, historical computation, schedules and private artifacts",
+    "paths": [
+      "apps/center/src/factorix/application/reports/*.py",
+      "apps/center/src/factorix/application/data_api/reports.py",
+      "apps/center/src/factorix/transport/http/routers/reports.py",
+      "apps/web/src/features/reports/*.tsx",
+      "apps/web/src/features/reports/*.ts"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/transport/http/routers/reports.py",
+      "apps/center/src/factorix/application/reports/catalog.py",
+      "apps/center/src/factorix/application/reports/calculations.py",
+      "apps/center/src/factorix/application/reports/engine.py",
+      "apps/center/src/factorix/application/reports/jobs.py",
+      "apps/center/src/factorix/application/reports/worker.py",
+      "apps/web/src/features/reports/ReportsPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_report_calculations.py",
+      "apps/center/tests/unit/test_report_render.py",
+      "apps/center/tests/unit/test_external_reports.py",
+      "apps/center/tests/integration/test_reports.py",
+      "apps/center/tests/integration/test_report_acceptance.py",
+      "apps/center/tests/integration/test_external_report_download.py",
+      "apps/web/tests/reportModel.test.ts"
+    ],
+    "summary": "Versioned templates, shifts, scoped history, combined ratios, schedules, leased runs and private artifacts. Check current grants and disk pressure before publication. External downloads require current access to the run and inputs.",
+    "aliases": [
+      "báo cáo",
+      "ca sản xuất",
+      "report scheduler",
+      "report template",
+      "report run",
+      "PDF report",
+      "report downloads"
+    ]
+  },
+  {
+    "id": "operator-sources",
+    "title": "Shared operator source lookup, Data Inspector and Knowledge Graph",
+    "paths": [
+      "apps/center/src/factorix/application/data_sources.py",
+      "apps/center/src/factorix/transport/http/routers/graph.py",
+      "apps/web/src/features/dataSources/*.tsx",
+      "apps/web/src/features/dataSources/*.ts",
+      "apps/web/src/pages/04_KnowledgeGraph/*"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/data_sources.py",
+      "apps/center/src/factorix/transport/http/routers/graph.py",
+      "apps/web/src/features/dataSources/SharedSourcePicker.tsx",
+      "apps/web/src/features/dataSources/SourceInspector.tsx",
+      "apps/web/src/pages/04_KnowledgeGraph/KnowledgeGraphPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_source_evaluation_explanation.py",
+      "apps/center/tests/integration/test_operator_source_inspector.py",
+      "apps/center/tests/integration/test_data_api_model_identity.py",
+      "apps/web/tests/assetView.test.ts",
+      "apps/web/tests/sourceSelection.test.ts"
+    ],
+    "summary": "UUID-keyset search and save-time re-resolution, committed model evidence and permission-filtered source details. Knowledge Graph shows all visible assets, expands signal groups on demand and locates a signal by serving ID.",
+    "aliases": [
+      "source picker",
+      "data inspector",
+      "formula inspector",
+      "knowledge graph",
+      "impact",
+      "nguồn dữ liệu",
+      "đồ thị",
+      "giải thích công thức"
+    ]
+  },
+  {
+    "id": "operator-administration",
+    "title": "Role-based console, account management, audit and system health",
+    "paths": [
+      "apps/center/src/factorix/platform/permissions.py",
+      "apps/center/src/factorix/transport/http/routers/auth.py",
+      "apps/center/src/factorix/transport/http/routers/audit.py",
+      "apps/center/src/factorix/transport/http/routers/system_health.py",
+      "apps/center/src/factorix/application/browser_trace.py",
+      "apps/web/src/features/administration/*.ts*"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/platform/permissions.py",
+      "apps/center/src/factorix/transport/http/routers/auth.py",
+      "apps/center/src/factorix/transport/http/routers/audit.py",
+      "apps/center/src/factorix/transport/http/routers/system_health.py",
+      "apps/web/src/features/administration/UsersPage.tsx",
+      "apps/web/src/features/administration/SystemSettingsPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_authorization_and_audit.py",
+      "apps/center/tests/unit/test_admin_audit_search.py",
+      "apps/center/tests/unit/test_system_health.py",
+      "apps/center/tests/unit/test_browser_trace.py"
+    ],
+    "summary": "Five fixed human roles map to server-enforced route permissions. Administrators manage users and appliance settings; audit and health pages project only authorized diagnostics. Opt-in browser tracing has explicit measurement boundaries.",
+    "aliases": [
+      "users roles",
+      "system health",
+      "audit log",
+      "browser trace",
+      "quản trị",
+      "người dùng",
+      "RBAC",
+      "phân quyền",
+      "system settings"
+    ]
   }
 ]

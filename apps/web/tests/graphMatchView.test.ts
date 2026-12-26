@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { graphMatchView } from '../src/pages/04_KnowledgeGraph/graphMatchView';
+import { assetViewport, graphMatchView } from '../src/pages/04_KnowledgeGraph/graphMatchView';
 
 const resource = { id: 'edge-02-sl-401' };
 const group = { id: 'telemetry-edge-02-sl-401' };
@@ -18,4 +18,16 @@ test('graph search keeps a nearby group only for the matched origin', () => {
   assert.deepEqual(graphMatchView(resource.id, adjacent, 1100, 558).nodes, [resource, group]);
   assert.deepEqual(graphMatchView(resource.id, null, 1100, 558).nodes, [resource]);
   assert.deepEqual(graphMatchView(resource.id, adjacent, 0, 0).nodes, [resource]);
+});
+
+test('large trees open at a readable asset while small trees fit and distant targets remain visible', () => {
+  const asset = { x: 320, y: 3700, width: 220, height: 90 };
+  for (const width of [350, 1100, 1568]) {
+    const viewport = assetViewport({ x: 0, y: 0, width: 2400, height: 8300 }, asset, width, 718);
+    assert.ok(viewport.zoom >= 0.8);
+    assert.ok(viewport.x + asset.x * viewport.zoom >= 0);
+    assert.ok(viewport.x + (asset.x + asset.width) * viewport.zoom <= width);
+    assert.equal(viewport.y + (asset.y + asset.height / 2) * viewport.zoom, 359);
+  }
+  assert.equal(assetViewport(asset, asset, 1100, 718).zoom, 1);
 });
