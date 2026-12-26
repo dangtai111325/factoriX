@@ -25,6 +25,7 @@ type Peer = {
   latest_at?: Stamp; history_at?: Stamp; catalog_revision?: number; desired_revision?: number;
   applied_revision?: number; last_sync_at?: Stamp;
 };
+type FreshnessSample = { sampled: number; truncated: boolean; states: Record<string, number> };
 type Health = {
   at: string; installation_id: string; role: string; version: Stamp; build: Stamp; protocol: number[];
   host: { cpu_percent: Measure; cpu?: Cpu | null; memory: Capacity | null; disk: Capacity | null; process_uptime_s: number };
@@ -33,7 +34,8 @@ type Health = {
   collector: { processes: Record<string, { state: string; last_heartbeat: Stamp; report: Stamp }>;
     pending: Measure; ingest_per_minute: Measure };
   connections: { items: Connection[]; truncated: boolean };
-  freshness: { sampled: number; truncated: boolean; states: Record<string, number> };
+  freshness: FreshnessSample;
+  replica_freshness?: FreshnessSample | null;
   peers: Peer[]; alarm: { enabled: number; next_due: Stamp; state: string };
   storage: { postgres_groups: Record<string, Measure>; retention_days: Record<string, number> };
   integration: {
@@ -181,6 +183,11 @@ function HealthContent() {
       <Card title="Signal freshness" subtitle={health.freshness.sampled + ' local signals measured' + (health.freshness.truncated ? ' · limited sample' : '')}>
         <Facts rows={Object.entries(health.freshness.states)} />
       </Card>
+      {health.role === 'CENTER' && health.replica_freshness && (
+        <Card title="Edge signal freshness" subtitle={health.replica_freshness.sampled + ' shared signals measured' + (health.replica_freshness.truncated ? ' · limited sample' : '')}>
+          <Facts rows={Object.entries(health.replica_freshness.states)} />
+        </Card>
+      )}
       <Card title="Connections">
         {health.connections.truncated && <p role="status">Showing the first 200 connections.</p>}
         {!health.connections.items.length && <p>No local connections.</p>}

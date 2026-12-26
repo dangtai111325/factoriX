@@ -60,6 +60,14 @@ def _limit_state(row: dict) -> str:
     return state if state in ("LIMITED", "UNLIMITED", "UNKNOWN") else "UNKNOWN"
 
 
+def _freshness_summary(sample: dict) -> dict:
+    return {
+        **_numbers(sample, ("sampled",)),
+        "truncated": sample["truncated"] is True,
+        "states": _numbers(sample["states"], ("FRESH", "STALE", "DELAYED", "NO_DATA", "UNKNOWN")),
+    }
+
+
 def _bundle(health: dict, request_id: UUID) -> dict:
     """Rebuild a narrow export. Unknown fields and arbitrary strings never pass through."""
     host, traffic = health["host"], health["integration"]
@@ -108,11 +116,8 @@ def _bundle(health: dict, request_id: UUID) -> dict:
         },
         "connections": [{"state": _state(row), **_numbers(row, ("active_bindings", "last_success_at", "live_lag_ms"))}
                         for row in health["connections"]["items"]],
-        "freshness": {
-            **_numbers(health["freshness"], ("sampled",)),
-            "truncated": health["freshness"]["truncated"] is True,
-            "states": _numbers(health["freshness"]["states"], ("FRESH", "STALE", "DELAYED", "NO_DATA", "UNKNOWN")),
-        },
+        "freshness": _freshness_summary(health["freshness"]),
+        "replica_freshness": _freshness_summary(health["replica_freshness"]) if health.get("replica_freshness") else None,
         "peers": [{"state": _state(row), **_numbers(row, (
             "heartbeat", "pending_bytes", "catalog_revision", "latest_at", "history_at",
         ))} for row in health["peers"]],

@@ -19,6 +19,7 @@ from factorix.application.health import broker_depth
 from factorix.application.health.health_service import collector_report_state
 from factorix.application.integration_metrics import snapshot
 from factorix.application.live.latest_api import latest_states
+from factorix.application.replication.adapters import load_replica_latest_states
 from factorix.application.replication.capture import sync_quota_bytes
 from factorix.domain.health import effective_connection_health, heartbeat_fresh
 from factorix.modules.common import fetch_all, fetch_one
@@ -208,6 +209,35 @@ async def _connections(session: AsyncSession, tenant: UUID, collector: dict, now
     return {"items": items, "truncated": len(rows) > _MAX_CONNECTIONS}
 
 
+def _count_freshness(states: Counter, rows: list[dict]) -> None:
+    for row in rows:
+        value = row.get("freshness")
+        states[value if value in {"STALE", "FRESH", "DELAYED", "NO_DATA"} else "UNKNOWN"] += 1
+
+
+async def _replica_freshness(session: AsyncSession, tenant: UUID) -> dict:
+    """Use the same visibility and WAN freshness decisions as the Center signal inspector.
+
+    Limit candidates before projection. A withdrawn grant must disappear, never
+    increment UNKNOWN or expose a hidden signal through the measured total.
+    """
+    candidates = await fetch_all(session, """
+        SELECT s.center_id FROM replica_signals s
+        JOIN fleet_installations f ON f.tenant_id=s.tenant_id
+          AND f.origin_installation_id=s.origin_installation_id
+        WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND s.accessible
+          AND f.enrollment_state='CONFIRMED' AND f.revoked_at IS NULL
+        ORDER BY s.center_id LIMIT :limit
+    """, {"tenant": tenant, "limit": _MAX_SIGNALS + 1})
+    ids = [row["center_id"] for row in candidates[:_MAX_SIGNALS]]
+    states = Counter()
+    at = datetime.now(timezone.utc)
+    for index in range(0, len(ids), 200):
+        visible = await load_replica_latest_states(session, tenant, ids[index:index + 200], now=at)
+        _count_freshness(states, visible)
+    return {"sampled": sum(states.values()), "truncated": len(candidates) > _MAX_SIGNALS, "states": dict(states)}
+
+
 async def _freshness(session: AsyncSession, tenant: UUID) -> dict:
     active = await fetch_all(session, """
         SELECT id FROM signal_definitions WHERE tenant_id=:tenant AND status='ACTIVE'
@@ -217,9 +247,7 @@ async def _freshness(session: AsyncSession, tenant: UUID) -> dict:
     states = Counter()
     for index in range(0, len(ids), 200):
         rows = await latest_states(session, tenant, ids[index:index + 200])
-        for row in rows:
-            value = row.get("freshness")
-            states[value if value in {"STALE", "FRESH", "DELAYED", "NO_DATA"} else "UNKNOWN"] += 1
+        _count_freshness(states, rows)
     states["UNKNOWN"] += max(0, len(ids) - sum(states.values()))
     return {"sampled": len(ids), "truncated": len(active) > _MAX_SIGNALS, "states": dict(states)}
 
@@ -298,6 +326,7 @@ async def system_health(session: AsyncSession, tenant: UUID, minutes: int) -> di
     collector = await _collector(session, tenant, now)
     connections = await _connections(session, tenant, collector, now)
     freshness = await _freshness(session, tenant)
+    replicas = await _replica_freshness(session, tenant) if identity["role"] == "CENTER" else None
     peers = await _peers(session, tenant, identity["role"])
     groups = await _storage(session)
     integration = await snapshot(session, tenant, identity["installation_id"], minutes)
@@ -313,7 +342,7 @@ async def system_health(session: AsyncSession, tenant: UUID, minutes: int) -> di
         "protocol": [PROTOCOL_MIN, PROTOCOL_MAX], "host": host,
         "postgres": {"state": "HEALTHY", "bytes": identity["database_bytes"]},
         "historian": historian, "broker": _broker(), "collector": collector, "connections": connections,
-        "freshness": freshness, "peers": peers, "alarm": alarm,
+        "freshness": freshness, "replica_freshness": replicas, "peers": peers, "alarm": alarm,
         "storage": {"postgres_groups": groups, "retention_days": {"delivery": 7, "metrics": 7}},
         "integration": integration,
     }

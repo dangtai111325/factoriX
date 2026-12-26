@@ -38,7 +38,12 @@ async def test_system_health_on_both_installation_roles(monkeypatch):
                 assert result["role"] == role and result["installation_id"] == installation
                 assert result["postgres"]["bytes"] > 0 and result["storage"]["postgres_groups"]["delivery"] > 0
                 assert result["freshness"]["sampled"] == 0 and result["peers"] == []
-                assert _bundle(result, uuid4())["window"]["minutes"] == 15
+                bundle = _bundle(result, uuid4())
+                assert bundle["window"]["minutes"] == 15
+                if role == "EDGE":
+                    assert result["replica_freshness"] is bundle["replica_freshness"] is None
+                else:
+                    assert result["replica_freshness"]["sampled"] == bundle["replica_freshness"]["sampled"] == 0
             await session.rollback()
     finally:
         await engine.dispose()

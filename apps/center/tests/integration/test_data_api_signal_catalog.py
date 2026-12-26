@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from factorix.application.data_api.assets import AssetReader
+from factorix.application.health.system import _replica_freshness
 from factorix.application.data_api.signal_reader import SignalReader
 from factorix.application.data_api.signal_catalog import _CATALOG
 from factorix.application.integration_access.contracts import Application, Grant, Scope
@@ -86,6 +87,13 @@ async def test_grants_require_both_current_peer_policy_and_external_export():
                        jsonb_build_object('external_export',jsonb_build_object('version',1,'revision',7,'scope_revision',1,
                        'epoch',2,'policy_revision',1,'key_version',1,'trust_id',CAST(CAST(:trust AS uuid) AS text))) WHERE id=:fleet""")
             assert await reader.grants_available(scope.grants)
+            assert await _replica_freshness(session, p["tenant"]) == {
+                "sampled": 1, "truncated": False, "states": {"NO_DATA": 1},
+            }
+            async with session.begin_nested() as tx:
+                await run("UPDATE replica_signals SET accessible=false WHERE center_id=:mapped_signal")
+                assert (await _replica_freshness(session, p["tenant"]))["sampled"] == 0
+                await tx.rollback()
             # Peer proof must be evaluated once per statement, not once per signal/join iteration.
             plan = (await run("EXPLAIN (FORMAT JSON) " + _CATALOG, installation=p["inst"], ids=[p["mapped_signal"]],
                               after=None, origin=None, asset=None, q="", limit=1,

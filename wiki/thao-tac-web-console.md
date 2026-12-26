@@ -104,6 +104,12 @@ Trong Administration, mở Users & Roles để xem tài khoản và quyền củ
 
 Audit Log hỗ trợ lọc theo thời gian và sự kiện. Chi tiết hiển thị bản tóm tắt giới hạn, tránh đưa mật khẩu, khóa truy cập và nội dung nhạy cảm vào ghi chú. Dùng System Settings để xem múi giờ của installation và thông tin hệ thống. Trong Administration → Health, đối chiếu phiên bản, mã build và thời gian đo. Khi không có bằng chứng, chỉ số hiển thị Unknown. Mức dùng đĩa từ 80% là cảnh báo, từ 95% là nghiêm trọng. Khi tải chẩn đoán, kiểm tra khoảng thời gian và đối chiếu request ID của tệp với sự kiện `SYSTEM_DIAGNOSTICS_DOWNLOADED`. Tệp JSON chỉ chứa metadata và số đo được phép.
 
+### Độ mới của tín hiệu
+
+Trong **Administration → System Health**, thẻ **Signal freshness** đếm tín hiệu cục bộ. Khi Center chỉ nhận dữ liệu từ Edge, số cục bộ có thể bằng 0. Xem thêm **Edge signal freshness** để biết số tín hiệu chia sẻ mà Center có thể đọc. Mỗi nhóm lấy mẫu tối đa 2.000 tín hiệu. Khi có nhãn *limited sample*, số hiển thị chỉ đại diện cho mẫu.
+
+Khi mất liên lạc, giá trị cuối có thể vẫn còn trên màn hình. Kiểm tra trạng thái **STALE** và thời điểm đọc cuối trước khi dùng số liệu. **NO_DATA** nghĩa là chưa có quan sát. Để đối chiếu, mở **Signals**, chọn đúng nhà máy, sau đó xem trạng thái kết nối trong **Edge Instances**.
+
 ### Cảnh báo
 
 Alarms hiển thị sự cố đang hoạt động và các sự cố đã hết điều kiện nhưng còn chờ ACK. Mở chi tiết để xem nguồn, chất lượng, thời điểm, diễn biến và ghi chú. ACK ghi người thực hiện và không tự xóa điều kiện cảnh báo. Rules cho phép người có quyền chỉnh quy tắc tại installation sở hữu. Dùng Preview với mẫu thử trước khi lưu và nhập lý do khi thay đổi quy tắc đang có sự cố. Lịch sử giữ thời điểm phát sinh và thời điểm nhận riêng biệt.
