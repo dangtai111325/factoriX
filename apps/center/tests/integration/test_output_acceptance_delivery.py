@@ -1,0 +1,532 @@
+"""D/E acceptance against the durable queue. Only isolated PostgreSQL and synthetic receivers."""
+
+import asyncio
+import errno
+import hashlib
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from factorix.application.integration_access import Grant, Scope
+from factorix.application.integration_outputs import service, worker
+from factorix.application.integration_access.postgres import access_for_admin
+from factorix.application.integration_metrics import Metrics
+from factorix.application.data_api import signal_reader
+from factorix.application.reports import catalog, definitions, engine as report_engine, jobs, worker as reports
+from factorix.application.reports.calculations import Reading
+from factorix.application.reports.contracts import Period, Template, TemplateEdit
+from factorix.transport.http import integration_metrics as middleware
+from factorix.transport.http.data_api_v1 import public_api
+from factorix.transport.http.deps import db_session
+from factorix.application.integration_outputs.contracts import OutputInput, OutputState
+from factorix.application.integration_outputs.transport import Result
+from factorix.platform.errors import AppError
+
+
+@pytest_asyncio.fixture
+async def lab(monkeypatch):
+    engine = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
+    monkeypatch.setattr(service, "resolve", AsyncMock(return_value="192.0.2.1"))
+    tenant, node, asset_type, asset, point = (uuid4() for _ in range(5))
+    params = dict(tenant=tenant, node=node, asset_type=asset_type, asset=asset, point=point, code=tenant.hex[:12])
+    async with engine.connect() as conn:
+        transaction = await conn.begin()
+        try:
+            for sql in (
+                """INSERT INTO installation_profile(singleton_id,installation_id,role,display_name)
+                VALUES(1,:node,'EDGE','Synthetic') ON CONFLICT(singleton_id) DO UPDATE
+                SET installation_id=excluded.installation_id,role='EDGE'""",
+                "INSERT INTO tenants(id,code,display_name,created_at) VALUES(:tenant,:code,'Synthetic',now())",
+                "INSERT INTO resource_types(id,tenant_id,key,name,category) VALUES(:asset_type,:tenant,'machine','Machine','ASSET')",
+                """INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at)
+                VALUES(:asset,:tenant,:asset_type,'machine','Machine',now(),now())""",
+                """INSERT INTO signal_definitions(id,tenant_id,resource_id,key,display_name,data_type,category,
+                status,version,created_at,updated_at) VALUES(:point,:tenant,:asset,'temp','Temperature',
+                'float64','COLLECTED','ACTIVE',1,now(),now())""",
+            ):
+                await conn.execute(text(sql), params)
+            actor = uuid4()
+            await conn.execute(text('''INSERT INTO admin_accounts(id,tenant_id,login,email,password_hash,full_name,role,created_at)
+                VALUES(:actor,:tenant,:code,:email,'synthetic-unused','Fixture','ADMINISTRATOR',now())'''),
+                {**params, "actor": actor, "email": params["code"] + "@example.invalid"})
+            factory = async_sessionmaker(conn, join_transaction_mode="create_savepoint", expire_on_commit=False)
+            yield SimpleNamespace(factory=factory, tenant=tenant, node=node, point=point, actor=actor)
+        finally:
+            await transaction.rollback()
+    await engine.dispose()
+
+
+def owner(session, lab):
+    return service.OutputService(session, lab.tenant, lab.node)
+
+
+async def output_for(lab, name, kind="webhook", trigger="periodic"):
+    scope = Scope(frozenset({"values.read"}), frozenset({Grant(lab.node, "signal", lab.point)}))
+    draft = OutputInput(
+        name=name, kind=kind, endpoint="mqtts://broker.example:8883" if kind == "mqtt" else "https://sink.example/events",
+        topic=f"factorix/{lab.node}/{name}" if kind == "mqtt" else None, trigger=trigger,
+        interval_ms=1000, scope=scope.to_dict(), point_ids=[lab.point],
+    )
+    async with lab.factory.begin() as session:
+        service = owner(session, lab)
+        item, _ = await service.create(draft)
+        return await service.set_state(item.id, OutputState(state="ACTIVE", revision=1))
+
+
+def state(lab, value, quality="GOOD"):
+    data = dict(point_id=str(lab.point), origin_id=str(lab.node), epoch=1, quality=quality, freshness="FRESH",
+                usable=quality == "GOOD", reason=None, value=value, unit="C")
+    return SimpleNamespace(**data, model_dump=lambda **kwargs: data)
+
+
+async def tick(lab, oid, *, retry=False):
+    async with lab.factory.begin() as session:
+        await session.execute(text("UPDATE integration_outputs SET next_read_at=now() WHERE id=:oid"), {"oid": oid})
+        if retry:
+            await session.execute(text("""UPDATE integration_deliveries SET next_attempt_at=now()
+                                      WHERE output_id=:oid AND status='PENDING'"""), {"oid": oid})
+    await worker._work(oid, lab.factory)
+
+
+@pytest.mark.asyncio
+async def test_d02_on_change_quality_only_and_periodic(monkeypatch, lab):
+    item = await output_for(lab, "quality", kind="mqtt", trigger="change")
+    capture = AsyncMock(return_value=Result("SUCCESS"))
+    monkeypatch.setattr(worker, "deliver", capture)
+    read = AsyncMock(return_value=[state(lab, 80)])
+    monkeypatch.setattr(worker, "read_points", read)
+    await tick(lab, item.id)
+    await tick(lab, item.id)
+    assert capture.await_count == 1
+    read.return_value = [state(lab, 80, "UNCERTAIN")]
+    await tick(lab, item.id)
+    assert capture.await_count == 2
+    samples = [json.loads(call.args[1])["items"][0] for call in capture.await_args_list]
+    assert [item["quality"] for item in samples] == ["GOOD", "UNCERTAIN"]
+    assert samples[0]["value"] == samples[1]["value"] == 80
+    periodic = await output_for(lab, "periodic", kind="mqtt")
+    await tick(lab, periodic.id)
+    await tick(lab, periodic.id)
+    assert capture.await_count == 4
+    assert capture.await_args_list[-2].args[3] != capture.await_args_list[-1].args[3]
+
+
+@pytest.mark.asyncio
+async def test_d04_outage_capped_latest_on_recovery(monkeypatch, lab):
+    item = await output_for(lab, "latest", kind="mqtt")
+    capture = AsyncMock(return_value=Result("RETRY", "BROKER_UNAVAILABLE"))
+    monkeypatch.setattr(worker, "deliver", capture)
+    read = AsyncMock(return_value=[state(lab, 1)])
+    monkeypatch.setattr(worker, "read_points", read)
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        await session.execute(text("""UPDATE integration_deliveries SET next_attempt_at=now()+interval '1 hour',created_at=now()-interval '10 minutes'
+            WHERE output_id=:oid AND status='PENDING'"""), {"oid": item.id})
+    for value in range(2, 9):
+        read.return_value = [state(lab, value)]
+        await tick(lab, item.id)
+    assert capture.await_count == 1
+    async with lab.factory.begin() as session:
+        current = await owner(session, lab).get(item.id)
+        assert current.pending == 1
+        await session.execute(text("""UPDATE integration_deliveries
+            SET created_at=now()-interval '10 minutes', next_attempt_at=now(), updated_at=now()
+            WHERE output_id=:oid AND status='PENDING'"""), {"oid": item.id})
+    capture.return_value = Result("SUCCESS")
+    read.return_value = [state(lab, 9)]
+    await tick(lab, item.id)
+    actual = json.loads(capture.await_args.args[1])["items"][0]["value"]
+    assert actual == 9, f"Recovery delivered stale value {actual} before latest value 9"
+    async with lab.factory.begin() as session:
+        history = (await owner(session, lab).deliveries(item.id, limit=20, after=None))[0]
+        assert sum(d.status == "SUCCESS" for d in history) == 1
+        assert any(d.status == "CANCELLED" and d.attempts == 1 and d.last_error == "SUPERSEDED" for d in history)
+
+
+@pytest.mark.asyncio
+async def test_d07_paused_and_resumed_route_cannot_replay_previous_generation(monkeypatch, lab):
+    item = await output_for(lab, "changing")
+    monkeypatch.setattr(worker, "read_points", AsyncMock(return_value=[state(lab, 5)]))
+    monkeypatch.setattr(service, "read_points", AsyncMock(return_value=[state(lab, 5)]))
+    sender = AsyncMock(return_value=Result("RETRY", "HTTP_RETRY", 503))
+    monkeypatch.setattr(worker, "deliver", sender)
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        dest = owner(session, lab)
+        pending = (await dest.deliveries(item.id, limit=10, after=None))[0][0]
+        paused = await dest.set_state(item.id, OutputState(state="PAUSED", revision=item.revision))
+        assert paused.pending == 0
+        await dest.set_state(item.id, OutputState(state="ACTIVE", revision=paused.revision))
+        with pytest.raises(AppError):
+            await dest.replay(item.id, pending.id)
+        old = (await dest.deliveries(item.id, limit=10, after=None))[0][0]
+        assert old.status == "CANCELLED" and old.last_error == "STATE_CHANGED"
+    sender.return_value = Result("SUCCESS")
+    await tick(lab, item.id)
+    assert sender.await_args.args[3] != pending.event_id
+
+
+@pytest.mark.asyncio
+async def test_e06_slow_receiver_does_not_block_other_destination_and_replay_is_fenced(monkeypatch, lab):
+    first, second = await output_for(lab, "slow"), await output_for(lab, "fast")
+    read = AsyncMock(return_value=[state(lab, 10)])
+    monkeypatch.setattr(worker, "read_points", read)
+    monkeypatch.setattr(service, "read_points", read)
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def send(output, *args):
+        if output["id"] == first.id:
+            started.set()
+            await resume.wait()
+            return Result("FAILED", "HTTP_REJECTED", 403)
+        return Result("SUCCESS", http_status=204)
+
+    monkeypatch.setattr(worker, "deliver", send)
+    blocked = asyncio.create_task(worker._work(first.id, lab.factory))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        await asyncio.wait_for(worker._work(second.id, lab.factory), 3)
+        async with lab.factory.begin() as session:
+            assert (await owner(session, lab).get(second.id)).last_success_at is not None
+            assert (await owner(session, lab).get(first.id)).pending == 1
+    finally:
+        resume.set()
+        await blocked
+    async with lab.factory.begin() as session:
+        dest = owner(session, lab)
+        failed = (await dest.deliveries(first.id, limit=10, after=None))[0][0]
+        assert failed.status == "FAILED" and failed.attempt_history[0].http_status == 403
+        with pytest.raises(AppError):
+            await dest.replay(second.id, failed.id)
+        read.side_effect = AppError(403, "OUTPUT_SCOPE_CHANGED", "Access changed.")
+        with pytest.raises(AppError):
+            await dest.replay(first.id, failed.id)
+        read.side_effect = None
+        replay = await dest.replay(first.id, failed.id)
+        assert replay.replay and replay.event_id == failed.event_id
+        await session.execute(text("UPDATE integration_outputs SET next_read_at=now()+interval '1 hour' WHERE id=:id"),
+                              {"id": first.id})
+    recovered = AsyncMock(return_value=Result("SUCCESS", http_status=204))
+    monkeypatch.setattr(worker, "deliver", recovered)
+    await worker._work(first.id, lab.factory)
+    assert json.loads(recovered.await_args.args[1])["replay"] is True
+    assert recovered.await_args.args[3] == failed.event_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_send", [False, True])
+async def test_e07_expired_lease_recovers_same_event_and_fences_stale_worker(monkeypatch, lab, after_send):
+    item = await output_for(lab, "restart")
+    read = AsyncMock(return_value=[state(lab, 11)])
+    monkeypatch.setattr(worker, "read_points", read)
+    effects, attempts = set(), []
+
+    async def receiver(output, raw, credentials, event, delivery, attempt):
+        effects.add(event)
+        attempts.append(attempt)
+        return Result("SUCCESS", http_status=204)
+
+    monkeypatch.setattr(worker, "deliver", receiver)
+    async with lab.factory.begin() as session:
+        row = await owner(session, lab).lock(item.id)
+        await worker._sample(session, row)
+        first = await worker._claim(session, row)
+        raw, auth = await worker._prepare(session, row, first)
+        await session.execute(text("UPDATE integration_outputs SET next_read_at=now()+interval '1 hour' WHERE id=:id"),
+                              {"id": item.id})
+    if after_send:
+        await receiver(row, raw, auth, first["event_id"], first["id"], first["lease_id"])
+    await worker._work(item.id, lab.factory)
+    assert len(attempts) == int(after_send)
+    async with lab.factory.begin() as session:
+        await session.execute(text("UPDATE integration_deliveries SET lease_until=now()-interval '1 second' WHERE id=:id"),
+                              {"id": first["id"]})
+    await worker._work(item.id, lab.factory)
+    async with lab.factory.begin() as session:
+        await worker._finish(session, first, Result("FAILED", "STALE_WORKER"))
+        result = (await owner(session, lab).deliveries(item.id, limit=10, after=None))[0][0]
+        assert result.status == "SUCCESS" and result.attempts == 2
+        by_attempt = {entry.id: entry for entry in result.attempt_history}
+        assert by_attempt[first["lease_id"]].reason == "LEASE_EXPIRED"
+        assert any(entry.id != first["lease_id"] and entry.status == "SUCCESS" for entry in result.attempt_history)
+        assert effects == {first["event_id"]} and len(attempts) == 1 + int(after_send)
+
+
+@pytest.mark.asyncio
+async def test_l15_integration_report_counts_frames_requests_attempts_and_percentiles(monkeypatch, lab):
+    metrics = Metrics()
+    monkeypatch.setattr(middleware, "metrics", metrics)
+    principal = SimpleNamespace(tenant_id=lab.tenant, installation_id=lab.node)
+    secret = "synthetic-value-must-not-appear"
+
+    async def app(scope, receive, send):
+        scope["state"] = {"integration_principal": principal}
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.send", "text": secret})
+        else:
+            await send({"type": "http.response.start", "status": 403})
+            await send({"type": "http.response.body", "body": secret.encode()})
+
+    wrapped = middleware.IntegrationMetrics(app)
+    for _ in range(3):
+        await wrapped({"type": "websocket", "path": "/api/integration/v1/stream"}, AsyncMock(), AsyncMock())
+    await wrapped({"type": "http", "path": "/api/integration/v1/points/latest"}, AsyncMock(), AsyncMock())
+    metrics.record(principal, "webhook", "attempt", False, 12, 15)
+    metrics.record(principal, "webhook", "attempt", True, 12, 85, retry=True)
+    metrics.record(principal, "mqtt", "attempt", False, 48, 350)
+    metrics.record(principal, "mqtt", "attempt", True, 48, 1050, retry=True)
+    assert not metrics.active_sockets
+    items = metrics.take()
+    start = items[0][0][2]
+    async with lab.factory.begin() as session:
+        await metrics.flush(session, items)
+        ctx = await catalog.access(session, lab.tenant, lab.actor)
+        (source,) = (await catalog.sources(session, ctx, kind="operational_metric"))[0]
+        period = Period.model_validate({"from": start, "to": start + timedelta(minutes=1), "timezone": "UTC"})
+        rows, spans = await report_engine.metrics(session, ctx, source, period)
+        counters = {row["metric"]: row["value"] for row in rows}
+        assert counters["wss.session.succeeded"] == counters["wss.frame.succeeded"] == 3
+        assert counters["api.latest.failed"] == 1
+        assert counters["webhook.attempt.failed"] == counters["webhook.attempt.retries"] == 1
+        assert counters["webhook.attempt.succeeded"] == 1 and counters["webhook.attempt.bytes_sent"] == 24
+        assert counters["webhook.attempt.p95_upper_ms"] == 100
+        assert counters["mqtt.attempt.p99_upper_ms"] == 2000
+        assert secret not in json.dumps(rows) and len(spans) == 1
+
+
+async def report_job(lab, monkeypatch, *, notify=False):
+    monkeypatch.setattr(signal_reader, "history_state", lambda: {"history": True})
+    monkeypatch.setattr(reports, "session_factory", lambda: lab.factory)
+    draft = Template.model_validate(dict(
+        name="Synthetic temperature", template_kind="production", timezone="UTC", scope={},
+        blocks=[dict(id=uuid4(), title="Temperature", kind="kpi", calculation="value", decimals=1,
+                     bindings=[dict(source_id=lab.point, origin_id=lab.node, kind="signal", schema_revision=1,
+                                    mode="operational", method="sample_mean", max_gap_ms=60000)])],
+    ))
+    end = datetime.now(UTC).replace(microsecond=0)
+    period = Period.model_validate({"from": end - timedelta(minutes=1), "to": end, "timezone": "UTC"})
+    async with lab.factory.begin() as session:
+        ctx = await catalog.access(session, lab.tenant, lab.actor)
+        saved = await definitions.save(session, ctx, "templates", draft)
+        destination = None
+        if notify:
+            dest = owner(session, lab)
+            item, _ = await dest.create(OutputInput(
+                name="Completion", kind="webhook", endpoint="https://sink.example/events", trigger="report",
+                interval_ms=1000, point_ids=[], scope={"report_ids": [str(saved["id"])]},
+            ))
+            destination = await dest.set_state(item.id, OutputState(state="ACTIVE", revision=1))
+            updated = TemplateEdit.model_validate({**draft.payload(), "expected_revision": saved["revision"],
+                                                   "destination_ids": [destination.id]})
+            await definitions.save(session, ctx, "templates", updated, ident=saved["id"])
+        template = await definitions.get(session, lab.tenant, "templates", saved["id"])
+        job = await jobs.enqueue(session, ctx, template, period, request_key="same-request")
+        assert job["id"] == (await jobs.enqueue(session, ctx, template, period, request_key="same-request"))["id"]
+    monkeypatch.setattr(report_engine, "read", AsyncMock(return_value=[
+        Reading(period.start, 80, "GOOD", str(uuid4())),
+    ]))
+    return job, destination
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["quota", "permission", "history"])
+async def test_l16_rejected_render_or_history_timeout_leaves_no_artifact_or_job_duplicate(monkeypatch, lab, failure):
+    job, _ = await report_job(lab, monkeypatch)
+    if failure == "history":
+        monkeypatch.setattr(report_engine, "read", AsyncMock(side_effect=TimeoutError()))
+    else:
+        def fail_render(*args):
+            if failure == "quota":
+                raise OSError(errno.ENOSPC, "Synthetic full disk")
+            raise PermissionError("Synthetic file permission error")
+        monkeypatch.setattr(reports, "render", fail_render)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert await reports.process(pool)
+        assert not await reports.process(pool)
+    async with lab.factory.begin() as session:
+        row = (await session.execute(text("SELECT status,issues,lease_id FROM report_runs WHERE id=:id"),
+                                     {"id": job["id"]})).one()
+        assert row.status == "FAILED" and row.lease_id is None
+        assert row.issues[0]["code"] == ("REPORT_TIMEOUT" if failure == "history" else "REPORT_FAILED")
+        assert (await session.execute(text("SELECT count(*) FROM report_artifacts WHERE run_id=:id"),
+                                     {"id": job["id"]})).scalar_one() == 0
+        assert (await session.execute(text("SELECT count(*) FROM report_runs WHERE tenant_id=:tenant"),
+                                     {"tenant": lab.tenant})).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_l17_webhook_replay_and_repeat_public_reads_only_download_exact_run(monkeypatch, lab):
+    job, destination = await report_job(lab, monkeypatch, notify=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert await reports.process(pool)
+    delivery = AsyncMock(return_value=Result("FAILED", "HTTP_REJECTED", 403))
+    monkeypatch.setattr(worker, "deliver", delivery)
+    await worker._work(destination.id, lab.factory)
+    async with lab.factory.begin() as session:
+        dest = owner(session, lab)
+        first = (await dest.deliveries(destination.id, limit=10, after=None))[0][0]
+        assert first.event_id == job["id"] and first.status == "FAILED"
+        payload = json.loads(delivery.await_args.args[1])
+        assert payload["event"] == "report.completed" and payload["version"] == 1
+        assert payload["run_id"] == str(job["id"]) and not payload["test"]
+        assert not {"content", "url", "file", "token"} & payload.keys()
+        await dest.replay(destination.id, first.id)
+    delivery.return_value = Result("SUCCESS", http_status=204)
+    await worker._work(destination.id, lab.factory)
+    assert delivery.await_count == 2
+    assert delivery.await_args.args[3] == job["id"] and json.loads(delivery.await_args.args[1])["replay"]
+    async with lab.factory.begin() as session:
+        access = await access_for_admin(session, lab.tenant)
+        scope = Scope(frozenset({"reports.read", "reports.download", "history.read"}), frozenset({
+            Grant(lab.node, "report", job["id"]), Grant(lab.node, "signal", lab.point),
+        }))
+        key = await access.create("Report client", scope, datetime.now(UTC) + timedelta(hours=1))
+
+        async def use_session():
+            yield session
+
+        monkeypatch.setitem(public_api.dependency_overrides, db_session, use_session)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_api, client=("127.0.0.1", 12345)),
+                                     base_url="https://fixture.invalid") as client:
+            headers = {"Authorization": "Bearer " + key.token}
+            path = f"/reports/{job['id']}"
+            for _ in range(3):
+                metadata = await client.get(path, headers=headers)
+                assert metadata.status_code == 200
+                assert metadata.json()["version"] == 1 and metadata.json()["id"] == str(job["id"])
+            for kind in ("pdf", "csv"):
+                response = await client.get(path + "/download?format=" + kind, headers=headers)
+                assert response.status_code == 200
+                assert response.headers["content-type"].startswith("application/pdf" if kind == "pdf" else "text/csv")
+                digest = (await session.execute(text("SELECT sha256 FROM report_artifacts WHERE run_id=:id AND format=:fmt"),
+                                                {"id": job["id"], "fmt": kind})).scalar_one()
+                assert hashlib.sha256(response.content).hexdigest() == digest
+            assert (await client.get(f"/reports/{uuid4()}/download?format=pdf", headers=headers)).status_code == 404
+        assert (await session.execute(text("SELECT count(*) FROM report_runs WHERE tenant_id=:tenant"),
+                                     {"tenant": lab.tenant})).scalar_one() == 1
+        assert (await session.execute(text("SELECT count(*) FROM integration_deliveries WHERE output_id=:id"),
+                                      {"id": destination.id})).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_d01_authorized_model_field_then_signal_group_and_revocation(monkeypatch, lab):
+    from factorix.application.data_api.model_publication import set_model_publication
+
+    model, evaluation = uuid4(), uuid4()
+    spec = {"version": 2, "root": {"type": "object", "children": [
+        {"type": "field", "key": key, "id": key, "value_type": "number", "mode": "rule", "expr": "1"}
+        for key in ("public", "private")
+    ]}}
+    async with lab.factory.begin() as session:
+        await session.execute(text("""
+            INSERT INTO output_groups(id,tenant_id,key,display_name,topic_template,projection_policy_json,
+                version,status,kind,emit_policy_json,created_at,updated_at,spec_json,sample_ms,state,description)
+            VALUES(:model,:tenant,'m','Model','','{}',1,'ACTIVE','STATE','{}',now(),now(),
+                CAST(:spec AS jsonb),1000,'RUNNING','')
+        """), {"model": model, "tenant": lab.tenant, "spec": json.dumps(spec)})
+        point = (await session.execute(text("""
+            SELECT point_id FROM integration_model_fields WHERE model_id=:model AND field_path='public'
+        """), {"model": model})).scalar_one()
+        await set_model_publication(session, tenant_id=lab.tenant, model_id=model, field_id=point,
+                                    expected_revision=1, enabled=True)
+        await session.execute(text("""
+            INSERT INTO model_state(group_id,tenant_id,body_text,sampled_at,errors_json,error_count,
+                updated_at,evaluation_id,schema_revision,evaluation_epoch,field_outcomes)
+            VALUES (:model,:tenant,:body,:ts,'[]'::jsonb,0,:ts,:ev,1,1,CAST(:outcome AS jsonb))
+        """), {"model": model, "tenant": lab.tenant, "ev": evaluation, "ts": datetime.now(UTC),
+               "body": json.dumps({"public": 14, "private": 99}),
+               "outcome": json.dumps({"public": {"quality": "GOOD"}, "private": {"quality": "GOOD"}})})
+        dest = owner(session, lab)
+        field = Grant(lab.node, "model_field", model, field_path="public", field_id=str(point))
+        draft = OutputInput(
+            name="Model", kind="mqtt", endpoint="mqtts://broker.example:8883",
+            topic=f"factorix/{lab.node}/model", trigger="periodic", interval_ms=1000,
+            scope=Scope(frozenset({"values.read"}), frozenset({field})).to_dict(), point_ids=[point],
+        )
+        output, _ = await dest.create(draft)
+        await dest.set_state(output.id, OutputState(state="ACTIVE", revision=1))
+    sender = AsyncMock(return_value=Result("SUCCESS"))
+    monkeypatch.setattr(worker, "deliver", sender)
+    await tick(lab, output.id)
+    payload = json.loads(sender.await_args.args[1])
+    assert [item["point_id"] for item in payload["items"]] == [str(point)]
+    assert payload["items"][0]["evaluation_id"] == str(evaluation)
+    assert payload["items"][0]["value"] == 14 and "private" not in json.dumps(payload)
+    async with lab.factory.begin() as session:
+        await set_model_publication(session, tenant_id=lab.tenant, model_id=model, field_id=point,
+                                    expected_revision=1, enabled=False)
+    await tick(lab, output.id)
+    assert sender.await_count == 1
+    group = await output_for(lab, "group", kind="mqtt")
+    await tick(lab, group.id)
+    assert sender.await_count == 2
+    assert json.loads(sender.await_args.args[1])["items"][0]["point_id"] == str(lab.point)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,trigger", [("webhook", "periodic"), ("mqtt", "change")])
+async def test_d04_e03_unchanged_retry_is_preserved_except_when_new_mqtt_snapshot_exists(monkeypatch, lab, kind, trigger):
+    item = await output_for(lab, "retry", kind=kind, trigger=trigger)
+    read = AsyncMock(return_value=[state(lab, 10)])
+    monkeypatch.setattr(worker, "read_points", read)
+    sender = AsyncMock(return_value=Result("RETRY", "TRANSPORT_UNAVAILABLE"))
+    monkeypatch.setattr(worker, "deliver", sender)
+    await tick(lab, item.id)
+    original = sender.await_args.args[3]
+    async with lab.factory.begin() as session:
+        await session.execute(text("""
+            UPDATE integration_deliveries SET created_at=now()-interval '10 seconds',
+                next_attempt_at=now()+interval '1 hour' WHERE output_id=:id
+        """), {"id": item.id})
+    if kind == "webhook":
+        read.return_value = [state(lab, 11)]
+    await tick(lab, item.id)
+    assert sender.await_count == 1
+    async with lab.factory.begin() as session:
+        rows = (await owner(session, lab).deliveries(item.id, limit=10, after=None))[0]
+        previous = next(row for row in rows if row.event_id == original)
+        assert previous.status == "PENDING" and previous.attempts == 1
+        assert previous.next_attempt_at > datetime.now(UTC) + timedelta(minutes=30)
+    sender.return_value = Result("SUCCESS")
+    await tick(lab, item.id, retry=True)
+    assert sender.await_args.args[3] == original
+
+
+@pytest.mark.asyncio
+async def test_e03_e06_retry_exhaustion_clears_envelope_and_rejects_replay(monkeypatch, lab):
+    item = await output_for(lab, "terminal")
+    read = AsyncMock(return_value=[state(lab, 5)])
+    monkeypatch.setattr(worker, "read_points", read)
+    monkeypatch.setattr(service, "read_points", read)
+    sender = AsyncMock(return_value=Result("RETRY", "HTTP_RETRY", 503))
+    monkeypatch.setattr(worker, "deliver", sender)
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        await session.execute(text("""
+            UPDATE integration_outputs SET next_read_at=now()+interval '1 hour' WHERE id=:id
+        """), {"id": item.id})
+        await session.execute(text("""
+            UPDATE integration_deliveries SET attempts=19,next_attempt_at=now() WHERE output_id=:id
+        """), {"id": item.id})
+    await worker._work(item.id, lab.factory)
+    await worker._work(item.id, lab.factory)
+    assert sender.await_count == 2
+    async with lab.factory.begin() as session:
+        dest = owner(session, lab)
+        failed = (await dest.deliveries(item.id, limit=10, after=None))[0][0]
+        assert failed.status == "FAILED" and failed.attempts == 20
+        with pytest.raises(AppError):
+            await dest.replay(item.id, failed.id)
+        assert (await session.execute(text("SELECT envelope FROM integration_deliveries WHERE id=:id"),
+                                     {"id": failed.id})).scalar_one() is None

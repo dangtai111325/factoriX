@@ -85,10 +85,15 @@ async def _sample(session: AsyncSession, output: dict) -> None:
         event, fingerprint = _payload(points)
         if output["trigger"] == "change" and fingerprint == output["last_fingerprint"]:
             return
+        # MQTT Latest is a state projection. A newer sample supersedes an old retry, but
+        # inherits its due time so outages do not turn the sampling interval into a retry loop.
+        coalesce_retry = output["kind"] == "mqtt" and output["trigger"] in {"periodic", "change"}
         queued = await fetch_one(
             session,
             """
-            SELECT count(*) AS pending FROM integration_deliveries
+            SELECT count(*) AS pending,
+                   max(next_attempt_at) FILTER (WHERE status='PENDING' AND NOT replay) AS due
+              FROM integration_deliveries
              WHERE output_id=:id AND status IN ('PENDING','SENDING') AND NOT test
         """,
             {"id": output["id"]},
@@ -99,9 +104,10 @@ async def _sample(session: AsyncSession, output: dict) -> None:
                 """
                 UPDATE integration_deliveries SET status='CANCELLED',last_error='SUPERSEDED',
                        envelope=NULL,next_attempt_at=NULL,updated_at=now()
-                 WHERE output_id=:id AND status='PENDING' AND NOT test AND NOT replay AND attempts=0
+                 WHERE output_id=:id AND status='PENDING' AND NOT test AND NOT replay
+                   AND (attempts=0 OR :coalesce_retry)
             """,
-                {"id": output["id"]},
+                {"id": output["id"], "coalesce_retry": coalesce_retry},
             )
         pending = await fetch_one(
             session,
@@ -113,7 +119,13 @@ async def _sample(session: AsyncSession, output: dict) -> None:
         )
         if pending["count"] >= _MAX_PENDING:
             raise AppError(409, "OUTPUT_QUOTA", "Delivery quota reached.")
-        await enqueue(session, output, event)
+        delivery = await enqueue(session, output, event)
+        if coalesce_retry and queued["due"] and queued["due"] > sampled_at:
+            await execute(
+                session,
+                "UPDATE integration_deliveries SET next_attempt_at=:due WHERE id=:id",
+                {"id": delivery.id, "due": queued["due"]},
+            )
         await execute(
             session,
             """
@@ -322,10 +334,7 @@ async def _work(output_id, factory) -> None:
         )
         if not output:
             return
-        if (
-            output["state"] == "ACTIVE"
-            and output["trigger"] in {"periodic", "change"}
-        ):
+        if output["state"] == "ACTIVE" and output["trigger"] in {"periodic", "change"}:
             await _sample(session, output)
         delivery = await _claim(session, output)
     if not delivery:
