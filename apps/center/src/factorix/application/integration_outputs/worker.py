@@ -390,7 +390,8 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     )
 
 
-async def _work(output_id, factory) -> None:
+async def _work(output_id, factory) -> bool:
+    """Report completed attempts only. A skipped lock or blocked queue must not immediately spin."""
     async with factory() as session, session.begin():
         output = await fetch_one(
             session,
@@ -400,12 +401,12 @@ async def _work(output_id, factory) -> None:
             {"id": output_id},
         )
         if not output:
-            return
+            return False
         if output["state"] == "ACTIVE" and output["trigger"] in {"periodic", "change"}:
             await _sample(session, output)
         delivery = await _claim(session, output)
     if not delivery:
-        return
+        return False
     start = monotonic()
     size = 0
     try:
@@ -426,6 +427,7 @@ async def _work(output_id, factory) -> None:
         owner, output["kind"], "attempt", result.status == "SUCCESS", size,
         (monotonic() - start) * 1000, retry=delivery["attempts"] > 1,
     )
+    return True
 
 
 async def _purge(session: AsyncSession) -> None:
@@ -457,18 +459,22 @@ async def _dispatch(session: AsyncSession, active: dict, run) -> float:
     rows = await fetch_all(
         session,
         """
-        SELECT o.id, CASE WHEN pending.ready THEN 0 ELSE EXTRACT(EPOCH FROM o.next_read_at-now()) END AS wait_s
+        SELECT o.id, EXTRACT(EPOCH FROM deadline.due_at - now()) AS wait_s
           FROM integration_outputs o
           LEFT JOIN LATERAL (
-              SELECT true AS ready FROM integration_deliveries d
+              SELECT min(CASE WHEN d.status='PENDING' THEN d.next_attempt_at ELSE d.lease_until END) AS due_at
+                FROM integration_deliveries d
                WHERE d.output_id=o.id AND (d.test OR o.state='ACTIVE')
-                 AND ((d.status='PENDING' AND d.next_attempt_at<=now())
-                   OR (d.status='SENDING' AND d.lease_until<=now()))
-               LIMIT 1
+                 AND ((d.status='PENDING' AND d.next_attempt_at<=now()+interval '1 second' * :horizon)
+                   OR (d.status='SENDING' AND d.lease_until<=now()+interval '1 second' * :horizon))
           ) pending ON true
+          CROSS JOIN LATERAL (
+              SELECT least(pending.due_at,
+                           CASE WHEN o.state='ACTIVE' AND o.trigger IN ('change','periodic')
+                                THEN o.next_read_at END) AS due_at
+          ) deadline
          WHERE o.state<>'REVOKED' AND NOT (o.id=ANY(CAST(:busy AS uuid[])))
-           AND (pending.ready OR (o.state='ACTIVE' AND o.trigger IN ('change','periodic')
-                AND o.next_read_at<=now()+interval '1 second' * :horizon))
+           AND deadline.due_at<=now()+interval '1 second' * :horizon
          ORDER BY wait_s,o.next_read_at,o.id LIMIT :limit
         """,
         {"busy": list(active), "limit": _MAX_WORKERS - len(active), "horizon": _POLL_SECONDS},
@@ -485,12 +491,14 @@ async def run_outputs() -> None:
     """Only the background leader starts this loop. A stalled destination holds one bounded task."""
     factory = session_factory()
     active: dict = {}
+    wake = asyncio.Event()
     next_purge = 0.0
     loop = asyncio.get_running_loop()
 
     async def run(output_id):
         try:
-            await _work(output_id, factory)
+            if await _work(output_id, factory):
+                wake.set()
         except Exception:
             # Keep provider, credential and receiver diagnostics outside operational logs.
             logger.warning("Output delivery cycle failed for %s", output_id)
@@ -499,19 +507,28 @@ async def run_outputs() -> None:
 
     try:
         while True:
+            # Clear before looking at active jobs, so completion during dispatch is never lost.
+            wake.clear()
             try:
                 if loop.time() >= next_purge:
                     next_purge = loop.time() + 30
                     async with factory() as session, session.begin():
                         await _purge(session)
+                started = loop.time()
                 delay = _POLL_SECONDS
                 if len(active) < _MAX_WORKERS:
                     async with factory() as session:
                         delay = await _dispatch(session, active, run)
             except Exception:
                 logger.warning("Output scheduler unavailable")
-                delay = 5
-            await asyncio.sleep(delay)
+                await asyncio.sleep(5)
+                continue
+            # The selected wait is relative to the DB transaction's clock, not the end of the query.
+            remaining = max(_MIN_POLL_SECONDS, delay - (loop.time() - started))
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=remaining)
+            except TimeoutError:
+                pass
     finally:
         tasks = list(active.values())
         for task in tasks:

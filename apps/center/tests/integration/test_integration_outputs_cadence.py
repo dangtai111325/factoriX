@@ -56,6 +56,21 @@ async def test_scheduler_respects_output_state_deadline_and_test_priority():
             await active[future]
             assert set(active) == {due, draft, future}
             assert run.await_count == 3
+            # An idle test retry must wake the scheduler before the next 500 ms poll.
+            del active[draft]
+            await session.execute(text("""
+                UPDATE integration_deliveries SET next_attempt_at=now()+interval '75 milliseconds'
+                WHERE output_id=:id
+            """), {"id": draft})
+            assert await worker._dispatch(session, active, run) == 0.075
+            assert draft not in active
+            await session.execute(text("""
+                UPDATE integration_deliveries SET status='SENDING',next_attempt_at=NULL,
+                    lease_until=now()+interval '135 milliseconds',lease_id=:lease
+                WHERE output_id=:id
+            """), {"id": draft, "lease": uuid4()})
+            assert await worker._dispatch(session, active, run) == 0.135
+            assert draft not in active
             await session.rollback()
     finally:
         await engine.dispose()

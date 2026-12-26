@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -74,3 +74,91 @@ async def test_dispatch_only_starts_due_work_and_wakes_at_next_deadline(monkeypa
     rows.return_value = [{"id": second, "wait_s": 0.0001}]
     assert await worker._dispatch(object(), active, run) == worker._MIN_POLL_SECONDS
     assert second not in active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_dispatch", [True, False])
+async def test_completed_attempt_wakes_scheduler_even_when_completion_races_dispatch(monkeypatch, during_dispatch):
+    changed, dispatched, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    output_id = uuid4()
+    factory = MagicMock()
+    monkeypatch.setattr(worker, "session_factory", lambda: factory)
+    monkeypatch.setattr(worker, "_purge", AsyncMock())
+    monkeypatch.setattr(worker, "_POLL_SECONDS", 10)
+
+    async def work(oid, _factory):
+        assert oid == output_id
+        await changed.wait()
+        finished.set()
+        return True
+
+    async def dispatch(session, active, run):
+        if not dispatched.is_set():
+            active[output_id] = asyncio.create_task(run(output_id))
+            dispatched.set()
+            if during_dispatch:
+                await finished.wait()
+        else:
+            assert output_id not in active
+            raise asyncio.CancelledError
+        return worker._POLL_SECONDS
+
+    monkeypatch.setattr(worker, "_work", work)
+    monkeypatch.setattr(worker, "_dispatch", dispatch)
+    task = asyncio.create_task(worker.run_outputs())
+    try:
+        await asyncio.wait_for(dispatched.wait(), timeout=1)
+        if not during_dispatch:
+            await asyncio.sleep(0)
+        changed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [True, False])
+async def test_no_progress_does_not_spin_scheduler(monkeypatch, failed):
+    output_id = uuid4()
+    attempted = asyncio.Event()
+    factory = MagicMock()
+    monkeypatch.setattr(worker, "session_factory", lambda: factory)
+    monkeypatch.setattr(worker, "_purge", AsyncMock())
+    monkeypatch.setattr(worker, "_POLL_SECONDS", 10)
+
+    async def work(oid, _factory):
+        attempted.set()
+        if failed:
+            raise RuntimeError("fixture failure")
+        return False
+
+    async def dispatch(session, active, run):
+        active[output_id] = asyncio.create_task(run(output_id))
+        return worker._POLL_SECONDS
+
+    schedule = AsyncMock(side_effect=dispatch)
+    monkeypatch.setattr(worker, "_work", work)
+    monkeypatch.setattr(worker, "_dispatch", schedule)
+    task = asyncio.create_task(worker.run_outputs())
+    try:
+        await asyncio.wait_for(attempted.wait(), timeout=1)
+        await asyncio.sleep(0.02)
+        assert schedule.await_count == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_failure_preserves_backoff(monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr(worker, "session_factory", lambda: factory)
+    monkeypatch.setattr(worker, "_purge", AsyncMock())
+    monkeypatch.setattr(worker, "_dispatch", AsyncMock(side_effect=RuntimeError("fixture scheduler error")))
+    backoff = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(worker.asyncio, "sleep", backoff)
+    with pytest.raises(asyncio.CancelledError):
+        await worker.run_outputs()
+    backoff.assert_awaited_once_with(5)
