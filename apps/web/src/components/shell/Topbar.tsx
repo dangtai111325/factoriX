@@ -76,7 +76,10 @@ export const Topbar: React.FC = () => {
   const operatorName =
     state.status === 'authenticated'
       ? state.user.full_name || state.user.login
-      : 'Administrator';
+      : 'Account';
+  const operatorRole = state.status === 'authenticated'
+    ? state.user.role_label || state.user.role || 'Unknown'
+    : '';
 
   const breadcrumb = routeBreadcrumb(location.pathname);
 
@@ -390,7 +393,7 @@ export const Topbar: React.FC = () => {
                 <span className="text-[12px] font-bold text-[#111B37] leading-tight">
                   {operatorName}
                 </span>
-                <span className="text-[10px] text-[#657794]">Administrator</span>
+                <span className="text-[10px] text-[#657794]">{operatorRole}</span>
               </div>
               <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-[#64748B]" />
             </button>
@@ -399,7 +402,7 @@ export const Topbar: React.FC = () => {
               <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-1.5 z-50 animate-in fade-in slide-in-from-top-1 duration-150 text-[13px]">
                 <div className="px-3 py-2 border-b border-[#F1F5F9]">
                   <p className="font-semibold text-[#111B37] truncate">{operatorName}</p>
-                  <p className="text-[11px] text-[#64748B] truncate">Administrator</p>
+                  <p className="text-[11px] text-[#64748B] truncate">{operatorRole}</p>
                 </div>
 
                 <div className="py-1">

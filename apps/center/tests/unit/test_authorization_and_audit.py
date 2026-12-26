@@ -414,6 +414,11 @@ async def test_touch_me_strict_roles_never_elevates_missing_role(monkeypatch: py
     legacy = {"admin_id": "a1", "tenant_id": "t1", "login": "admin", "email": "", "full_name": None, "locale": "en", "timezone": "UTC"}
     me = await identity.touch_me(legacy)
     assert me["role"] == "UNKNOWN" and me["permissions"] == []
+    assert me["role_label"] == "Unknown"
+    for role in P.ROLE_CATALOG:
+        user = await identity.touch_me(legacy | {"role": role})
+        assert user["role_label"] == P.ROLE_DISPLAY_NAMES[role]
+        assert user["permissions"] == P.permissions_for_role(role)
     assert P.principal_role({"role": "admin"}) is None
 
     admin = legacy | {"role": "ADMINISTRATOR"}

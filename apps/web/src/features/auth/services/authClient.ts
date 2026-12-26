@@ -29,6 +29,7 @@ export type AuthUser = {
   locale: string
   timezone: string
   role: string
+  role_label?: string
   permissions?: string[]
 }
 
