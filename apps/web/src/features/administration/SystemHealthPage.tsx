@@ -1,3 +1,4 @@
+import { capacityStatus, type Capacity, type LimitState } from './healthCapacity';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { formatTimestamp } from '../../lib/format';
 import { Badge } from '../../components/common/Badge';
@@ -15,7 +16,7 @@ import { hasPermission } from './adminApi';
 
 type Stamp = string | null;
 type Measure = number | null;
-type Capacity = { used: number; limit?: number | null; total?: number; free?: number; pressure: string };
+type Cpu = { used_cores: number; limit_cores: Measure; limit_state: LimitState; pressure: string; percent: Measure };
 type Connection = {
   id: string; protocol: string; state: string; last_success_at: Stamp; live_lag_ms: Measure; active_bindings: number;
 };
@@ -26,7 +27,7 @@ type Peer = {
 };
 type Health = {
   at: string; installation_id: string; role: string; version: Stamp; build: Stamp; protocol: number[];
-  host: { cpu_percent: Measure; memory: Capacity | null; disk: Capacity | null; process_uptime_s: number };
+  host: { cpu_percent: Measure; cpu?: Cpu | null; memory: Capacity | null; disk: Capacity | null; process_uptime_s: number };
   postgres: { state: string; bytes: Measure }; historian: { state: string; bytes: Measure };
   broker: { state: string; ready: Measure; unacked: Measure; oldest_s: Measure; dead_letters: Measure };
   collector: { processes: Record<string, { state: string; last_heartbeat: Stamp; report: Stamp }>;
@@ -65,18 +66,32 @@ function Facts({ rows }: { rows: [string, string | number | null][] }) {
 }
 
 function CapacityRow({ title, data }: { title: string; data: Capacity | null }) {
-  const limit = data?.limit ?? data?.total;
-  const pct = data && limit ? Math.round(data.used * 100 / limit) : null;
-  const warning = data?.pressure === 'CRITICAL' || data?.pressure === 'WARNING';
+  const { limit, percent: pct, label } = capacityStatus(data);
+  const warning = pct != null && (data?.pressure === 'CRITICAL' || data?.pressure === 'WARNING');
   return <div className="space-y-1">
     <p className="flex items-center justify-between gap-3 text-[13px]">
       <strong>{title}</strong><span className={warning ? 'font-semibold text-red-700' : ''}>
-        {data?.pressure ?? 'UNKNOWN'} · {value(pct, '%')}
+        {label}{pct != null && ' · ' + value(pct, '%')}
       </span>
     </p>
     {pct != null && <div role="progressbar" aria-label={title + ' in use'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="h-1.5 overflow-hidden rounded-full bg-fx-bg-soft"><div className={warning ? 'h-full bg-amber-500' : 'h-full bg-emerald-500'} style={{ width: Math.min(100, pct) + '%' }} /></div>}
-    <p className="text-xs text-fx-muted">{bytes(data?.used)} used · {bytes(limit)} capacity
+    <p className="text-xs text-fx-muted">{bytes(data?.used)} used
+      {limit != null && ' · ' + bytes(limit) + ' capacity'}
       {data?.free != null && ' · ' + bytes(data.free) + ' free'}</p>
+  </div>;
+}
+
+function CpuRow({ cpu, legacyPercent }: { cpu?: Cpu | null; legacyPercent: Measure }) {
+  const label = cpu?.limit_state === 'UNLIMITED' ? 'No cgroup limit set'
+    : cpu?.limit_state === 'UNKNOWN' ? 'Limit unknown'
+    : cpu?.pressure ?? 'Pressure unknown';
+  return <div className="space-y-1">
+    <p className="flex items-center justify-between gap-3 text-[13px]">
+      <strong>CPU</strong><span>{label}{cpu?.percent != null && ' · ' + value(cpu.percent, '%')}</span>
+    </p>
+    <p className="text-xs text-fx-muted">{cpu
+      ? value(cpu.used_cores, ' cores used') + (cpu.limit_cores == null ? '' : ' · ' + value(cpu.limit_cores, ' cores limit'))
+      : legacyPercent == null ? 'Usage unknown' : value(legacyPercent, '%')}</p>
   </div>;
 }
 
@@ -145,7 +160,7 @@ function HealthContent() {
       </Card>
       <Card title="Resource use" subtitle="Cgroup measurements and data filesystem. Warning at 80%, critical at 95%.">
         <div className="grid gap-4 sm:grid-cols-3">
-          <div><strong className="text-[13px]">CPU</strong><p className="text-xl">{value(health.host.cpu_percent, '%')}</p></div>
+          <CpuRow cpu={health.host.cpu} legacyPercent={health.host.cpu_percent} />
           <CapacityRow title="Memory" data={health.host.memory} />
           <CapacityRow title="Data disk" data={health.host.disk} />
         </div>

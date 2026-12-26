@@ -47,6 +47,11 @@ def _state(row: dict) -> str:
     ) else "UNKNOWN"
 
 
+def _limit_state(row: dict) -> str:
+    state = row.get("limit_state")
+    return state if state in {"LIMITED", "UNLIMITED", "UNKNOWN"} else "UNKNOWN"
+
+
 def _bundle(health: dict, request_id: UUID) -> dict:
     """Rebuild a narrow export. Unknown fields and arbitrary strings never pass through."""
     host, traffic = health["host"], health["integration"]
@@ -69,7 +74,10 @@ def _bundle(health: dict, request_id: UUID) -> dict:
         "resources": {
             **_numbers(host, ("cpu_percent", "process_uptime_s")),
             "disk": _numbers(host["disk"] or {}, ("total", "used", "free")),
-            "memory": _numbers(host["memory"] or {}, ("limit", "used")),
+            "memory": {**_numbers(host["memory"] or {}, ("limit", "used")),
+                       "limit_state": _limit_state(host["memory"] or {})},
+            "cpu": {**_numbers(host.get("cpu") or {}, ("used_cores", "limit_cores", "percent")),
+                    "limit_state": _limit_state(host.get("cpu") or {})},
         },
         "services": {
             key: {"state": _state(health[key]), **_numbers(health[key], ("bytes",))}

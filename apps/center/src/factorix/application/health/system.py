@@ -49,7 +49,7 @@ def _release(name: str) -> str | None:
     return value if re.fullmatch(pattern, value) else None
 
 
-def _pressure(used: int | None, limit: int | None) -> str:
+def _pressure(used: int | float | None, limit: int | float | None) -> str:
     if used is None or not limit:
         return "UNKNOWN"
     if used * 100 >= limit * 95:
@@ -57,20 +57,42 @@ def _pressure(used: int | None, limit: int | None) -> str:
     return "WARNING" if used * 100 >= limit * 80 else "NORMAL"
 
 
-def _cpu_sample() -> tuple[int, float] | None:
+def _limit_file(name: str) -> tuple[str, int | None]:
+    """Distinguish an explicit cgroup 'max' from an unreadable limit."""
+    try:
+        raw = (_CGROUP / name).read_text().strip()
+        if raw == "max":
+            return "UNLIMITED", None
+        limit = int(raw)
+        return ("LIMITED", limit) if limit > 0 else ("UNKNOWN", None)
+    except (OSError, ValueError):
+        return "UNKNOWN", None
+
+
+def _cpu_sample() -> tuple[int, str, float | None] | None:
     try:
         info = dict(row.split() for row in (_CGROUP / "cpu.stat").read_text().splitlines())
+        usage = int(info["usage_usec"])
+        if usage < 0:
+            return None
+    except (OSError, KeyError, ValueError):
+        return None
+    try:
         quota, period = (_CGROUP / "cpu.max").read_text().split()
-        cores = os.cpu_count() if quota == "max" else int(quota) / int(period)
-        if cores and cores > 0:
-            return int(info["usage_usec"]), cores
-    except (OSError, KeyError, ValueError, ZeroDivisionError):
+        if int(period) <= 0:
+            raise ValueError
+        if quota == "max":
+            return usage, "UNLIMITED", None
+        cores = int(quota) / int(period)
+        if cores > 0:
+            return usage, "LIMITED", cores
+    except (OSError, ValueError, ZeroDivisionError):
         pass
-    return None
+    return usage, "UNKNOWN", None
 
 
 async def host_stats(data_dir: str) -> dict:
-    """Read only the appliance data filesystem and cgroup counters, without shelling out."""
+    """Read the data filesystem and cgroup counters without assuming host capacity."""
     disk = ram = cpu = None
     if data_dir:
         try:
@@ -81,9 +103,10 @@ async def host_stats(data_dir: str) -> dict:
             pass
     try:
         used = int((_CGROUP / "memory.current").read_text())
-        limit = (_CGROUP / "memory.max").read_text().strip()
-        capacity = int(limit) if limit != "max" else None
-        ram = {"used": used, "limit": capacity, "pressure": _pressure(used, capacity)}
+        if used < 0:
+            raise ValueError
+        limit_state, capacity = _limit_file("memory.max")
+        ram = {"used": used, "limit": capacity, "limit_state": limit_state, "pressure": _pressure(used, capacity)}
     except (OSError, ValueError):
         pass
     start = monotonic()
@@ -92,9 +115,14 @@ async def host_stats(data_dir: str) -> dict:
         await asyncio.sleep(.1)
         last = _cpu_sample()
         elapsed = monotonic() - start
-        if last and elapsed and first[0] <= last[0] and first[1] == last[1]:
-            cpu = round((last[0] - first[0]) / elapsed / 10000 / first[1], 1)
-    return {"cpu_percent": cpu, "memory": ram, "disk": disk, "process_uptime_s": int(monotonic() - _PROCESS_START)}
+        if last and elapsed > 0 and first[0] <= last[0] and first[1:] == last[1:]:
+            used_cores = (last[0] - first[0]) / elapsed / 1_000_000
+            limit_state, cores = first[1:]
+            percent = round(used_cores * 100 / cores, 1) if cores else None
+            cpu = {"used_cores": round(used_cores, 3), "limit_cores": cores, "limit_state": limit_state,
+                   "pressure": _pressure(used_cores, cores), "percent": percent}
+    return {"cpu_percent": cpu["percent"] if cpu else None, "cpu": cpu, "memory": ram, "disk": disk,
+            "process_uptime_s": int(monotonic() - _PROCESS_START)}
 
 
 async def _historian(tenant: UUID) -> dict:

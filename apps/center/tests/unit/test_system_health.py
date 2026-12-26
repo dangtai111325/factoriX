@@ -23,7 +23,11 @@ async def test_unknowns_and_resource_pressure(tmp_path, monkeypatch):
     (root / "memory.max").write_text("1000")
     assert (await system.host_stats(""))["memory"]["pressure"] == "WARNING"
     (root / "memory.max").write_text("max")
-    assert (await system.host_stats(""))["memory"]["pressure"] == "UNKNOWN"
+    memory = (await system.host_stats(""))["memory"]
+    assert memory["pressure"] == "UNKNOWN" and memory["limit_state"] == "UNLIMITED"
+    (root / "memory.max").unlink()
+    memory = (await system.host_stats(""))["memory"]
+    assert memory["used"] == 810 and memory["limit_state"] == "UNKNOWN"
     assert system._pressure(950, 1000) == "CRITICAL"
     assert system._pressure(0, 1000) == "NORMAL"
 
@@ -70,3 +74,23 @@ async def test_diagnostics_allowlist_and_admin_audit(monkeypatch):
     assert audit.await_args.kwargs["actor_id"] == actor and audit.await_args.kwargs["tenant_id"] == tenant
     assert audit.await_args.kwargs["event_type"] == "SYSTEM_DIAGNOSTICS_DOWNLOADED"
     assert secret not in repr(audit.await_args_list)
+
+@pytest.mark.asyncio
+async def test_cpu_quota_is_not_host_capacity(tmp_path, monkeypatch):
+    root = tmp_path / "cgroup"
+    root.mkdir()
+    monkeypatch.setattr(system, "_CGROUP", root)
+    (root / "cpu.stat").write_text("usage_usec 100000\n")
+    (root / "cpu.max").write_text("max 100000")
+    result = await system.host_stats("")
+    assert result["cpu"]["limit_state"] == "UNLIMITED"
+    assert result["cpu"]["limit_cores"] is None and result["cpu_percent"] is None
+    assert result["cpu"]["pressure"] == "UNKNOWN"
+    (root / "cpu.max").write_text("50000 100000")
+    result = await system.host_stats("")
+    assert result["cpu"]["limit_state"] == "LIMITED" and result["cpu"]["limit_cores"] == 0.5
+    assert result["cpu_percent"] == 0
+    (root / "cpu.max").unlink()
+    result = await system.host_stats("")
+    assert result["cpu"]["limit_state"] == "UNKNOWN" and result["cpu_percent"] is None
+    assert result["cpu"]["pressure"] == "UNKNOWN"
