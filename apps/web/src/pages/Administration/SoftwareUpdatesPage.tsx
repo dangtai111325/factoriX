@@ -5,6 +5,7 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { useInstallation } from '../../features/installation';
 import { useAuth } from '../../features/auth';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { formatTimestamp } from '../../lib/format';
@@ -46,6 +47,13 @@ const UpdateControls: React.FC = () => {
   const [observed, setObserved] = useState<SoftwareUpdateHistoryEntry[]>([]);
   const inFlight = useRef(false);
   const { lost } = useConnectivity();
+  const { profile, refresh: refreshInstallation } = useInstallation();
+  const loadedVersion = useRef(profile?.release_version);
+  useEffect(() => {
+    if (status?.phase === 'committed' && !status.running_commit && status.current_version !== profile?.release_version) {
+      void refreshInstallation();
+    }
+  }, [status?.phase, status?.running_commit, status?.current_version, profile?.release_version, refreshInstallation]);
 
   // Serializing requests prevents a stale status response from overwriting a queued operation.
   const refresh = useCallback(async (quiet = false) => {
@@ -217,6 +225,14 @@ const UpdateControls: React.FC = () => {
                   <div className="rounded-md bg-fx-bg-soft p-3">
                     <h2 className="text-sm font-semibold">Release notes</h2>
                     <p className="mt-1 whitespace-pre-wrap break-words text-sm text-fx-body">{status.release_notes}</p>
+                  </div>
+                )}
+                {phase === 'committed' && !status.running_commit && loadedVersion.current !== status.current_version && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-sm text-fx-body">Reload this tab to use the updated Web Console.</p>
+                    <Button type="button" variant="secondary" onClick={() => window.location.reload()}>
+                      Reload console
+                    </Button>
                   </div>
                 )}
                 {phase === 'available' && (

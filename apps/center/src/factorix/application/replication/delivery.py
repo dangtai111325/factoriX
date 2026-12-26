@@ -3555,24 +3555,22 @@ async def preview_backfill_coverage(
 
     ep = await _active_epoch_for(session, tenant_id)
     params: dict[str, Any] = {"tid": tenant_id, "hm": history_mode, "ep": ep, "fts": from_ts, "tts": to_ts}
-    row = {}
-    if sel or hasattr(session, "execute"):
-        joins = ""
-        verdict = ""
-        if "resource_ids" in sel:
-            joins = " JOIN signal_definitions s ON s.tenant_id = e.tenant_id AND s.id = e.source_id"
-            verdict += _selector_id_filter(sel, "resource_ids", "s.resource_id", params)
-        verdict += _selector_id_filter(sel, "signal_ids", "e.source_id", params)
-        verdict += _selector_id_filter(sel, "model_ids", "e.source_id", params)
-        verdict += _selector_field_filter(sel, "e.source_id", "e.payload_json #>> '{source,field_path}'", params)
-        event_time = "NULLIF(e.payload_json->>'event_time', '')::timestamptz"
-        row = await fetch_one(
-            session,
-            f"SELECT MIN({event_time}) AS rf, MAX({event_time}) AS rt FROM replication_outbox e{joins} "
-            f"WHERE e.tenant_id = :tid AND e.stream_kind = :hm AND e.state = 'ACKED' "
-            f"AND e.source_epoch = :ep AND {event_time} >= :fts AND {event_time} < :tts{verdict}",
-            params,
-        ) or {}
+    joins = ""
+    verdict = ""
+    if "resource_ids" in sel:
+        joins = " JOIN signal_definitions s ON s.tenant_id = e.tenant_id AND s.id = e.source_id"
+        verdict += _selector_id_filter(sel, "resource_ids", "s.resource_id", params)
+    verdict += _selector_id_filter(sel, "signal_ids", "e.source_id", params)
+    verdict += _selector_id_filter(sel, "model_ids", "e.source_id", params)
+    verdict += _selector_field_filter(sel, "e.source_id", "e.payload_json #>> '{source,field_path}'", params)
+    event_time = "NULLIF(e.payload_json->>'event_time', '')::timestamptz"
+    row = await fetch_one(
+        session,
+        f"SELECT MIN({event_time}) AS rf, MAX({event_time}) AS rt FROM replication_outbox e{joins} "
+        f"WHERE e.tenant_id = :tid AND e.stream_kind = :hm AND e.state = 'ACKED' "
+        f"AND e.source_epoch = :ep AND {event_time} >= :fts AND {event_time} < :tts{verdict}",
+        params,
+    ) or {}
     replicated_range = {
         "from": row["rf"].isoformat() if row.get("rf") else None,
         "to": row["rt"].isoformat() if row.get("rt") else None,
@@ -3603,29 +3601,28 @@ async def preview_backfill_coverage(
         local_retained_to = newest.isoformat() if newest else None
         if oldest and newest and (oldest >= to_ts or newest < from_ts):
             estimated_missing = 0
-    if hasattr(session, "execute"):
-        if estimated_missing is None and local_origin:
-            gap = await fetch_one(
-                session,
-                """
-                SELECT SUM(estimated_count) AS est FROM replication_gap_ranges
-                WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
-                  AND origin_installation_id = :oid AND source_epoch = :ep
-                  AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
-                """,
-                {**params, "oid": as_uuid(local_origin)},
-            ) or {}
-            if int(gap.get("est") or 0) > 0:
-                estimated_missing = int(gap["est"])
-        if local_origin:
-            policy = await fetch_one(
-                session,
-                "SELECT default_mode, rules_json FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
-                {"tid": tenant_id, "oid": as_uuid(local_origin)},
-            ) or {}
-            policy_exclusions = sum(r.get("mode") == "LOCAL_ONLY" for r in (policy.get("rules_json") or []))
-            if not policy_exclusions and policy.get("default_mode") == "LOCAL_ONLY":
-                policy_exclusions = 1
+    if estimated_missing is None and local_origin:
+        gap = await fetch_one(
+            session,
+            """
+            SELECT SUM(estimated_count) AS est FROM replication_gap_ranges
+            WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
+              AND origin_installation_id = :oid AND source_epoch = :ep
+              AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
+            """,
+            {**params, "oid": as_uuid(local_origin)},
+        ) or {}
+        if int(gap.get("est") or 0) > 0:
+            estimated_missing = int(gap["est"])
+    if local_origin:
+        policy = await fetch_one(
+            session,
+            "SELECT default_mode, rules_json FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
+            {"tid": tenant_id, "oid": as_uuid(local_origin)},
+        ) or {}
+        policy_exclusions = sum(r.get("mode") == "LOCAL_ONLY" for r in (policy.get("rules_json") or []))
+        if not policy_exclusions and policy.get("default_mode") == "LOCAL_ONLY":
+            policy_exclusions = 1
 
     return {
         "history_mode": history_mode,
