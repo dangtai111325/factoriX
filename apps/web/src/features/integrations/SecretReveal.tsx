@@ -1,3 +1,4 @@
+import { TextArea as TextAreaControl } from '../../components/common/FormControls';
 import { useId, useRef, useState } from 'react';
 import { Check, Copy, KeyRound } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -41,8 +42,8 @@ export function SecretReveal({ secret, close }: { secret: RevealedSecret; close:
           <div id={warningId}>
             <InlineNotice tone="warning">Save this {secret.kind === 'key' ? 'key' : 'secret'} securely. It is shown only once and will be cleared when you close this dialog.</InlineNotice>
           </div>
-          <textarea ref={field} readOnly rows={3} autoComplete="off" spellCheck={false} autoCorrect="off"
-            aria-label={label} value={secret.value} className="fx-input w-full break-all font-mono" />
+          <TextAreaControl ref={field} readOnly rows={3} autoComplete="off" spellCheck={false} autoCorrect="off"
+            aria-label={label} value={secret.value} className="w-full break-all font-mono" />
           <div className="flex flex-wrap items-center gap-3">
             <Button type="button" variant="outline" icon={<Copy size={15} aria-hidden="true" />} loading={copying} onClick={copy}>
               {secret.kind === 'key' ? 'Copy key' : 'Copy secret'}

@@ -1,3 +1,4 @@
+import { TextInput as InputControl } from '../../components/common/FormControls';
 import React, { useState } from 'react';
 import { ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -31,7 +32,7 @@ export function MonitoringPanel({ applicationId, metrics, onDenied }: {
   }
   return <Card title="Monitoring" subtitle="Read measurements for signals authorized by this application.">
     <label className="block max-w-lg text-[13px] font-semibold">Origin ID (optional)
-      <input className="fx-input mt-1 w-full" value={origin} maxLength={36} placeholder="All authorized origins"
+      <InputControl className="mt-1 w-full" value={origin} maxLength={36} placeholder="All authorized origins"
         onChange={e => { setOrigin(e.target.value); setResult(null); setError(''); }} disabled={!!pending} />
     </label>
     <div className="mt-3 flex flex-wrap gap-2">

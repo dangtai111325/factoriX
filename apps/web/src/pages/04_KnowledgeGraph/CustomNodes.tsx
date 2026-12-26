@@ -111,7 +111,7 @@ export const SignalNodeComponent: React.FC<NodeProps> = ({ data, selected }) => 
         </div>
         <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
       </div>
-      <div className="text-[11px] font-mono font-extrabold text-[#0B2545] pl-4">{value}</div>
+      <div className="text-[13px] tabular-nums font-semibold text-[#0B2545] pl-4">{value}</div>
       <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-[#134074]" />
     </div>
   );

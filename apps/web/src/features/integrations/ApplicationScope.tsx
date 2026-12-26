@@ -1,3 +1,4 @@
+import { Checkbox as CheckboxControl, TextInput as InputControl, Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -76,17 +77,17 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
     <div className="space-y-4">
       <div>
         <label htmlFor="app-source-kind" className="text-[12px] font-semibold">Source type</label>
-        <select id="app-source-kind" className="fx-input ml-2" value={kind} onChange={event => {
+        <SelectControl id="app-source-kind" className="ml-2" value={kind} onChange={event => {
           setKind(event.target.value as GrantKind); setQuery(''); setResults([]); setCursors([null]); setNextCursor(null); setStatus('loading');
         }}>
           <option value="signal">Signals</option><option value="asset">Assets</option>
           <option value="model">Data models</option><option value="model_field">Model fields</option>
           <option value="dashboard">Dashboards</option><option value="report">Report runs</option>
-        </select>
+        </SelectControl>
         <label htmlFor="app-source-filter" className="mt-2 block text-[12px] font-semibold">Sources</label>
         <div className="relative mt-1">
           <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
-          <input id="app-source-filter" type="search" className="fx-input !pl-9" value={query}
+          <InputControl id="app-source-filter" type="search" className="!pl-9" value={query}
             maxLength={256} onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); }}
             onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} placeholder="Search by source or path" />
         </div>
@@ -111,7 +112,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
             const id = grantIdentity(option.grant);
             return (
               <label key={id} className="flex items-start gap-3 p-3 hover:bg-[#F9FAFD] cursor-pointer">
-                <input type="checkbox" className="mt-1 h-4 w-4" checked={selected.has(id)}
+                <CheckboxControl className="mt-1 h-4 w-4" checked={selected.has(id)}
                   disabled={!selected.has(id) && scope.grants.length >= 1000}
                   onChange={event => updateGrants(event.target.checked
                     ? [...scope.grants, { ...option.grant, include_descendants: false }]
@@ -150,7 +151,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
                 </div>
                 {grant.source_kind === 'asset' && (
                   <label className="mt-2 flex gap-2 items-center text-xs">
-                    <input type="checkbox" className="w-4 h-4" checked={grant.include_descendants}
+                    <CheckboxControl className="w-4 h-4" checked={grant.include_descendants}
                       onChange={event => updateGrants(scope.grants.map(item => item === grant
                         ? { ...item, include_descendants: event.target.checked } : item))} />
                     Include current and future descendants and their signals where permitted
@@ -169,7 +170,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
         <div className="mt-2 grid sm:grid-cols-2 gap-2">
           {Array.from(choices).sort().map(permission => (
             <label key={permission} className="flex gap-2 items-center text-[13px] min-h-8 cursor-pointer">
-              <input type="checkbox" className="w-4 h-4" checked={scope.permissions.includes(permission)}
+              <CheckboxControl className="w-4 h-4" checked={scope.permissions.includes(permission)}
                 onChange={event => onChange({ ...scope, permissions: event.target.checked
                   ? [...scope.permissions, permission] : scope.permissions.filter(item => item !== permission) })} />
               {permissionLabels[permission] || permission}

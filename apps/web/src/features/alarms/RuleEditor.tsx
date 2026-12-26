@@ -1,3 +1,4 @@
+import { TextArea as TextAreaControl } from '../../components/common/FormControls';
 import { formatTimestamp } from '../../lib/format';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { ChevronLeft, ChevronRight, Play, Search } from 'lucide-react';
@@ -13,7 +14,7 @@ import { SearchField } from '../../components/common/SearchPicker';
 import { listOutputs, type Output } from '../integrations/outputsApi';
 import { alarmGet, alarmWrite, alarmUrl, type AlarmKind, type AlarmSource, type Condition, type Page, type Rule, type Severity } from './alarmApi';
 import { alarmSourceLabels, alarmStateLabel, conditionLabels, severityLabels, transitionLabel } from './alarmLabels';
-import { conditionChoices, conditionDefaults, ruleInitial, rulePayload, type RuleInput } from './ruleModel';
+import { conditionChoices, conditionDefaults, ruleInitial, ruleDraftChanged, rulePayload, type RuleInput } from './ruleModel';
 
 type Preview = { transitions: { transition: string; at: string }[]; state: string };
 const kinds = Object.keys(alarmSourceLabels) as AlarmKind[];
@@ -211,7 +212,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
       <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
         <legend className="px-1 font-semibold">Preview</legend>
         <p>Enter test samples as JSON with at, value, quality and freshness.</p>
-        <textarea aria-label="Preview samples (JSON)" className="fx-input min-h-24 py-2 font-mono" value={samples} onChange={e => { setSamples(e.target.value); setPreview(null); }} />
+        <TextAreaControl aria-label="Preview samples (JSON)" className="min-h-24 font-mono" value={samples} onChange={e => { setSamples(e.target.value); setPreview(null); }} />
         <Button icon={<Play size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={busy} onClick={() => void previewRule()}>Run preview</Button>
         {preview && <div className="space-y-2 text-[13px]" role="status">
           <p>Final state · <strong>{alarmStateLabel(preview.state)}</strong></p>
@@ -228,7 +229,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
           try { rulePayload(draft); setError(''); setConfirm(true); }
           catch (err) { setError(err instanceof Error ? err.message : 'Invalid rule.'); }
         }}>Review save</Button>
-        <Button variant="outline" disabled={busy} onClick={() => setDiscard(true)}>Cancel</Button>
+        <Button variant="outline" disabled={busy} onClick={() => ruleDraftChanged(ruleInitial(rule), draft, samples, changeReason) ? setDiscard(true) : onCancel()}>Cancel</Button>
       </div>
     </div>
     {confirm && <ConfirmDialog isOpen title="Save alarm rule?" message="Changing an active rule may close its incidents administratively."

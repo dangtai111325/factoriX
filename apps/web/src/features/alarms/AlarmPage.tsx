@@ -1,3 +1,4 @@
+import { Checkbox as CheckboxControl } from '../../components/common/FormControls';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { formatTimestamp as time } from '../../lib/format';
 import { DataTable } from '../../components/common/DataTable';
@@ -85,8 +86,8 @@ function AlarmFilter({ kind, value, origin, factory, onChange }: {
     <TextInput aria-label={'Search ' + label} placeholder={'Find ' + label.toLowerCase()} value={query}
       onChange={e => { setQuery(e.target.value); setCursors([null]); }} />
     <div className="flex gap-2 text-xs">
-      {cursors.length > 1 && <button type="button" className="text-fx-primary underline" onClick={() => setCursors(c => c.slice(0,-1))}>Previous options</button>}
-      {page?.next_cursor && <button type="button" className="text-fx-primary underline" onClick={() => setCursors(c => [...c,page.next_cursor])}>More options</button>}
+      {cursors.length > 1 && <Button type="button" size="sm" variant="ghost" onClick={() => setCursors(c => c.slice(0,-1))}>Previous options</Button>}
+      {page?.next_cursor && <Button type="button" size="sm" variant="ghost" onClick={() => setCursors(c => [...c,page.next_cursor])}>More options</Button>}
       {loading && <span className="text-fx-muted">Loading</span>}
     </div>
     {error && <InlineNotice>{error}</InlineNotice>}
@@ -229,7 +230,7 @@ function Incidents() {
         <Button size="sm" variant="outline" onClick={() => { setCause(''); resetPage(); }}>Clear cause</Button>
       </div>}
       {state === 'active' && <label className="my-2 flex items-center gap-2 text-xs text-fx-muted">
-        <input type="checkbox" checked={showAllLevels} onChange={e => { setShowAllLevels(e.target.checked); resetPage(); }} />
+        <CheckboxControl checked={showAllLevels} onChange={e => { setShowAllLevels(e.target.checked); resetPage(); }} />
         Show all severity levels, including levels grouped under the highest
       </label>}
       <div className="my-2 flex flex-wrap gap-2">

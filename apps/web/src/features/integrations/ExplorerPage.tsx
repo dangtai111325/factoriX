@@ -1,3 +1,5 @@
+import { TextArea as TextAreaControl } from '../../components/common/FormControls';
+import { TextInput as InputControl, Select as SelectControl } from '../../components/common/FormControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Check, Copy, Play, RefreshCw, Search } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -351,12 +353,12 @@ export function ExplorerPage() {
           resetResult(); setAppId(''); setAsset(null); setScopeInfo(null); setScopeError(''); setNotice(''); setReload(n => n + 1);
         }}>Refresh applications</Button>}>
         <div className="flex flex-wrap items-center gap-3">
-          <select aria-label="Application scope" id="explorer-app" className="fx-input w-full max-w-md" value={appId} onChange={e => {
+          <SelectControl aria-label="Application scope" id="explorer-app" className="w-full max-w-md" value={appId} onChange={e => {
             resetResult(); setNotice(''); setAsset(null); setScopeInfo(null); setScopeError(''); setAppId(e.target.value);
           }}>
             <option value="">Select an application with an active key</option>
             {apps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          </SelectControl>
           {app && scopeInfo && <StatusBadge status="ACTIVE" label="Access verified" />}
           {app && !scopeInfo && !scopeError && <span role="status">Checking access…</span>}
           <Link className="font-semibold text-fx-primary hover:underline" to="/integrations/applications">Manage applications</Link>
@@ -423,7 +425,7 @@ export function ExplorerPage() {
                 {current.parameters.filter(param => current.path !== '/points/{point_id}/history' || param.in === 'path').map(param => (
                   <label key={param.in + ':' + param.name} className="block text-[12px] font-semibold text-fx-body">
                     <span className="mb-1 block font-semibold">{param.name} · {param.in}{param.required ? ' *' : ''}</span>
-                    <input className="fx-input w-full" value={values[param.name] || ''} onChange={e => {
+                    <InputControl className="w-full" value={values[param.name] || ''} onChange={e => {
                       resetResult(); setValues(old => ({ ...old, [param.name]: e.target.value }));
                     }} />
                   </label>
@@ -432,22 +434,22 @@ export function ExplorerPage() {
                   <legend className="px-1 text-[13px] font-semibold">History window</legend>
                   {(['from', 'to'] as const).map(field => <label key={field} className="block text-[12px] font-semibold">
                     {field === 'from' ? 'From (UTC)' : 'To (UTC, exclusive)'}
-                    <input type="datetime-local" className="fx-input mt-1 w-full" value={history[field]}
+                    <InputControl type="datetime-local" className="mt-1 w-full" value={history[field]}
                       onChange={e => { resetResult(); setHistory(old => ({ ...old, [field]: e.target.value })); setSingleCursor(''); }} />
                   </label>)}
                   <label className="block text-[12px] font-semibold">Mode
-                    <select className="fx-input mt-1 w-full" value={singleModes.length ? singleMode : ''}
+                    <SelectControl className="mt-1 w-full" value={singleModes.length ? singleMode : ''}
                       onChange={e => { resetResult(); setSingleMode(e.target.value as HistoryMode); setSingleCursor(''); }}>
                       {!singleModes.length && <option value="">Select an available point first</option>}
                       {singleModes.map(mode => <option key={mode}>{mode}</option>)}
-                    </select>
+                    </SelectControl>
                   </label>
                   <label className="block text-[12px] font-semibold">Limit
-                    <input type="number" min={1} max={1000} className="fx-input mt-1 w-full" value={history.limit}
+                    <InputControl type="number" min={1} max={1000} className="mt-1 w-full" value={history.limit}
                       onChange={e => { resetResult(); setHistory(old => ({ ...old, limit: e.target.value })); setSingleCursor(''); }} />
                   </label>
                   <label className="block text-[12px] font-semibold">Cursor (optional)
-                    <input className="fx-input mt-1 w-full" maxLength={2048} value={singleCursor}
+                    <InputControl className="mt-1 w-full" maxLength={2048} value={singleCursor}
                       onChange={e => { resetResult(); setSingleCursor(e.target.value); }} />
                   </label>
                   {availabilityMessage && <p role="status" className="text-xs text-[#657794]">{availabilityMessage}</p>}
@@ -457,17 +459,17 @@ export function ExplorerPage() {
                   <HistoryEditor value={history} onChange={value => { resetResult(); setHistory(value); }} />}
                 {current.path === '/history/aggregate' && <div className="grid gap-2 sm:grid-cols-2">
                   <label className="text-[12px] font-semibold">Method
-                    <select className="fx-input mt-1 w-full" value={aggregateMethod} onChange={e => { resetResult(); setAggregateMethod(e.target.value); }}>
+                    <SelectControl className="mt-1 w-full" value={aggregateMethod} onChange={e => { resetResult(); setAggregateMethod(e.target.value); }}>
                       {['min', 'max', 'sum', 'avg', 'count'].map(method => <option key={method}>{method}</option>)}
-                    </select>
+                    </SelectControl>
                   </label>
                   <label className="text-[12px] font-semibold">Bucket size (ms)
-                    <input type="number" min={1000} max={86400000} className="fx-input mt-1 w-full" value={bucketMs}
+                    <InputControl type="number" min={1000} max={86400000} className="mt-1 w-full" value={bucketMs}
                       onChange={e => { resetResult(); setBucketMs(e.target.value); }} />
                   </label>
                 </div>}
                 {current.method === 'POST' && !['/history/query', '/history/aggregate'].includes(current.path) && <label className="block text-[13px] font-semibold text-[#334568]">JSON request body
-                  <textarea className="fx-input mt-1 min-h-32 w-full" value={body} onChange={e => { resetResult(); setBody(e.target.value); }} />
+                  <TextAreaControl className="mt-1 min-h-32 w-full" value={body} onChange={e => { resetResult(); setBody(e.target.value); }} />
                 </label>}
                 <div className="flex flex-wrap gap-2">
                   <Button icon={<Play size={15} />} disabled={!app || !scopeInfo || pending} loading={pending} onClick={run}>Run</Button>

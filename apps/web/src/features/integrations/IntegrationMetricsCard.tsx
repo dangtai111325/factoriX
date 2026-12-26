@@ -1,3 +1,4 @@
+import { Select as SelectControl } from '../../components/common/FormControls';
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { RefreshCw } from 'lucide-react';
@@ -68,11 +69,11 @@ export function IntegrationMetricsCard({ outputId }: { outputId: string }) {
   return <Card title="Integration traffic" subtitle="Local measurements. P95 is an approximate upper bound from latency buckets.">
     <div className="flex flex-wrap items-center gap-3">
       <label className="text-[12px] font-semibold">Window
-        <select className="fx-input ml-2" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+        <SelectControl className="ml-2" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
           <option value={15}>15 minutes</option>
           <option value={60}>1 hour</option>
           <option value={1440}>24 hours</option>
-        </select>
+        </SelectControl>
       </label>
       <Button variant="outline" size="sm" icon={<RefreshCw size={14} />} onClick={() => setRefresh(n => n + 1)}>Refresh traffic</Button>
     </div>

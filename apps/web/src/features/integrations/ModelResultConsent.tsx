@@ -1,3 +1,5 @@
+import { TextArea as TextAreaControl } from '../../components/common/FormControls';
+import { Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -116,9 +118,9 @@ export function ModelResultConsent() {
     </button>
     {opened && <div className="space-y-3 border-t border-[#E3EAF3] p-5 text-[13px] text-[#334568]">
       <p>Authorize a specific Center model field revision to expose aggregate results derived from one Edge source. Raw source sharing is a separate decision.</p>
-      <select aria-label="Source type" className="fx-input" value={kind} onChange={e => {
+      <SelectControl aria-label="Source type" value={kind} onChange={e => {
         setKind(e.target.value as SourceKind); setSelected(null); setQuery(''); setSourcePages([null]);
-      }}><option value="signal">Signal</option><option value="asset">Asset</option></select>
+      }}><option value="signal">Signal</option><option value="asset">Asset</option></SelectControl>
       <SearchField label="Search Edge sources" placeholder="Search source or path" value={query}
         onChange={value => { setQuery(value); setSourcePages([null]); setSelected(null); }} />
       {sourceLoading && <p role="status">Loading sources…</p>}
@@ -138,7 +140,7 @@ export function ModelResultConsent() {
         <Button size="sm" variant="outline" disabled={!sourceNext} onClick={() => { if (sourceNext) setSourcePages(old => [...old, sourceNext]); }}>Next sources</Button>
       </div>
       <label className="block">Center field reference JSON
-        <textarea className="fx-input mt-1 w-full font-mono" rows={3} value={reference} onChange={e => setReference(e.target.value)}
+        <TextAreaControl className="mt-1 w-full font-mono" rows={3} value={reference} onChange={e => setReference(e.target.value)}
           placeholder='Paste the copied model field reference' />
       </label>
       <Button size="sm" disabled={!selected || !reference.trim()} onClick={review}>Review consent</Button>

@@ -15,3 +15,9 @@ export function Select({ controlSize = 'default', className = '', ...props }: Re
 export function Checkbox(props: Omit<InputProps, 'type'>) { return <input {...props} type="checkbox" className={'fx-choice ' + (props.className || '')} />; }
 export function Radio(props: Omit<InputProps, 'type'>) { return <input {...props} type="radio" className={'fx-choice ' + (props.className || '')} />; }
 export function Switch(props: Omit<InputProps, 'type' | 'role'>) { return <input {...props} type="checkbox" role="switch" className={'fx-choice ' + (props.className || '')} />; }
+
+export const TextArea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(
+  function TextArea({ className = '', rows = 3, ...props }, ref) {
+    return <textarea {...props} rows={rows} ref={ref} className={['fx-input !py-2', className].join(' ')} />;
+  },
+);

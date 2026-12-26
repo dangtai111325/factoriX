@@ -1,3 +1,4 @@
+import { Select as SelectControl } from '../../components/common/FormControls';
 import { useState } from 'react';
 import { Activity, ChevronDown, Copy, KeyRound, Pause, Play, Send, ShieldOff } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -58,12 +59,12 @@ export function OutputTable({ items, select }: { items: Output[]; select: (actio
         <SearchField label="Search outputs" placeholder="Search name or destination" value={query}
           onChange={value => { setQuery(value); changePage(0); }} />
       </div>
-      <select className="fx-input max-w-44" aria-label="Output state" value={state}
+      <SelectControl className="max-w-44" aria-label="Output state" value={state}
         onChange={e => { setState(e.target.value); changePage(0); }}>
         <option value="">All states</option>
         <option value="ACTIVE">Active</option><option value="PAUSED">Paused</option>
         <option value="DRAFT">Draft</option><option value="REVOKED">Revoked</option>
-      </select>
+      </SelectControl>
       <span className="ml-auto text-[12px] text-fx-muted" aria-live="polite">{matches.length} of {items.length} outputs</span>
     </div>
     {rows.length ? <DataTable label="Outputs" minWidth={780} rowKey={item => item.id} rows={rows} columns={[

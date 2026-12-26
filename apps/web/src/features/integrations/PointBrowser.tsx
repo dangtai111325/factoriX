@@ -1,3 +1,4 @@
+import { Select as SelectControl } from '../../components/common/FormControls';
 import { AppPointInspector } from './AppPointInspector';
 import React, { useEffect, useState } from 'react';
 import { Activity, History, ScanSearch } from 'lucide-react';
@@ -96,9 +97,9 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
         {(!canReadLatest || !point.capabilities.latest) && <p>Latest values require permission to read current values.</p>}
         {canHistory && activeMode && <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-[12px]">History mode
-            <select className="fx-input" value={activeMode} onChange={e => setMode(e.target.value as HistoryMode)}>
+            <SelectControl value={activeMode} onChange={e => setMode(e.target.value as HistoryMode)}>
               {modes.map(item => <option key={item} value={item}>{item}</option>)}
-            </select>
+            </SelectControl>
           </label>
           <Button size="sm" variant="secondary" icon={<History size={14} />} onClick={() => onHistory(point, activeMode)}>Query history</Button>
         </div>}

@@ -789,7 +789,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     ? `Signals bound directly to ${resources.find((r) => r.id === selectedFilter.replace('data:', ''))?.name || ''}`
                     : resources.find((r) => r.id === selectedFilter)?.name || selectedFilter}
                 </span>
-                <span className="text-[#64748B] font-mono">({filteredSignals.length} signals)</span>
+                <span className="text-[#64748B] tabular-nums">({filteredSignals.length} signals)</span>
               </div>
               <button
                 type="button"
@@ -813,7 +813,7 @@ export const SignalsCatalogPage: React.FC = () => {
                   placeholder="Search signal, asset, Edge or connection…"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-9 pr-3 py-1.5 border border-slate-300 rounded text-[12px] focus:outline-none focus:border-blue-500 font-mono"
+                  className="w-full pl-9 pr-3 py-1.5 border border-slate-300 rounded text-[12px] focus:outline-none focus:border-blue-500"
                 />
               </div>
 
@@ -1003,7 +1003,7 @@ export const SignalsCatalogPage: React.FC = () => {
                           <div className="text-[13px] font-bold font-mono text-[#0B2545] truncate max-w-[150px]">
                             {sig.key || sig.tag || sig.name}
                           </div>
-                          <div className="text-[11px] text-[#657794] font-mono truncate max-w-[150px]">
+                          <div className="text-[12px] text-[#657794] truncate max-w-[150px]">
                             {res?.name || sig.resourcePath || '—'}
                           </div>
                           {sig.originLabel && (
@@ -1047,7 +1047,7 @@ export const SignalsCatalogPage: React.FC = () => {
 
                       <div className="mt-2.5">
                         <div
-                          className={`text-[22px] font-black font-mono tabular-nums truncate ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
+                          className={`text-[22px] font-bold tabular-nums truncate ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                         >
                           <SignalReading text={formattedVal} unit={sig.unit} traceEvent={sig.traceEvent} />
                         </div>
@@ -1057,7 +1057,7 @@ export const SignalsCatalogPage: React.FC = () => {
                       <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
                         <StatusBadge status={sig.quality || 'NO_DATA'} />
                         <span
-                          className="text-[#657794] font-mono text-[10px] text-right"
+                          className="text-[#657794] tabular-nums text-[12px] text-right"
                           title={`Last read ${formatTimestamp(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)} · Last change ${formatTimestamp(sig.lastValueChangedAt)}`}
                         >
                           read {timeAgo(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
@@ -1191,11 +1191,11 @@ export const SignalsCatalogPage: React.FC = () => {
                                 </div>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 text-[#657794] font-mono text-[11px] max-w-[220px] truncate" title={res?.name || sig.resourcePath}>
+                            <td className="py-2.5 px-3 text-[#657794] text-[12px] max-w-[220px] truncate" title={res?.name || sig.resourcePath}>
                               {res?.name || sig.resourcePath || '—'}
                             </td>
                             <td
-                              className={`py-2.5 px-3 font-mono font-black text-xs tabular-nums ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
+                              className={`py-2.5 px-3 font-bold text-[13px] tabular-nums ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                             >
                               <SignalReading text={formattedVal} unit={sig.unit} traceEvent={sig.traceEvent} />
                               <DelayNote sig={sig} />
@@ -1211,13 +1211,13 @@ export const SignalsCatalogPage: React.FC = () => {
                               <StatusBadge status={sig.quality || 'NO_DATA'} />
                             </td>
                             <td
-                              className="py-2.5 px-3 text-right text-[#657794] font-mono text-[11px] whitespace-nowrap"
+                              className="py-2.5 px-3 text-right text-[#657794] tabular-nums text-[12px] whitespace-nowrap"
                               title={formatTimestamp(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
                             >
                               {timeAgo(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
                             </td>
                             <td
-                              className="py-2.5 px-3 text-right text-[#657794] font-mono text-[11px] whitespace-nowrap"
+                              className="py-2.5 px-3 text-right text-[#657794] tabular-nums text-[12px] whitespace-nowrap"
                               title={formatTimestamp(sig.lastValueChangedAt)}
                             >
                               {sig.lastValueChangedAt ? timeAgo(sig.lastValueChangedAt) : '—'}

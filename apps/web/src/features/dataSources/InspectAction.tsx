@@ -23,5 +23,5 @@ export function InspectAction({signalId,modelId,path,revision}:{signalId?:string
   return <><Button type="button" size="sm" variant="ghost" icon={modelId?<Calculator size={14}/>:<ScanSearch size={14}/>} onClick={()=>{setOpen(true);}}
     aria-label={modelId?'Explain field calculation':'Inspect source'}>{modelId?'Calculation':'Inspect source'}</Button>
     {open && id && <SourceInspector pointId={id} initialTab={modelId?'Calculation':'Overview'} onClose={()=>setOpen(false)}/>}
-    {open && !id && <span role="status">{error || 'Resolving field…'} <button onClick={()=>setOpen(false)} type="button">Close</button></span>}</>;
+    {open && !id && <span role="status">{error || 'Resolving field…'} <Button size="sm" variant="ghost" onClick={()=>setOpen(false)} type="button">Close</Button></span>}</>;
 }

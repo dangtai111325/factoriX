@@ -1,3 +1,4 @@
+import { TextInput as InputControl } from '../../components/common/FormControls';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { Button } from '../../components/common/Button';
@@ -47,8 +48,8 @@ export function RangeInputs({ maxDays, onRange, label = 'UTC range' }: {
   return <fieldset className="space-y-2">
     <legend className="font-semibold text-sm">{label}</legend>
     <div className="grid gap-2 sm:grid-cols-2">
-      <label className="text-xs">From (UTC)<input type="datetime-local" className="fx-input mt-1" value={from} onChange={e => setFrom(e.target.value)} /></label>
-      <label className="text-xs">To, exclusive (UTC)<input type="datetime-local" className="fx-input mt-1" value={to} onChange={e => setTo(e.target.value)} /></label>
+      <label className="text-xs">From (UTC)<InputControl type="datetime-local" className="mt-1" value={from} onChange={e => setFrom(e.target.value)} /></label>
+      <label className="text-xs">To, exclusive (UTC)<InputControl type="datetime-local" className="mt-1" value={to} onChange={e => setTo(e.target.value)} /></label>
     </div>{error && <InlineNotice>{error}</InlineNotice>}
   </fieldset>;
 }

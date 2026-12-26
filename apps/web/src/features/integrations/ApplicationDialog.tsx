@@ -1,3 +1,6 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { TextArea as TextAreaControl } from '../../components/common/FormControls';
+import { Checkbox as CheckboxControl, TextInput as InputControl } from '../../components/common/FormControls';
 import { useId, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import type { IntegrationContext } from './secretSession';
@@ -67,7 +70,7 @@ export function ApplicationDialog({ action, close, update }: {
 
   function cancel() {
     if (submit.isRunning()) return;
-    const changed = name || description || expiry || (app ? scope !== app.scope : scope.grants.length > 0);
+    const changed = name || description || expiry || (app ? JSON.stringify(scope) !== JSON.stringify(app.scope) : scope.grants.length > 0 || scope.permissions.length > 0);
     if (changed) setDiscard(true);
     else close();
   }
@@ -98,11 +101,11 @@ export function ApplicationDialog({ action, close, update }: {
                 {action.type === 'create' && (
                   <>
                     <label className="block text-[12px] font-semibold">Name (required)
-                      <input required maxLength={160} value={name} onChange={event => setName(event.target.value)}
+                      <InputControl required maxLength={160} value={name} onChange={event => setName(event.target.value)}
                         className="fx-input mt-1 font-normal" autoComplete="off" />
                     </label>
                     <label className="block text-[12px] font-semibold">Description (optional)
-                      <textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
+                      <TextAreaControl maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
                         className="fx-input !py-2 mt-1 font-normal" rows={2} />
                     </label>
                   </>
@@ -112,7 +115,7 @@ export function ApplicationDialog({ action, close, update }: {
                 {action.type === 'scope' && (!scope.grants.length || !scope.permissions.length) &&
                   <p className="text-amber-800">Access needs at least one source and permission. To remove all access, disable the application or revoke its keys.</p>}
                 {removing && <label className="flex items-start gap-2 text-[13px] text-amber-800">
-                  <input type="checkbox" checked={confirmedRemoval} onChange={e => setConfirmedRemoval(e.target.checked)} />
+                  <CheckboxControl checked={confirmedRemoval} onChange={e => setConfirmedRemoval(e.target.checked)} />
                   I understand that removed access will stop working for every key after saving.
                 </label>}
                 {action.type === 'rotate' && (
@@ -120,7 +123,7 @@ export function ApplicationDialog({ action, close, update }: {
                 )}
                 {action.type !== 'scope' && (
                   <label className="block text-[12px] font-semibold">Key expiry (UTC)
-                    <input className="fx-input mt-1 font-normal" type="datetime-local" required value={expiry}
+                    <InputControl className="mt-1 font-normal" type="datetime-local" required value={expiry}
                       aria-invalid={error.includes('expiry') || undefined}
                       aria-describedby={error.includes('expiry') ? errorId : undefined}
                       onChange={event => { setExpiry(event.target.value); setError(''); }} />
@@ -128,7 +131,7 @@ export function ApplicationDialog({ action, close, update }: {
                 )}
               </fieldset>
               <div className="p-4 border-t border-[#E3EAF3]">
-                {error && <p id={errorId} role="alert" className="mb-3 text-red-700">{error}</p>}
+                {error && <div id={errorId} className="mb-3"><InlineNotice>{error}</InlineNotice></div>}
                 {editScope && (
                   <p className="mb-3 text-xs text-[#526580]" aria-live="polite">
                     {scope.grants.length} sources · {scope.permissions.length} permissions

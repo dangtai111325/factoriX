@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { alarmSourceLabels, alarmStateLabel, conditionLabels, qualityLabel, severityLabels, transitionLabel } from '../src/features/alarms/alarmLabels';
-import { conditionChoices, conditionDefaults, ruleInitial, rulePayload } from '../src/features/alarms/ruleModel';
+import { conditionChoices, conditionDefaults, ruleInitial, ruleDraftChanged, rulePayload } from '../src/features/alarms/ruleModel';
 
 test('alarm conditions follow the selected source type', () => {
   assert.equal(conditionChoices('signal', 'float64')[0], 'HIGH');
@@ -49,4 +49,15 @@ test('alarm display labels are contextual and do not change wire values', () => 
   assert.equal(qualityLabel('PARTIAL'), 'Partial');
   assert.equal(rule.condition, 'MODEL_INVALID');
   assert.equal(rule.name, 'My_ALARM_name');
+});
+
+test('canceling an untouched or reverted alarm rule does not ask to discard', () => {
+  const initial = ruleInitial();
+  assert.equal(ruleDraftChanged(initial, ruleInitial()), false);
+  assert.equal(ruleDraftChanged(initial, { ...initial, name: 'High temperature' }), true);
+  assert.equal(ruleDraftChanged(initial, { ...initial, name: '' }), false);
+  assert.equal(ruleDraftChanged(initial, initial, '[]', 'Maintenance'), true);
+  assert.equal(ruleDraftChanged(initial, initial, '[{"value":1}]'), true);
+  assert.equal(ruleDraftChanged({ ...initial, destination_ids: ['a', 'b'] },
+    { ...initial, destination_ids: ['b', 'a'] }), false);
 });

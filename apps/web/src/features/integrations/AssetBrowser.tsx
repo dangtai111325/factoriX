@@ -1,3 +1,4 @@
+import { TextInput as InputControl, Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -76,13 +77,13 @@ export function AssetBrowser({ applicationId, onSelect, onDenied }: {
   return <Card title="Assets and origins" subtitle="Browse assets available to this application. Search includes visible assets at any level.">
     <div className="grid gap-3 sm:grid-cols-2">
       <label className="text-[12px] font-semibold">Origin
-        <select className="fx-input mt-1 w-full" value={origin} onChange={e => { setOrigin(e.target.value); navigate([]); }}>
+        <SelectControl className="mt-1 w-full" value={origin} onChange={e => { setOrigin(e.target.value); navigate([]); }}>
           <option value="">All visible origins</option>
           {origins.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}</option>)}
-        </select>
+        </SelectControl>
       </label>
       <label className="text-[12px] font-semibold">Search assets
-        <input className="fx-input mt-1 w-full" value={query} maxLength={256} placeholder="Name or code"
+        <InputControl className="mt-1 w-full" value={query} maxLength={256} placeholder="Name or code"
           onChange={e => { setQuery(e.target.value); setParents([]); setCursors([null]); }} />
       </label>
     </div>

@@ -25,7 +25,7 @@ function SourceDetails({ source, role }: { source: SourceEvidence; role?: string
     <summary className="cursor-pointer font-semibold [overflow-wrap:anywhere]">
       {role && role + ' · '}{source.label || source.source_id} · {methodLabels[source.method]}
     </summary>
-    <div className="break-all font-mono text-fx-muted">Origin {source.origin_id} · Source {source.source_id}</div>
+    <div className="break-all text-fx-muted">Origin <span className="font-mono text-xs">{source.origin_id}</span> · Source <span className="font-mono text-xs">{source.source_id}</span></div>
     {(source.kind === 'signal' || source.kind === 'model_field') && <p>
       Revision {valueText(source.schema_revision)} · Epoch {valueText(source.epoch)} · {source.mode ? modeLabels[source.mode] : sourceLabels[source.kind]} · {qualityPolicyLabels[source.quality_policy]}
     </p>}

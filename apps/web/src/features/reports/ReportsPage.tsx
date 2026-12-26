@@ -1,3 +1,4 @@
+import { Checkbox as CheckboxControl, Select as SelectControl } from '../../components/common/FormControls';
 import { DataTable } from '../../components/common/DataTable';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
@@ -46,7 +47,7 @@ function GeneratePanel({ template, info, onClose, onGenerated }: { template: Rep
   }
   return <Card title={'Generate · ' + template.name} subtitle={'Template revision ' + template.revision}>
     <div className="space-y-3 text-[13px]"><p>Uses the saved template scope and timezone {template.timezone}.</p>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} /> Adjust scope for this run only</label>
+      <label className="flex items-center gap-2"><CheckboxControl checked={override} onChange={e => setOverride(e.target.checked)} /> Adjust scope for this run only</label>
       {override && <ScopeEditor scope={scope} onChange={setScope} />}
       <RangeInputs maxDays={info.limits.max_window_days} onRange={setRange} />
       {error && <InlineNotice>{error}</InlineNotice>}
@@ -133,17 +134,17 @@ function Runs({ info }: { info: ReportInfo }) {
     action={<Button size="sm" variant="outline" icon={<RefreshCw size={14} />} onClick={() => setRefresh(n => n + 1)}>Refresh</Button>}>
     <div className="space-y-3 text-[13px]">
       <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,24rem)_12rem]"><SearchField label="Search reports" placeholder="Report name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-        <label className="text-xs">State<select className="fx-input mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
-          <option value="">All states</option>{(Object.keys(stateLabels) as ReportRun['state'][]).map(s => <option key={s} value={s}>{stateLabels[s]}</option>)}</select></label></div>
+        <label className="text-xs">State<SelectControl className="mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
+          <option value="">All states</option>{(Object.keys(stateLabels) as ReportRun['state'][]).map(s => <option key={s} value={s}>{stateLabels[s]}</option>)}</SelectControl></label></div>
       {(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}{notice && <InlineNotice tone="success">{notice}</InlineNotice>}
       {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}{page && !page.items.length && <p className="py-5 text-center text-fx-muted">No generated reports match.</p>}
       {selected && <div className="space-y-2 rounded-card border border-fx-border p-3">
         <div className="flex justify-between"><strong>{selected.template_name} · v{selected.version}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
-        <p className="break-all font-mono text-xs text-fx-muted">{selected.id} · template revision {selected.template_revision}</p><RangeText range={selected.range} />
+        <p className="break-all text-xs text-fx-muted"><span className="font-mono">{selected.id}</span> · template revision {selected.template_revision}</p><RangeText range={selected.range} />
         {selected.coverage && <p>Coverage · {selected.coverage.valid_sources}/{selected.coverage.required_sources} sources · {selected.coverage.time_fraction === null ? 'Time coverage unknown' : Math.round(selected.coverage.time_fraction * 100) + '%'}</p>}
         {selected.issues.map((issue, i) => <p key={i}>{issueLabel(issue.code)} · {issue.message}</p>)}
         {selected.previous_run_id && <p className="break-all">Previous run · {selected.previous_run_id}</p>}
-        {selected.artifacts.map(a => <p key={a.format} className="break-all font-mono text-xs text-fx-muted">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 {a.sha256}</p>)}
+        {selected.artifacts.map(a => <p key={a.format} className="break-all text-xs text-fx-muted">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 <span className="font-mono">{a.sha256}</span></p>)}
       </div>}
       <DataTable<ReportRun> label="Generated reports" rows={page?.items ?? []} rowKey={run => run.id} minWidth={760}
           columns={[

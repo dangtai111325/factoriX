@@ -1,3 +1,4 @@
+import { Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { ApiError } from '../../api/client';
@@ -158,11 +159,11 @@ function DeliveryContent() {
       }}>Refresh</Button>}>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="block w-full max-w-md text-[12px] font-semibold">Output
-          <select className="fx-input mt-1 w-full" value={id} disabled={outputs.loading || !!outputs.error}
+          <SelectControl className="mt-1 w-full" value={id} disabled={outputs.loading || !!outputs.error}
             onChange={e => { setParams(e.target.value ? { output: e.target.value } : {}); setCursors([null]); }}>
             <option value="">Select output</option>
             {outputs.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          </SelectControl>
         </label>
         {selected && <div className="flex flex-wrap items-center gap-2 pb-1">
           <StatusBadge status={selected.state} label={selected.state === 'REVOKED' ? 'Revoked' : undefined} />

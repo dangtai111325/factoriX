@@ -1,3 +1,4 @@
+import { Checkbox as CheckboxControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
@@ -117,7 +118,7 @@ export function ModelPublications() {
       confirmLabel="Save publication" confirmDisabled={!!error} error={error || null} onConfirm={apply} onCancel={() => setDecision(null)}>
       <p>{decision.item.name} · {decision.item.field_path} · revision {decision.item.schema_revision}</p>
       {decision.enabled && <label className="mt-3 flex gap-2">
-        <input type="checkbox" checked={decision.aggregate} onChange={e => setDecision({ ...decision, aggregate: e.target.checked })} />
+        <CheckboxControl checked={decision.aggregate} onChange={e => setDecision({ ...decision, aggregate: e.target.checked })} />
         Allow aggregate access only
       </label>}
     </ConfirmDialog>}

@@ -1,3 +1,5 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import { Button } from '../../components/common/Button';
 import { X, ClipboardList, Database, Calculator, History, Network, Activity } from 'lucide-react';
 import { DependencyLinks } from './DependencyLinks';
@@ -12,7 +14,7 @@ const tabIcons = { Overview: ClipboardList, Source: Database, Calculation: Calcu
 function detail(label:string, value:unknown) {
   const display = value == null ? 'Unavailable' : typeof value === 'object' ? JSON.stringify(value) : String(value);
   return <div key={label} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 border-b border-fx-border py-2 text-[13px]">
-    <dt className="text-slate-500">{label}</dt><dd className={'break-words min-w-0 text-fx-body'+(/ ID$|Field path/.test(label)?' font-mono text-[12px]':'')}>{display}</dd></div>;
+    <dt className="text-xs text-fx-muted">{label}</dt><dd className={'break-words min-w-0 text-fx-body'+(/ ID$|Field path/.test(label)?' font-mono text-[12px]':'')}>{display}</dd></div>;
 }
 export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId:string;onClose:()=>void;initialTab?:typeof tabs[number]}) {
   // Mount in the top layer even when opened inside another drawer or modal.
@@ -42,8 +44,8 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
         <h2 className="min-w-0 break-words text-lg font-semibold text-fx-ink">{s?.label || 'Data Inspector'}</h2>
         <Button type="button" size="sm" variant="secondary" icon={<X size={14}/>} onClick={onClose}>Close</Button>
       </header>
-    {active?.error && <p role="alert">{active.error}</p>}
-    {!active && <p role="status">Loading source…</p>}
+    {active?.error && <InlineNotice className="my-3">{active.error}</InlineNotice>}
+    {!active && <RemoteLoadingState subject="source" className="!py-3" />}
     {e && s && <><p className="my-3 text-[12px] text-fx-muted">{sourcePath(s)}</p>
       <nav aria-label="Inspector sections" className="my-3 flex flex-wrap gap-1 border-b border-[#D4DFEC] pb-3">{tabs.map(t=>{
         const Icon=tabIcons[t];

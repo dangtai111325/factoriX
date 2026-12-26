@@ -244,10 +244,10 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
               </span>
             )}
           </span>
-          {sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{sub}</span>}
+          {sub && <span className="block truncate text-[12px] font-normal text-[#657794]">{sub}</span>}
         </span>
         {used && <span className="text-[9px] font-bold uppercase text-[#2A82E7] shrink-0">in use</span>}
-        {it.has_last_value && <span className="text-[10px] font-mono text-[#657794] shrink-0 max-w-[70px] truncate">{formatValue(it.last_value, { unit: null })}</span>}
+        {it.has_last_value && <span className="text-[12px] tabular-nums text-[#657794] shrink-0 max-w-[70px] truncate">{formatValue(it.last_value, { unit: null })}</span>}
       </button>
     );
   };
@@ -587,7 +587,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
       )}
       <div className="flex items-center gap-2 text-[12px]">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
-        <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
+        <span className="tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
         <span className="text-[10px] text-[#94A3B8] ml-auto whitespace-nowrap">
           {dot.title}
           {at ? ` · ${mirror ? 'synced' : 'updated'} ${formatAge(at, now)}` : ''}

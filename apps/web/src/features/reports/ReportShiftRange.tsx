@@ -1,3 +1,4 @@
+import { TextInput as InputControl, Select as SelectControl } from '../../components/common/FormControls';
 import { issueLabel } from './reportLabels';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
@@ -18,11 +19,11 @@ export function ShiftPicker({ value, onChange }: { value: string | null; onChang
   return <fieldset className="space-y-2"><legend className="text-sm font-semibold">Production shift</legend>
     <SearchField label="Search shifts" placeholder="Shift name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
     <label className="block text-xs">Saved shift definition
-      <select className="fx-input mt-1" value={value || ''} onChange={e => onChange(e.target.value || null)}>
+      <SelectControl className="mt-1" value={value || ''} onChange={e => onChange(e.target.value || null)}>
         <option value="">No shift</option>
         {value && !page?.items.some(s => s.id === value) && <option value={value}>Selected shift · {value}</option>}
         {page?.items.map(s => <option key={s.id} value={s.id}>{s.name} · {s.timezone}</option>)}
-      </select>
+      </SelectControl>
     </label>
     {loading && <p role="status">Loading shifts…</p>}{error && <InlineNotice>{error}</InlineNotice>}
     <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
@@ -77,7 +78,7 @@ export function ShiftRangeInputs({ shiftId, onRange }: { shiftId: string; onRang
   }
   return <fieldset className="space-y-2"><legend className="text-sm font-semibold">Production date and shift window</legend>
     {shift && <p className="text-xs text-fx-muted">{shift.name} · {shift.timezone}. Production date is the date the shift starts.</p>}
-    <label className="block text-xs">Production date<input type="date" className="fx-input mt-1" value={date} onChange={e => {
+    <label className="block text-xs">Production date<InputControl type="date" className="mt-1" value={date} onChange={e => {
       version.current++; setBusy(false); setDate(e.target.value); setPreview(null); setSelected(null); callback.current(null);
     }} /></label>
     <Button size="sm" variant="outline" disabled={!shift || !date || busy} onClick={() => void load()}>Show shift windows</Button>

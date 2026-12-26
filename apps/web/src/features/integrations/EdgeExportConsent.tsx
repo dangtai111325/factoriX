@@ -1,3 +1,4 @@
+import { Checkbox as CheckboxControl, TextInput as InputControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { ApiError } from '../../api/client';
@@ -114,7 +115,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
       <div className="flex gap-2 flex-wrap items-center">
         <label className="relative flex-1 min-w-[12rem]">
           <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
-          <input type="search" className="fx-input !pl-9" aria-label={'Search ' + kind + 's for Center export'}
+          <InputControl type="search" className="!pl-9" aria-label={'Search ' + kind + 's for Center export'}
             value={query} maxLength={256} placeholder={'Search by ' + (kind === 'model_field' ? 'field' : kind) + ' or path'}
             onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); setNotice(''); setLoading(true); }} />
         </label>
@@ -134,7 +135,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
         {batch.length>0 && <><details><summary className="cursor-pointer">Review selected signals</summary>
           <ul className="max-h-40 overflow-y-auto">{batch.map(r=><li key={r.signal_id} className="py-1">
             <a href={'/collector/signals?signalId='+encodeURIComponent(r.signal_id)} className="underline">{r.path} · {r.label}</a>
-            <button type="button" className="ml-2" onClick={()=>toggle(r)}>Remove</button></li>)}</ul></details>
+            <Button type="button" size="sm" variant="ghost" className="ml-2" onClick={()=>toggle(r)}>Remove</Button></li>)}</ul></details>
           <div className="flex flex-wrap gap-2"><Button size="sm" variant={targetEnabled?'outline':'danger'} disabled={unavailable}
             onClick={()=>setConfirmBatch([...batch])}>{targetEnabled?'Allow export':'Withdraw export'} for {batch.length} signals</Button>
             <Button size="sm" variant="outline" onClick={()=>setBatch([])}>Clear selection</Button></div></>}
@@ -144,7 +145,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
         <ul className="divide-y divide-[#E3EAF3] max-h-96 overflow-auto">
           {rows.map(item => (
             <li key={consentId(item)} className="flex flex-wrap items-center justify-between gap-3 py-3">
-              {'signal_id' in item && <input type="checkbox" checked={checkedIds.has(item.signal_id)} disabled={!compatible(item)}
+              {'signal_id' in item && <CheckboxControl checked={checkedIds.has(item.signal_id)} disabled={!compatible(item)}
                 aria-label={'Select '+item.label+' · '+item.path} onChange={()=>toggle(item)}/>}
               <div className="min-w-0 flex-1 break-words">
                 <h4 className="font-semibold text-[#111B37]">{item.label}</h4>

@@ -55,3 +55,10 @@ export function ruleInitial(rule?: Rule): RuleInput {
     quality_policy: 'HOLD_UNKNOWN', destination_ids: rule?.destination_ids || [], group_mode: rule?.group_mode || 'ALL',
   };
 }
+
+/** Compare persisted rule fields and unsaved preview inputs, including edits reverted by the user. */
+export function ruleDraftChanged(initial: RuleInput, draft: RuleInput, samples = '[]', reason = '') {
+  const normalized = (value: RuleInput) => ({ ...value, destination_ids: [...value.destination_ids].sort() });
+  return JSON.stringify(normalized(initial)) !== JSON.stringify(normalized(draft)) ||
+    samples.trim() !== '[]' || Boolean(reason.trim());
+}

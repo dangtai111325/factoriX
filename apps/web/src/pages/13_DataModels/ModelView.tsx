@@ -297,7 +297,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                 <li key={key}>
                   <button type="button" aria-expanded={open} onClick={() => setOpenSnap(open ? null : key)} className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-[#F8FAFC]">
                     {open ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
-                    <span className="font-mono text-[11px] text-[#111B37]">{s.sampledAt ? new Date(s.sampledAt).toLocaleTimeString(undefined, { hour12: false }) : '—'}</span>
+                    <span className="tabular-nums text-[12px] text-[#111B37]">{s.sampledAt ? new Date(s.sampledAt).toLocaleTimeString(undefined, { hour12: false }) : '—'}</span>
                     <span className="text-[10px] text-[#94A3B8]">{timeAgo(s.sampledAt, now)}</span>
                     {s.errorCount > 0 && <span className="ml-auto text-[10px] font-semibold text-red-700">{s.errorCount} error(s)</span>}
                     {!open && !s.errorCount && <span className="ml-auto font-mono text-[10px] text-[#657794] truncate max-w-[55%]">{formatJsonText(s.body, false).slice(0, 80)}</span>}
@@ -372,7 +372,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                         <RuleText text={f!.exprText} index={index} />
                       )}
                     </td>
-                    <td className="px-2 py-1.5 font-mono text-[11px] text-[#334568] max-w-[260px] truncate" title={value}>
+                    <td className="px-2 py-1.5 tabular-nums text-[13px] text-[#334568] max-w-[260px] truncate" title={value}>
                       {value || (container ? '' : '—')}
                     </td>
                     <td className="px-2 py-1.5">{!container && <InspectAction modelId={modelId} path={fieldPath} revision={detail?.version}/>} {fq && running ? <QualityDot quality={fq.quality} reason={fq.reason} /> : null}</td>

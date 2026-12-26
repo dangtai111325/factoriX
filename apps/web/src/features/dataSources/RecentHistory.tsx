@@ -1,3 +1,5 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import React, { useEffect, useState } from 'react';
 import { queryHistorianSeries, type HistorianSeriesResult } from '../../lib/storagePhysicalApi';
 import { serverNowMs } from '../../lib/serverClock';
@@ -17,8 +19,8 @@ export function RecentHistory({ source }: { source: Source }) {
       .catch(e => { if (!ctrl.signal.aborted) setAnswer({ error: e.message }); });
     return () => ctrl.abort();
   }, [source]);
-  if (!answer) return <p role="status">Loading the last hour…</p>;
-  if (answer.error) return <p role="alert">{answer.error}</p>;
+  if (!answer) return <RemoteLoadingState subject="recent history" className="!py-3" />;
+  if (answer.error) return <InlineNotice>{answer.error}</InlineNotice>;
   const series = answer.series;
   if (!series?.points.length) return <p>No retained samples in the last hour.</p>;
   const points = historyPlotPoints(series.points);
@@ -46,6 +48,6 @@ export function RecentHistory({ source }: { source: Source }) {
       <path d={commands} fill="none" stroke="#134074" strokeWidth="2"/>
       {valid.length === 1 && <circle cx={5 + (valid[0].t - t0) / dt * 290} cy="35" r="3" fill="#134074"/>}
     </svg>
-    <small>{new Date(t0).toLocaleTimeString()} – {new Date(t1).toLocaleTimeString()}</small>
+    <small className="text-xs text-fx-muted">{new Date(t0).toLocaleTimeString()} – {new Date(t1).toLocaleTimeString()}</small>
   </figure>;
 }
