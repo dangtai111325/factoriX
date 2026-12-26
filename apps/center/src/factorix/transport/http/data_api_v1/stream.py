@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import Field, TypeAdapter, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from factorix.application import live_trace
 from factorix.application.data_api.contracts_v1 import Contract, LatestBatchRequest, LatestValue
 from factorix.application.integration_access import Principal
 from factorix.application.integration_access.postgres import access_for_key
@@ -150,16 +152,47 @@ class _Group:
 
 
 @dataclass
+class _RefreshTiming:
+    """Per-refresh durations and counts only. Never include client data or a clock timestamp."""
+
+    groups: int
+    points: int
+    due_late_us: int
+    frames: int = 0
+    items: int = 0
+    joins: int = 0
+    joined: int = 0
+    in_flight: int = 0
+    read_us: int = 0
+    diff_us: int = 0
+    auth_us: int = 0
+    send_us: int = 0
+    total_us: int = 0
+
+    def emit(self) -> None:
+        try:
+            line = json.dumps(vars(self), separators=(",", ":"))
+            sys.stdout.write("FACTORIX_WSS_TIMING_V1 " + line + "\n")
+            sys.stdout.flush()
+        except Exception:
+            # An unavailable diagnostic sink must never interrupt delivery or close a socket.
+            pass
+
+
+@dataclass
 class _ReadFlight:
     task: asyncio.Task[dict[str, LatestValue]]
     waiting: int = 0
+    joins: int = 0
 
 
 # Only overlap identical reads on one event loop. No completed result is cached.
 _flights: dict[tuple[asyncio.AbstractEventLoop, Principal, tuple[str, ...]], _ReadFlight] = {}
 
 
-async def _shared_read(principal: Principal, ids: list[str], groups: list[_Group]) -> dict[str, LatestValue]:
+async def _shared_read(
+    principal: Principal, ids: list[str], groups: list[_Group], timing: _RefreshTiming | None = None,
+) -> dict[str, LatestValue]:
     key = (asyncio.get_running_loop(), principal, tuple(sorted(ids)))
     flight = _flights.get(key)
     if flight is None or flight.task.done():
@@ -170,9 +203,18 @@ async def _shared_read(principal: Principal, ids: list[str], groups: list[_Group
         # original query. Keep one trailing refresh even without another wake.
         for group in groups:
             group.dirty = True
+        if timing is not None:
+            flight.joins += 1
+            timing.joined = 1
+    if timing is not None:
+        timing.in_flight = sum(loop is key[0] and not active.task.done()
+                               for (loop, _, _), active in _flights.items())
     flight.waiting += 1
     try:
-        return await asyncio.shield(flight.task)
+        result = await asyncio.shield(flight.task)
+        if timing is not None:
+            timing.joins = flight.joins
+        return result
     finally:
         flight.waiting -= 1
         if not flight.waiting:
@@ -252,33 +294,60 @@ class _Connection:
             await self._subscribe(command)
 
     async def refresh(self, groups: list[_Group]) -> None:
+        trace = live_trace.ENABLED
+        started = time.monotonic_ns() if trace else 0
         ids = list(dict.fromkeys(sid for group in groups for sid in group.command.point_ids))
+        timing = None
+        if trace:
+            late = max((started / 1e9 - group.due for group in groups if group.due), default=0.0)
+            timing = _RefreshTiming(len(groups), len(ids), int(max(0.0, late) * 1e6))
         for group in groups:
             group.dirty = False
-        samples = await _shared_read(self.principal, ids, groups)
+        if timing is not None:
+            phase = time.monotonic_ns()
+        samples = await _shared_read(self.principal, ids, groups, timing)
+        if timing is not None:
+            timing.read_us = (time.monotonic_ns() - phase) // 1000
         for group in groups:
             command = group.command
             if any(sid not in samples for sid in command.point_ids):
                 self.groups.pop(group.id, None)
                 await self.error(command.request_id, "NOT_AVAILABLE")
                 continue
+            if timing is not None:
+                phase = time.monotonic_ns()
             pending = {
                 sid: samples[sid] for sid in command.point_ids
                 if sid not in group.samples or _newer(group.samples[sid], samples[sid])
             }
+            if timing is not None:
+                timing.diff_us += (time.monotonic_ns() - phase) // 1000
             if not pending:
                 # A late join or a health-only wake must not start a busy loop.
                 group.due = time.monotonic() + min(_POLL_INTERVAL, command.min_interval_ms / 1000)
                 continue
+            if timing is not None:
+                phase = time.monotonic_ns()
             await _read(self.principal, [])
             group.due = time.monotonic() + command.min_interval_ms / 1000
+            if timing is not None:
+                now = time.monotonic_ns()
+                timing.auth_us += (now - phase) // 1000
+                phase = now
             await self.send({
                 "type": "snapshot" if not group.sequence else "delta", "request_id": command.request_id,
                 "subscription_id": str(group.id), "sequence": group.sequence + 1,
                 "items": [item.model_dump(mode="json", exclude={"status"}) for item in pending.values()],
             })
+            if timing is not None:
+                timing.send_us += (time.monotonic_ns() - phase) // 1000
+                timing.frames += 1
+                timing.items += len(pending)
             group.samples.update(pending)
             group.sequence += 1
+        if timing is not None:
+            timing.total_us = (time.monotonic_ns() - started) // 1000
+            timing.emit()
 
     def timeout(self, now: float) -> float:
         deadlines = [self.next_check, self.next_heartbeat]

@@ -265,3 +265,88 @@ async def test_wake_uses_send_deadline_even_if_next_permission_poll_is_later(con
     group.due = 0
     await stream.tick()
     assert frames(stream)[-1]["sequence"] == 2
+
+
+_TIMING_PREFIX = "FACTORIX_WSS_TIMING_V1 "
+_TIMING_FIELDS = {
+    "groups", "points", "frames", "items", "joins", "joined", "in_flight",
+    "due_late_us", "read_us", "diff_us", "auth_us", "send_us", "total_us",
+}
+
+
+def timing_records(capsys):
+    lines = capsys.readouterr().out.splitlines()
+    return [json.loads(line.removeprefix(_TIMING_PREFIX)) for line in lines if line.startswith(_TIMING_PREFIX)]
+
+
+@pytest.mark.asyncio
+async def test_refresh_timing_is_opt_in_and_contains_only_bounded_counts_and_durations(
+    connection, monkeypatch, capsys,
+):
+    stream, values = connection
+    monkeypatch.setattr(live.live_trace, "ENABLED", False)
+    await stream.command(subscribe())
+    assert timing_records(capsys) == []
+    monkeypatch.setattr(live.live_trace, "ENABLED", True)
+    group, = stream.groups.values()
+    group.due = live.time.monotonic() - 0.05
+    await stream.refresh([group])
+    values[SID] = value(2)
+    await stream.refresh([group])
+    idle, delta = timing_records(capsys)
+    for record in (idle, delta):
+        assert set(record) == _TIMING_FIELDS
+        assert all(type(value) is int and value >= 0 for value in record.values())
+        assert (record["groups"], record["points"], record["in_flight"]) == (1, 1, 1)
+        assert (record["joined"], record["joins"]) == (0, 0)
+        assert record["total_us"] >= sum(record[k] for k in ("read_us", "diff_us", "auth_us", "send_us"))
+    assert idle["due_late_us"] >= 49_000
+    assert (idle["frames"], idle["items"], idle["auth_us"], idle["send_us"]) == (0, 0, 0, 0)
+    assert (delta["frames"], delta["items"]) == (1, 1)
+    assert [frame["sequence"] for frame in frames(stream)] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_refresh_timing_counts_only_actual_inflight_joins(monkeypatch, capsys):
+    monkeypatch.setattr(live.live_trace, "ENABLED", True)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(principal, ids):
+        if not ids:
+            return {}
+        started.set()
+        await release.wait()
+        return {SID: value()}
+
+    monkeypatch.setattr(live, "_read", blocked)
+    clients = [live._Connection(SimpleNamespace(send_text=AsyncMock()), P) for _ in range(2)]
+    groups = [live._Group(subscribe()) for _ in clients]
+    first = asyncio.create_task(clients[0].refresh([groups[0]]))
+    await started.wait()
+    late = asyncio.create_task(clients[1].refresh([groups[1]]))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, late)
+    records = sorted(timing_records(capsys), key=lambda row: row["joined"])
+    assert [row["joined"] for row in records] == [0, 1]
+    assert all(row["joins"] == 1 and row["in_flight"] == 1 for row in records)
+    assert all(row["due_late_us"] == 0 for row in records)
+    assert groups[1].dirty and not live._flights
+    assert all(frames(client)[0]["type"] == "snapshot" for client in clients)
+
+
+@pytest.mark.asyncio
+async def test_refresh_timing_failure_cannot_break_delivery(connection, monkeypatch):
+    stream, values = connection
+    monkeypatch.setattr(live.live_trace, "ENABLED", True)
+
+    def broken(*args):
+        raise OSError("diagnostic sink unavailable")
+
+    monkeypatch.setattr(live, "sys", SimpleNamespace(stdout=SimpleNamespace(write=broken)))
+    await stream.command(subscribe())
+    group, = stream.groups.values()
+    values[SID] = value(2)
+    await stream.refresh([group])
+    assert [frame["sequence"] for frame in frames(stream)] == [1, 2]
+    assert group.sequence == 2 and not live._flights
