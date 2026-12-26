@@ -1,3 +1,7 @@
+import { useLayoutEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { SecretReveal } from './SecretReveal';
+import { createSecretSession, type IntegrationContext, type RevealedSecret } from './secretSession';
 import { Outlet, useLocation } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -12,20 +16,40 @@ import { canAccessIntegrations, integrationTabsFor, integrationRouteCapability }
 
 export function IntegrationLayout() {
   const { state } = useAuth();
-  const { capabilities, loading, error, retry } = useIntegrationManagement();
-  const { lost } = useConnectivity();
-  const { pathname } = useLocation();
-  const required = integrationRouteCapability(pathname.replace(/\/$/, ''));
   if (state.status !== 'authenticated' || !canAccessIntegrations(state.user.role)) {
     return <Card><p role="alert">Administrator access is required for Integrations.</p></Card>;
   }
+  return <IntegrationSession key={JSON.stringify([state.user.tenant_id, state.user.admin_id])} />;
+}
+
+function IntegrationSession() {
+  const { capabilities, loading, error, denied, retry } = useIntegrationManagement();
+  const [secret, setSecret] = useState<RevealedSecret | null>(null);
+  const [session] = useState(() => createSecretSession(setSecret));
+  useLayoutEffect(() => {
+    const clearPage = () => flushSync(session.clear);
+    window.addEventListener('pagehide', clearPage);
+    return () => {
+      window.removeEventListener('pagehide', clearPage);
+      session.invalidate();
+    };
+  }, [session]);
+  const { lost } = useConnectivity();
+  const { pathname } = useLocation();
+  const required = integrationRouteCapability(pathname.replace(/\/$/, ''));
+  const forbidden = denied || Boolean(required && !loading && !error && !capabilities.includes(required));
+  useLayoutEffect(() => {
+    if (forbidden) session.clear();
+  }, [forbidden, session]);
+  const context: IntegrationContext = { capabilities, reveal: session.capture() };
+  // Keep the one-time credential outside the offline/loading branch, but inside the authenticated session.
   return (
     <FeaturePage title="Integrations" subtitle="Explore data, manage client access and monitor delivery."
-      tabs={integrationTabsFor(capabilities)}>
+      tabs={integrationTabsFor(lost ? [] : capabilities)}>
       {lost ? <Card><div role="alert" className="flex flex-wrap items-center gap-3">
         <StatusBadge status="OFFLINE" />
         <span>Connection to the appliance was lost. Reconnect to check current access and delivery status.</span>
-        <Button variant="outline" size="sm" icon={<RefreshCw size={14} />} onClick={retry}>Retry</Button>
+        <Button variant="outline" size="sm" icon={<RefreshCw size={14} />} disabled={loading} onClick={retry}>Retry</Button>
       </div></Card>
         : loading ? <Card><RemoteLoadingState subject="integration permissions" /></Card>
         : error ? <Card><div role="alert" className="flex flex-wrap items-center gap-3">
@@ -33,7 +57,8 @@ export function IntegrationLayout() {
           <Button variant="outline" size="sm" icon={<RefreshCw size={14} />} onClick={retry}>Retry</Button>
         </div></Card>
         : required && !capabilities.includes(required) ? <Card><p role="alert">This account cannot access this integration feature.</p></Card>
-        : <Outlet />}
+        : <Outlet context={context} />}
+      {secret && !forbidden && <SecretReveal secret={secret} close={session.clear} />}
     </FeaturePage>
   );
 }

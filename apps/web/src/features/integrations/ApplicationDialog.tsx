@@ -1,5 +1,7 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { Copy, KeyRound } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
+import type { IntegrationContext } from './secretSession';
+import { KeyRound } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ModalPortal } from '../../components/modals/ModalPortal';
@@ -22,39 +24,6 @@ const titles = {
   create: 'New application', scope: 'Edit access', issue: 'Issue key', rotate: 'Rotate key',
 };
 
-function RevealedKey({ token, close }: { token: string; close: () => void }) {
-  const [copied, setCopied] = useState('');
-  const field = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    field.current?.focus();
-    window.addEventListener('pagehide', close);
-    return () => window.removeEventListener('pagehide', close);
-  }, [close]);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(token);
-      setCopied('Key copied.');
-    } catch {
-      field.current?.select();
-      setCopied('Copy the selected key manually.');
-    }
-  }
-
-  return (
-    <div className="space-y-4 p-5">
-      <p className="text-[13px]">Save this key in your application’s secret store. It is shown only once.</p>
-      <textarea className="fx-input !py-2 font-mono break-all" ref={field} rows={3} readOnly
-        spellCheck={false} autoComplete="off" aria-label="Application key" value={token} />
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="outline" icon={<Copy size={15} aria-hidden="true" />} onClick={copy}>Copy key</Button>
-        <span role="status">{copied}</span>
-        <Button type="button" className="ml-auto" onClick={close}>Done</Button>
-      </div>
-    </div>
-  );
-}
-
 export function ApplicationDialog({ action, close, update }: {
   action: EditAction;
   close: () => void;
@@ -67,7 +36,7 @@ export function ApplicationDialog({ action, close, update }: {
   const [expiry, setExpiry] = useState('');
   const [confirmedRemoval, setConfirmedRemoval] = useState(false);
   const [error, setError] = useState('');
-  const [token, setToken] = useState('');
+  const { reveal } = useOutletContext<IntegrationContext>();
   const [discard, setDiscard] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -89,7 +58,8 @@ export function ApplicationDialog({ action, close, update }: {
         ? await createApplication({ name: name.trim(), description: description.trim(), scope, expires_at })
         : await issueKey(action.app, expires_at, action.type === 'rotate' ? action.key : undefined);
       update(result.application);
-      setToken(result.token);
+      reveal({ kind: 'key', value: result.token });
+      close();
     } catch (err) {
       setError(applicationError(err));
     }
@@ -98,7 +68,7 @@ export function ApplicationDialog({ action, close, update }: {
   function cancel() {
     if (submit.isRunning()) return;
     const changed = name || description || expiry || (app ? scope !== app.scope : scope.grants.length > 0);
-    if (changed && !token) setDiscard(true);
+    if (changed) setDiscard(true);
     else close();
   }
 
@@ -117,64 +87,62 @@ export function ApplicationDialog({ action, close, update }: {
             <div className="flex items-center gap-2 px-5 py-4 border-b border-[#E3EAF3]">
               <KeyRound size={18} aria-hidden="true" />
               <h3 id={titleId} className="font-bold text-[14px] text-[#111B37] break-words min-w-0">
-                {token ? 'Application key' : titles[action.type]}{app && ' · ' + app.name}
+                {titles[action.type]}{app && ' · ' + app.name}
               </h3>
             </div>
-            {token ? <RevealedKey token={token} close={close} /> : (
-              <form className="min-h-0 flex flex-col" onSubmit={event => {
-                event.preventDefault();
-                if (!invalid) void submit.run();
-              }}>
-                <fieldset disabled={submit.pending || discard} className="p-5 space-y-4 overflow-y-auto min-h-0">
-                  {action.type === 'create' && (
-                    <>
-                      <label className="block text-[12px] font-semibold">Name (required)
-                        <input required maxLength={160} value={name} onChange={event => setName(event.target.value)}
-                          className="fx-input mt-1 font-normal" autoComplete="off" />
-                      </label>
-                      <label className="block text-[12px] font-semibold">Description (optional)
-                        <textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
-                          className="fx-input !py-2 mt-1 font-normal" rows={2} />
-                      </label>
-                    </>
-                  )}
-                  {editScope && <ApplicationScope scope={scope} onChange={next => { setScope(next); setConfirmedRemoval(false); }} />}
-                  {action.type === 'scope' && <p>Changes apply to every key for this application.</p>}
-                  {action.type === 'scope' && (!scope.grants.length || !scope.permissions.length) &&
-                    <p className="text-amber-800">Access needs at least one source and permission. To remove all access, disable the application or revoke its keys.</p>}
-                  {removing && <label className="flex items-start gap-2 text-[13px] text-amber-800">
-                    <input type="checkbox" checked={confirmedRemoval} onChange={e => setConfirmedRemoval(e.target.checked)} />
-                    I understand that removed access will stop working for every key after saving.
-                  </label>}
-                  {action.type === 'rotate' && (
-                    <p className="text-amber-800 break-words">Rotating immediately revokes {action.key.prefix}. Update the client with the new key.</p>
-                  )}
-                  {action.type !== 'scope' && (
-                    <label className="block text-[12px] font-semibold">Key expiry (UTC)
-                      <input className="fx-input mt-1 font-normal" type="datetime-local" required value={expiry}
-                        aria-invalid={error.includes('expiry') || undefined}
-                        aria-describedby={error.includes('expiry') ? errorId : undefined}
-                        onChange={event => { setExpiry(event.target.value); setError(''); }} />
+            <form className="min-h-0 flex flex-col" onSubmit={event => {
+              event.preventDefault();
+              if (!invalid) void submit.run();
+            }}>
+              <fieldset disabled={submit.pending || discard} className="p-5 space-y-4 overflow-y-auto min-h-0">
+                {action.type === 'create' && (
+                  <>
+                    <label className="block text-[12px] font-semibold">Name (required)
+                      <input required maxLength={160} value={name} onChange={event => setName(event.target.value)}
+                        className="fx-input mt-1 font-normal" autoComplete="off" />
                     </label>
-                  )}
-                </fieldset>
-                <div className="p-4 border-t border-[#E3EAF3]">
-                  {error && <p id={errorId} role="alert" className="mb-3 text-red-700">{error}</p>}
-                  {editScope && (
-                    <p className="mb-3 text-xs text-[#526580]" aria-live="polite">
-                      {scope.grants.length} sources · {scope.permissions.length} permissions
-                      {(!scope.grants.length || !scope.permissions.length) && ' · Select a source and a permission.'}
-                    </p>
-                  )}
-                  <div className="flex justify-end gap-2">
-                    <Button type="button" variant="outline" disabled={submit.pending || discard} onClick={cancel}>Cancel</Button>
-                    <Button type="submit" loading={submit.pending} disabled={invalid || discard} className="!rounded-control">
-                      {action.type === 'scope' ? 'Save access' : action.type === 'create' ? 'Create application' : titles[action.type]}
-                    </Button>
-                  </div>
+                    <label className="block text-[12px] font-semibold">Description (optional)
+                      <textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
+                        className="fx-input !py-2 mt-1 font-normal" rows={2} />
+                    </label>
+                  </>
+                )}
+                {editScope && <ApplicationScope scope={scope} onChange={next => { setScope(next); setConfirmedRemoval(false); }} />}
+                {action.type === 'scope' && <p>Changes apply to every key for this application.</p>}
+                {action.type === 'scope' && (!scope.grants.length || !scope.permissions.length) &&
+                  <p className="text-amber-800">Access needs at least one source and permission. To remove all access, disable the application or revoke its keys.</p>}
+                {removing && <label className="flex items-start gap-2 text-[13px] text-amber-800">
+                  <input type="checkbox" checked={confirmedRemoval} onChange={e => setConfirmedRemoval(e.target.checked)} />
+                  I understand that removed access will stop working for every key after saving.
+                </label>}
+                {action.type === 'rotate' && (
+                  <p className="text-amber-800 break-words">Rotating immediately revokes {action.key.prefix}. Update the client with the new key.</p>
+                )}
+                {action.type !== 'scope' && (
+                  <label className="block text-[12px] font-semibold">Key expiry (UTC)
+                    <input className="fx-input mt-1 font-normal" type="datetime-local" required value={expiry}
+                      aria-invalid={error.includes('expiry') || undefined}
+                      aria-describedby={error.includes('expiry') ? errorId : undefined}
+                      onChange={event => { setExpiry(event.target.value); setError(''); }} />
+                  </label>
+                )}
+              </fieldset>
+              <div className="p-4 border-t border-[#E3EAF3]">
+                {error && <p id={errorId} role="alert" className="mb-3 text-red-700">{error}</p>}
+                {editScope && (
+                  <p className="mb-3 text-xs text-[#526580]" aria-live="polite">
+                    {scope.grants.length} sources · {scope.permissions.length} permissions
+                    {(!scope.grants.length || !scope.permissions.length) && ' · Select a source and a permission.'}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="outline" disabled={submit.pending || discard} onClick={cancel}>Cancel</Button>
+                  <Button type="submit" loading={submit.pending} disabled={invalid || discard} className="!rounded-control">
+                    {action.type === 'scope' ? 'Save access' : action.type === 'create' ? 'Create application' : titles[action.type]}
+                  </Button>
                 </div>
-              </form>
-            )}
+              </div>
+            </form>
           </div>
         </div>
       </ModalPortal>

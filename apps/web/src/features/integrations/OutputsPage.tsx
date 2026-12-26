@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Plus, RefreshCw } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Plus, RefreshCw } from 'lucide-react';
 import { ApiError } from '../../api/client';
-import { useSearchParams } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import { RemoteEmptyState, RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { OutputTable } from './OutputTable';
@@ -9,8 +9,7 @@ import { DeliveryTable } from './DeliveryTable';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
-import { ModalPortal } from '../../components/modals/ModalPortal';
-import { useDialogA11y } from '../../components/modals/useDialogA11y';
+import type { IntegrationContext } from './secretSession';
 import { useConnectivity } from '../../lib/connectivity';
 import { useAuth } from '../auth';
 import { canAccessIntegrations } from './navigation';
@@ -30,35 +29,6 @@ function operationError(error: unknown) {
   if (error instanceof ApiError && error.status === 409) return 'The output changed. Refresh before trying again.';
   if (error instanceof ApiError && error.status === 403) return 'This account cannot perform this operation.';
   return 'Could not confirm the operation. Refresh before trying again.';
-}
-
-function SecretReveal({ secret, close }: { secret: string; close: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const [status, setStatus] = useState('');
-  useDialogA11y(true, ref, close);
-  useEffect(() => {
-    field.current?.focus();
-    window.addEventListener('pagehide', close);
-    return () => window.removeEventListener('pagehide', close);
-  }, [close]);
-  async function copy() {
-    try { await navigator.clipboard.writeText(secret); setStatus('Secret copied.'); }
-    catch { field.current?.select(); setStatus('Copy the selected secret manually.'); }
-  }
-  return <ModalPortal><div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-    <div role="dialog" aria-modal="true" aria-label="Webhook secret" ref={ref} tabIndex={-1}
-      className="w-full max-w-lg space-y-3 rounded-xl bg-white p-5">
-      <h2 className="font-bold">Save webhook secret</h2>
-      <p className="text-[13px]">This secret is shown once. Store it securely before closing.</p>
-      <textarea ref={field} aria-label="Webhook secret" readOnly rows={3} spellCheck={false} value={secret} className="fx-input w-full font-mono" />
-      <div className="flex gap-2">
-        <Button variant="outline" icon={<Copy size={15} />} onClick={() => void copy()}>Copy secret</Button>
-        <Button onClick={close}>Done</Button>
-      </div>
-      {status && <p role="status" className="text-xs">{status}</p>}
-    </div>
-  </div></ModalPortal>;
 }
 
 function useOutputs() {
@@ -112,12 +82,12 @@ function OutputsContent() {
   const { lost } = useConnectivity();
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
-  const [secret, setSecret] = useState('');
+  const { reveal } = useOutletContext<IntegrationContext>();
   const [notice, setNotice] = useState('');
   function created(result: CreatedOutput) {
+    if (result.webhook_secret) reveal({ kind: 'webhook', value: result.webhook_secret });
     setCreating(false); setAction(null); reload();
     setNotice('Output draft created.');
-    if (result.webhook_secret) setSecret(result.webhook_secret);
   }
   function done(result?: CreatedOutput) {
     if (result) return created(result);
@@ -141,7 +111,6 @@ function OutputsContent() {
     {!loading && !lost && !error && (items.length ? <OutputTable items={items} select={setAction} />
       : <Card><RemoteEmptyState title="No outputs configured" description="Create a draft to review its destination and sources before activation." /></Card>)}
     {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={done} />}
-    {secret && <SecretReveal secret={secret} close={() => setSecret('')} />}
   </section>;
 }
 

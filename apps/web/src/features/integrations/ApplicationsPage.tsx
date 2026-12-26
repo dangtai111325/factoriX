@@ -12,7 +12,8 @@ import { serverNowMs } from '../../lib/serverClock';
 import { useAuth } from '../auth';
 import { useInstallation } from '../installation';
 import { ModelResultConsent } from './ModelResultConsent';
-import { useIntegrationManagement } from './useIntegrationManagement';
+import { useOutletContext } from 'react-router-dom';
+import type { IntegrationContext } from './secretSession';
 import { ModelPublications } from './ModelPublications';
 import { EdgeExportConsent } from './EdgeExportConsent';
 import { canAccessIntegrations } from './navigation';
@@ -127,7 +128,7 @@ function ApplicationRow({ app, edit, confirm, now }: {
 function ApplicationsList() {
   const { lost } = useConnectivity();
   const { profile } = useInstallation();
-  const { capabilities } = useIntegrationManagement();
+  const { capabilities } = useOutletContext<IntegrationContext>();
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [now, setNow] = useState(serverNowMs);
@@ -222,9 +223,9 @@ function ApplicationsList() {
         </TableFrame> : <p className="py-8 text-center text-fx-muted">No applications match this search.</p>}
         {count > 1 && <TablePagination page={index} count={count} onPage={setPage} />}
       </Card>}
-      <ModelPublications />
-      {profile?.role === 'EDGE' && capabilities.includes('model_result.manage') && <ModelResultConsent />}
-      {profile?.role === 'EDGE' && <EdgeExportConsent key={profile.installation_id} profile={profile} />}
+      {!unavailable && <ModelPublications />}
+      {!unavailable && profile?.role === 'EDGE' && capabilities.includes('model_result.manage') && <ModelResultConsent />}
+      {!unavailable && profile?.role === 'EDGE' && <EdgeExportConsent key={profile.installation_id} profile={profile} />}
       {action && <ApplicationDialog action={action} close={() => setAction(null)} update={update} />}
       {confirmation && (
         <ConfirmDialog isOpen wide title={confirmation.key ? 'Revoke key?' : confirmation.app.enabled ? 'Disable application?' : 'Enable application?'}
