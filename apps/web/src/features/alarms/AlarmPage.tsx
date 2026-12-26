@@ -155,7 +155,7 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
         <p className="text-xs text-fx-muted">Received {time(row.received_at)} · {row.actor || 'System'} · sequence {row.sequence}</p>
         {row.note && <p>{row.note}</p>}
       </li>)}</ol>
-      {history.page?.next_cursor && <Link className="text-[#1D63BD] underline" to={'/alarms/history?incident_id=' + encodeURIComponent(id)}>Open full history</Link>}
+      {history.page?.next_cursor && <Link className="text-blue-700 underline" to={'/alarms/history?incident_id=' + encodeURIComponent(id)}>Open full history</Link>}
     </div>}
     {confirm && <ConfirmDialog isOpen title="Acknowledge incident?" message="ACK records your identity and note. The incident remains active until its clear condition is met."
       confirmLabel="Acknowledge" error={error || null} onConfirm={ack} onCancel={() => { setConfirm(false); setError(''); }} />}
@@ -197,7 +197,7 @@ function Incidents() {
   function row(item: Incident) {
     return <li key={item.id} className="grid min-w-0 gap-2 border-b border-fx-border px-3 py-2.5 text-[13px] sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)]">
       <div className="min-w-0">
-        <button type="button" className="break-words text-left font-bold text-[#1D63BD] hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
+        <button type="button" className="break-words text-left font-bold text-blue-700 hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
         <p className="break-words text-xs text-fx-muted">{item.source_label} · {conditionLabels[item.condition]} · {JSON.stringify(item.value)} · {qualityLabel(item.quality)}</p>
         <p className="mt-1 text-xs text-fx-muted">{item.origin_label || 'Unknown origin'} · {item.link_state ? alarmStateLabel(item.link_state) : 'Unknown link state'}</p>
       </div>
@@ -280,7 +280,7 @@ function History() {
         { key: 'times', label: 'Occurred / received (local)', render: row => <div className="tabular-nums"><time dateTime={row.occurred_at}>{time(row.occurred_at)}</time><p className="text-xs text-fx-muted">{time(row.received_at)}</p></div> },
         { key: 'actor', label: 'Actor / origin', render: row => <div className="max-w-56 break-all">{row.actor || 'System'}<p className="text-xs text-fx-muted">{row.origin_id}</p></div> },
         { key: 'sequence', label: 'Sequence', className: 'text-right tabular-nums', render: row => row.sequence },
-        { key: 'incident', label: 'Incident', render: row => <button type="button" className="max-w-44 break-all text-left text-xs text-[#1D63BD] hover:underline" onClick={() => setSelected(row.incident_id)}>{row.incident_id}</button> },
+        { key: 'incident', label: 'Incident', render: row => <button type="button" className="max-w-44 break-all text-left text-xs text-blue-700 hover:underline" onClick={() => setSelected(row.incident_id)}>{row.incident_id}</button> },
       ]} />}
       <Pages count={cursors.length} next={page?.next_cursor || null} onPrevious={() => setCursors(old => old.slice(0, -1))}
         onNext={() => { if (page?.next_cursor) setCursors(old => [...old, page.next_cursor!]); }} />

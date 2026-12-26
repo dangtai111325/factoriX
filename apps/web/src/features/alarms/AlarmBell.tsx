@@ -40,12 +40,12 @@ export function AlarmBell() {
       aria-expanded={open} onClick={() => setOpen(v => !v)}
       className="relative flex h-9 w-9 items-center justify-center rounded-control border border-fx-border bg-white text-fx-body hover:bg-fx-bg-soft">
       <Bell size={16} />
-      {counts && counts.needs_action > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-[#D9141D] px-1 text-[10px] font-bold text-white">{counts.needs_action}</span>}
+      {counts && counts.needs_action > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-fx-primary px-1 text-[10px] font-bold text-white">{counts.needs_action}</span>}
     </button>
     {open && <div className="absolute right-0 top-full z-50 mt-2 w-[min(340px,85vw)] rounded-card border border-fx-border-strong bg-white shadow-xl">
       <div className="flex items-center justify-between gap-2 border-b border-fx-border p-3 text-[13px]">
         <strong>Alarms needing action</strong>
-        <Link to="/alarms/active?state=needs_action" onClick={() => setOpen(false)} className="text-[#1D63BD] underline">View all</Link>
+        <Link to="/alarms/active?state=needs_action" onClick={() => setOpen(false)} className="text-blue-700 underline">View all</Link>
       </div>
       {(error || countError) && <InlineNotice className="my-2">{error || countError}</InlineNotice>}
       {!items && !error && <p role="status" className="p-3 text-xs">Loading alarms…</p>}

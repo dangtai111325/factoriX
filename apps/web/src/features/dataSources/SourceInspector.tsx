@@ -47,10 +47,10 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
     {active?.error && <InlineNotice className="my-3">{active.error}</InlineNotice>}
     {!active && <RemoteLoadingState subject="source" className="!py-3" />}
     {e && s && <><p className="my-3 text-[12px] text-fx-muted">{sourcePath(s)}</p>
-      <nav aria-label="Inspector sections" className="my-3 flex flex-wrap gap-1 border-b border-[#D4DFEC] pb-3">{tabs.map(t=>{
+      <nav aria-label="Inspector sections" className="my-3 flex flex-wrap gap-1 border-b border-fx-border-strong pb-3">{tabs.map(t=>{
         const Icon=tabIcons[t];
         return <Button key={t} type="button" size="sm" variant={t===tab?'secondary':'ghost'} aria-pressed={t===tab}
-          icon={<Icon size={14}/>} onClick={()=>setTab(t)} className={t===tab?'border-[#A9BCD4] bg-[#F1F5FA]':''}>{t}</Button>;
+          icon={<Icon size={14}/>} onClick={()=>setTab(t)} className={t===tab?'!border-fx-primary !bg-fx-primary-tint !text-fx-ink':''}>{t}</Button>;
       })}</nav>
       {tab==='Overview' && <dl>{detail('Value',latest?.value_json)}{detail('Unit',s.unit)}{detail('Quality',latest?.quality)}
         {detail('Freshness',latest?.freshness)}{detail('Source time',latest?.source_time)}</dl>}

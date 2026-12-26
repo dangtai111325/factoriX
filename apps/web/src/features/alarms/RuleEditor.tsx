@@ -141,7 +141,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
         {sources && !sources.items.length && <p>No authorized sources found.</p>}
         <div className="max-h-48 overflow-auto divide-y divide-fx-border">
           {sources?.items.map(item => <button type="button" key={item.id} aria-pressed={draft.source_id === item.id}
-            className="block w-full rounded-control p-2 text-left hover:bg-fx-bg-soft aria-pressed:bg-[#FFF0F1] aria-pressed:text-[#A61119] focus-visible:outline-fx-primary [overflow-wrap:anywhere]" onClick={() => {
+            className="block w-full rounded-control p-2 text-left hover:bg-fx-bg-soft border border-transparent aria-pressed:border-fx-primary aria-pressed:bg-fx-primary-tint aria-pressed:text-fx-ink focus-visible:outline-fx-primary [overflow-wrap:anywhere]" onClick={() => {
               setSource(item); update({ source_id: item.id, ...conditionDefaults(conditionChoices(draft.source_kind, item.data_type)[0]) });
             }}><strong>{item.label}</strong><span className="block text-xs text-fx-muted">{item.path} · {item.data_type} {item.unit || ''} · {item.origin_id}</span></button>)}
         </div>

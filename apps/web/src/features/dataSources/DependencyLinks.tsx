@@ -23,14 +23,14 @@ export function DependencyLinks({pointId,initial}:{pointId:string;initial?:Evide
   },[pointId,key,initial,offset]);
   const current=offset===0 && initial?initial:record?.key===key?record.data:undefined;
   if(!current)return <p role="status">{record?.key===key && record.error?record.error:'Loading dependency impact…'}</p>;
-  return <div className="space-y-2 text-[13px] text-[#334568]">
+  return <div className="space-y-2 text-[13px] text-fx-body">
     {Object.keys(current.dependency_counts).length>0 && <p>{Object.entries(current.dependency_counts)
       .map(([k,n])=>k.replace(/_/g,' ')+': '+n).join(' · ')}</p>}
     {!current.dependencies.length && <p>No recorded links visible.</p>}
     <ul className="max-h-72 overflow-y-auto">{current.dependencies.map((d,i)=>{
       const target=link(d.kind,d.id);
-      return <li key={d.kind+d.id+d.relation+i} className="border-b border-[#E3EAF3] py-2">{target?<a className="text-[#275D9C] underline" href={target}>{d.label}</a>:d.label}
-        <small className="block text-[12px] text-[#657794]">{d.kind.replace(/_/g,' ')} · {d.relation.replace(/_/g,' ')}</small></li>;
+      return <li key={d.kind+d.id+d.relation+i} className="border-b border-fx-border py-2">{target?<a className="text-blue-700 underline" href={target}>{d.label}</a>:d.label}
+        <small className="block text-[12px] text-fx-muted">{d.kind.replace(/_/g,' ')} · {d.relation.replace(/_/g,' ')}</small></li>;
     })}</ul>
     {offsets.length>1 && <Button type="button" size="sm" variant="secondary" onClick={()=>setOffsets(offsets.slice(0,-1))}>Previous links</Button>}
     {current.next_dependency_offset!=null && <Button type="button" size="sm" variant="secondary"

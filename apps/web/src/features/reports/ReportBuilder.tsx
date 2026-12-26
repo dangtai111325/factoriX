@@ -75,7 +75,7 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
           {source.data_type} · {source.unit || 'No unit'} · {source.latest_only ? 'Latest only · unavailable for historical reports. Choose a source with history.' : source.history_modes.map(mode => modeLabels[mode]).join(', ') || 'No history mode'}
           {(source.available_from || source.available_to) && ' · ' + displayUtc(source.available_from) + ' – ' + displayUtc(source.available_to)}
         </span>}
-        {mappingAdvice(source, blockTitle) && <span className="block text-[#1D63BD]">Suggested · {mappingAdvice(source, blockTitle)?.note}</span>}
+        {mappingAdvice(source, blockTitle) && <span className="block text-blue-700">Suggested · {mappingAdvice(source, blockTitle)?.note}</span>}
         {(source.kind === 'signal' || source.kind === 'model_field') && source.expected_interval_ms !== null && <span className="block text-fx-muted">Expected interval · {source.expected_interval_ms} ms</span>}
       </button>)}</div>
     <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
@@ -307,7 +307,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
         <Button size="sm" variant="outline" disabled={busy || !range} onClick={() => void runPreview()}>Preview</Button>
         {preview && <ReportPreviewPanel preview={preview} blocks={draft.blocks} />}
       </fieldset>
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {error && <InlineNotice>{error}</InlineNotice>}
       <div className="flex gap-2"><Button disabled={busy} onClick={() => void save()}>Save template</Button>
         <Button variant="outline" disabled={busy} onClick={() => dirty ? setDiscard(true) : onCancel()}>Cancel</Button></div>
       {discard && <ConfirmDialog isOpen title="Discard changes?" message="Unsaved report changes will be lost."

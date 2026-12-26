@@ -106,8 +106,8 @@ export function SharedSourcePicker({onChoose,max=1,kind:fixedKind,assetId,origin
     }catch(e){if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Source lookup failed.');}
     finally{if(!ctrl.signal.aborted)setWork(false);}
   }
-  return <section aria-label={title} className="space-y-3 rounded-lg border border-[#D4DFEC] bg-white p-3 text-[13px] text-[#111B37]">
-    <h3 className="flex items-center gap-2 font-semibold"><ListFilter size={16} className="text-[#657794]"/>{title}</h3><div className="flex flex-wrap gap-2">
+  return <section aria-label={title} className="space-y-3 rounded-card border border-fx-border-strong bg-white p-3 text-[13px] text-fx-ink">
+    <h3 className="flex items-center gap-2 font-semibold"><ListFilter size={16} className="text-fx-muted"/>{title}</h3><div className="flex flex-wrap gap-2">
       <InputControl type="search" value={q} placeholder="Search origin, asset, signal or field" aria-label="Search sources"
         className={control+" min-w-0 flex-1"} onChange={e=>setQ(e.target.value)}/>
       {!fixedKind && <SelectControl className={control+" !w-auto"} aria-label="Source kind" value={kind} onChange={e=>setKind(e.target.value as Kind|'')}>
@@ -122,16 +122,16 @@ export function SharedSourcePicker({onChoose,max=1,kind:fixedKind,assetId,origin
         <option value="">All qualities</option>{['GOOD','BAD','UNCERTAIN','STALE','NO_DATA'].map(v=><option key={v}>{v}</option>)}</SelectControl>
       {!dataType && <InputControl className={control+" w-28"} aria-label="Data type" placeholder="Data type" value={dtype} onChange={e=>setDtype(e.target.value)}/>}
       <InputControl className={control+" w-28"} aria-label="Protocol" placeholder="Protocol" value={protocol} onChange={e=>setProtocol(e.target.value)}/>
-      {!historyOnly && <label className="flex items-center gap-1.5 text-[12px] text-[#334568]"><CheckboxControl checked={history} onChange={e=>setHistory(e.target.checked)}/> Has history</label>}
+      {!historyOnly && <label className="flex items-center gap-1.5 text-[12px] text-fx-body"><CheckboxControl checked={history} onChange={e=>setHistory(e.target.checked)}/> Has history</label>}
     </div>
     {(error || pageError) && <InlineNotice>{error || pageError} <Button type="button" size="sm" variant="ghost" onClick={()=>setReload(n=>n+1)}>Reload</Button></InlineNotice>}
-    <ul ref={list} className="max-h-72 overflow-auto divide-y divide-[#E3EAF3] rounded border border-[#E3EAF3]">{page?.items.map(s=>{
+    <ul ref={list} className="max-h-72 overflow-auto divide-y divide-fx-border rounded border border-fx-border">{page?.items.map(s=>{
       const pushed=live[s.point_id], value=pushed?pushed.value:s.preview?.value;
-      return <li data-signal={s.kind==='signal'?s.point_id:undefined} className="flex items-center gap-2 px-2 py-2 hover:bg-[#F9FAFD]" key={s.point_id}>
+      return <li data-signal={s.kind==='signal'?s.point_id:undefined} className={'flex items-center gap-2 px-2 py-2 ' + (selected.has(s.point_id) ? 'bg-fx-primary-tint' : 'hover:bg-fx-bg-soft')} key={s.point_id}>
         <label className="flex flex-1 items-center gap-2 min-w-0"><CheckboxControl checked={selected.has(s.point_id)}
           disabled={work || (maximum>1 && selected.size>=maximum && !selected.has(s.point_id))} onChange={()=>toggle(s)}/>
-          <span>{s.label}<small className="block text-[12px] text-[#657794]">{sourcePath(s)} · {s.data_type}{s.unit?' · '+s.unit:''}</small>
-            <small className="text-[12px] text-[#657794]">{value==null?'—':String(value)} · {pushed?.effective_status || s.preview?.quality || 'No reading'} · {pushed?.freshness || s.preview?.freshness || '—'}</small></span></label>
+          <span>{s.label}<small className="block text-[12px] text-fx-muted">{sourcePath(s)} · {s.data_type}{s.unit?' · '+s.unit:''}</small>
+            <small className="text-[12px] text-fx-muted">{value==null?'—':String(value)} · {pushed?.effective_status || s.preview?.quality || 'No reading'} · {pushed?.freshness || s.preview?.freshness || '—'}</small></span></label>
         <Button type="button" size="sm" variant="ghost" onClick={()=>setInspect(s.point_id)}>Inspect</Button></li>;
     })}</ul>
     {!page && !pageError && <RemoteLoadingState subject="sources" className="!py-3" />}
