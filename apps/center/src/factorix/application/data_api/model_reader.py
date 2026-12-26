@@ -343,11 +343,12 @@ class ModelReader:
                     reason=evaluation.reason if status!="VALID" else None)
         return LatestBatch.from_visible(request,values)
 
-    async def grant_candidates(self,*,kind="model_field",q="",after=None,limit=50):
+    async def grant_candidates(self, *, kind="model_field", q="", after=None, limit=50, point_id: UUID | None = None):
         _check_limit(limit, 201)
         if kind not in {"model","model_field"}:
             raise AppError(422,"INVALID_GRANT_KIND","Invalid Model grant kind.")
-        rows=await self._read(None,"models.read",q=q,after_model=after if kind=="model" else None,
+        rows=await self._read(None, "models.read", q=q, points=[point_id] if point_id else None,
+                              after_model=after if kind=="model" else None,
                               after_point=after if kind=="model_field" else None,count=limit,group_models=kind=="model")
         return [{**({"point_id":str(r["point_id"])} if kind=="model_field" else {}),"cursor_id":str(r["model_id"] if kind=="model" else r["point_id"]), "grant":_scope(r,kind).to_dict(),"label":r["name"] if kind=="model" else r["field_path"],
                  "path":r["name"] if kind=="model" else r["name"]+" / "+r["field_path"],

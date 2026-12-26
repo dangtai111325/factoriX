@@ -227,11 +227,14 @@ class SignalReader:
         rows = await self._rows(None, "signals.read", exact=grants, count=len(grants))
         return {_grant(row) for row in rows} == grants
 
-    async def grant_candidates(self, *, q: str = "", limit: int = 50, after: UUID | None = None) -> list[dict]:
+    async def grant_candidates(
+        self, *, q: str = "", limit: int = 50, after: UUID | None = None, point_id: UUID | None = None,
+    ) -> list[dict]:
         """Visible to a separately authorized instance administrator; no values or credentials returned."""
         if not 1 <= limit <= 201:
             raise AppError(422, "INVALID_LIMIT", "Page size must be between 1 and 200.")
-        rows = await self._rows(None, "signals.read", q=q, after=after, count=limit)
+        rows = await self._rows(None, "signals.read", ids=[point_id] if point_id else None,
+                                q=q, after=after, count=limit)
         return [{"cursor_id": str(r["id"]), "point_id": str(r["id"]), "grant": _grant(r).to_dict(), "label": r["display_name"],
                  "path": r["display_name"] if r["replica"] else " / ".join([*r["labels"], r["display_name"]]), "origin_name": r["origin_name"] or str(r["origin_id"]),
                  "permissions": ["signals.read", "values.read", "history.read","alarms.read"]} for r in rows]

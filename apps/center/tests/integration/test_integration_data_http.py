@@ -63,6 +63,14 @@ async def test_mes_discovery_read_rotation_revocation_and_audit(monkeypatch):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://testserver") as client:
                 choices = (await client.get(private + "/grants")).json()["items"]
                 assert len(choices) == 3
+                exact = {"kind": "signal", "point_id": choices[-1]["point_id"]}
+                selected = await client.get(private + "/grants", params=exact)
+                assert selected.json() == {"items": choices[-1:], "next_cursor": None}
+                for invalid in ({"q": "other"}, {"cursor": "other"}, {"kind": "asset"}):
+                    assert (await client.get(private + "/grants", params={**exact, **invalid})).status_code == 422
+                for missing in ({"kind": "model_field"}, {"point_id": str(uuid4())}):
+                    empty = await client.get(private + "/grants", params={**exact, **missing})
+                    assert empty.json() == {"items": [], "next_cursor": None}
                 assets = (await client.get(private + "/grants", params={"kind": "asset"})).json()["items"]
                 assert len(assets) == 1
                 scope = {"permissions": ["signals.read", "values.read", "assets.read"],

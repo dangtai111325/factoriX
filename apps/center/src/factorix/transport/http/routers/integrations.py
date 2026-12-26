@@ -216,6 +216,7 @@ class CatalogQuery(_Input):
 
 
 class GrantQuery(CatalogQuery):
+    point_id: UUID | None = None
     kind: Literal["signal", "asset", "model", "model_field", "dashboard", "report"] = "signal"
 
 
@@ -246,7 +247,15 @@ async def _options(ctx: Management, args: CatalogQuery, kind: str, *, owner: boo
 
 @router.get(_BASE + "/grants")
 async def grant_candidates(ctx: Management, args: Annotated[GrantQuery, Query()]) -> dict:
-    return await _options(ctx, args, args.kind, owner=False)
+    if args.point_id is None:
+        return await _options(ctx, args, args.kind, owner=False)
+    # Resolve the serving point through the same export-policy filter as the picker.
+    # A missing, stale or private point must never fall back to searching by name.
+    if args.kind not in {"signal", "model_field"} or args.q.strip() or args.cursor:
+        raise AppError(422, "INVALID_POINT_FILTER", "Use an exact point filter with signals or model fields only.")
+    reader = SignalReader if args.kind == "signal" else ModelReader
+    rows = await reader(ctx.session, ctx.access).grant_candidates(point_id=args.point_id, limit=1)
+    return {"items": [{k: v for k, v in row.items() if k != "cursor_id"} for row in rows], "next_cursor": None}
 
 
 @router.get(_BASE + "/external-exports")
