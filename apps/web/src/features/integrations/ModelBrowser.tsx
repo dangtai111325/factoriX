@@ -102,7 +102,7 @@ export function ModelBrowser({ applicationId, canReadValues, onDenied, onSchema,
           <p className="break-all text-xs text-[#526580]">{model.origin_id} · revision {model.revision} · {model.state}</p>
         </li>)}
       </ul>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center justify-end gap-2">
         <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
         <span>Page {cursors.length}</span>
         <Button size="sm" variant="outline" disabled={!page.next_cursor} onClick={() => {

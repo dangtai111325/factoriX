@@ -15,7 +15,7 @@ function SourceName({ grant, option }: { grant: Grant; option?: GrantOption }) {
         {option?.origin_name || grant.origin_id} · {grant.source_kind.replace('_', ' ')}
         {option?.path && ' · ' + option.path}
       </span>
-      <span className="block break-all font-mono text-[11px] text-[#526580]">
+      <span className="block break-all font-mono text-[12px] text-[#526580]">
         {grant.source_id}{grant.field_path && ' / ' + grant.field_path}
       </span>
     </span>
@@ -75,7 +75,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
   return (
     <div className="space-y-4">
       <div>
-        <label htmlFor="app-source-kind" className="text-[13px] font-semibold">Source type</label>
+        <label htmlFor="app-source-kind" className="text-[12px] font-semibold">Source type</label>
         <select id="app-source-kind" className="fx-input ml-2" value={kind} onChange={event => {
           setKind(event.target.value as GrantKind); setQuery(''); setResults([]); setCursors([null]); setNextCursor(null); setStatus('loading');
         }}>
@@ -83,7 +83,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
           <option value="model">Data models</option><option value="model_field">Model fields</option>
           <option value="dashboard">Dashboards</option><option value="report">Report runs</option>
         </select>
-        <label htmlFor="app-source-filter" className="mt-2 block text-[13px] font-semibold">Sources</label>
+        <label htmlFor="app-source-filter" className="mt-2 block text-[12px] font-semibold">Sources</label>
         <div className="relative mt-1">
           <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
           <input id="app-source-filter" type="search" className="fx-input !pl-9" value={query}

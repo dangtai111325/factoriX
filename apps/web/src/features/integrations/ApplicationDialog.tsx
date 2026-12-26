@@ -116,7 +116,7 @@ export function ApplicationDialog({ action, close, update }: {
             className="fx-card bg-white w-full max-w-xl max-h-[calc(100dvh-2rem)] flex flex-col text-[#334568] text-[13px] shadow-2xl outline-none">
             <div className="flex items-center gap-2 px-5 py-4 border-b border-[#E3EAF3]">
               <KeyRound size={18} aria-hidden="true" />
-              <h3 id={titleId} className="font-bold text-[15px] text-[#111B37] break-words min-w-0">
+              <h3 id={titleId} className="font-bold text-[14px] text-[#111B37] break-words min-w-0">
                 {token ? 'Application key' : titles[action.type]}{app && ' · ' + app.name}
               </h3>
             </div>
@@ -128,11 +128,11 @@ export function ApplicationDialog({ action, close, update }: {
                 <fieldset disabled={submit.pending || discard} className="p-5 space-y-4 overflow-y-auto min-h-0">
                   {action.type === 'create' && (
                     <>
-                      <label className="block font-semibold">Name (required)
+                      <label className="block text-[12px] font-semibold">Name (required)
                         <input required maxLength={160} value={name} onChange={event => setName(event.target.value)}
                           className="fx-input mt-1 font-normal" autoComplete="off" />
                       </label>
-                      <label className="block font-semibold">Description (optional)
+                      <label className="block text-[12px] font-semibold">Description (optional)
                         <textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
                           className="fx-input !py-2 mt-1 font-normal" rows={2} />
                       </label>
@@ -150,7 +150,7 @@ export function ApplicationDialog({ action, close, update }: {
                     <p className="text-amber-800 break-words">Rotating immediately revokes {action.key.prefix}. Update the client with the new key.</p>
                   )}
                   {action.type !== 'scope' && (
-                    <label className="block font-semibold">Key expiry (UTC)
+                    <label className="block text-[12px] font-semibold">Key expiry (UTC)
                       <input className="fx-input mt-1 font-normal" type="datetime-local" required value={expiry}
                         aria-invalid={error.includes('expiry') || undefined}
                         aria-describedby={error.includes('expiry') ? errorId : undefined}

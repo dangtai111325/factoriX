@@ -161,7 +161,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
           ))}
         </ul>
       )}
-      {!unavailable && (cursors.length > 1 || nextCursor) && <div className="flex items-center gap-2">
+      {!unavailable && (cursors.length > 1 || nextCursor) && <div className="flex items-center justify-end gap-2">
         <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
         <span>Page {cursors.length}</span>
         <Button size="sm" variant="outline" disabled={!nextCursor} onClick={() => {

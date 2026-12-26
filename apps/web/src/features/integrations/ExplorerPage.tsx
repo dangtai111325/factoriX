@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Braces, Check, Copy, Play } from 'lucide-react';
+import { Braces, Check, Copy, Play, RefreshCw, Search } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../../api/client';
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { SearchField } from '../../components/common/SearchPicker';
+import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
+import { StatusBadge } from '../../components/common/StatusBadge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { serverNowMs } from '../../lib/serverClock';
-import { listApplications, type Application } from './applicationsApi';
+import { listApplications, permissionLabels, type Application } from './applicationsApi';
 import { activeApplication, explorerBase, preview, type Point } from './explorerApi';
 import { curlExample, safeExample } from './explorerExamples';
 import { endpoints, endpointGroup, endpointPermitted, publicBase, resolvePath, type Endpoint, type Schema } from './explorerModel';
+import { LatestReadings } from './LatestReadings';
 import { PointBrowser } from './PointBrowser';
 import { AssetBrowser } from './AssetBrowser';
 import { ModelBrowser } from './ModelBrowser';
@@ -38,7 +43,7 @@ function Guide({ canSearch, canRead, canHistory, onBrowse }: { canSearch: boolea
         <li>Follow the next cursor when listing points. Restart at the first page if the catalog or scope changes.</li>
       </ol>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        {canSearch && <Button variant="secondary" size="sm" onClick={onBrowse}>Browse points</Button>}
+        {canSearch && <Button variant="secondary" size="sm" icon={<Search size={14} />} onClick={onBrowse}>Browse points</Button>}
         <Link className="text-[13px] font-semibold text-[#D9141D] hover:underline" to="/integrations/applications">Manage applications</Link>
       </div>
       <p className="mt-3 text-[12px] text-[#657794]">Copied examples redact values and identifiers. Never paste credentials into a URL or example.</p>
@@ -94,6 +99,7 @@ export function ExplorerPage() {
   const [pending, setPending] = useState(false);
   const [copied, setCopied] = useState('');
   const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const available = useMemo(() => data ? endpoints(data.schema).filter(endpoint =>
     endpointPermitted(endpoint.path, scopeInfo?.capabilities || [])) : [], [data, scopeInfo]);
   const current = available.find(endpoint => endpoint.key === selected);
@@ -286,7 +292,7 @@ export function ExplorerPage() {
   }
 
   function run() {
-    if (!current || !app || pending) return;
+    if (!current || !app || !scopeInfo || pending) return;
     try {
       void execute(current.method, requestParts());
     } catch (err) { setError(message(err)); }
@@ -295,6 +301,7 @@ export function ExplorerPage() {
   function readPoint(point: Point) {
     selectEndpoint('GET /points/{point_id}/latest', point);
     void execute('GET', { path: '/points/' + encodeURIComponent(point.id) + '/latest', query: {}, body: null });
+    document.getElementById('endpoint-browser')?.scrollIntoView({ block: 'start' });
   }
 
   function inspectEndpoint(key: string, id: string) {
@@ -334,35 +341,55 @@ export function ExplorerPage() {
   }
 
   if (loadError) return <div role="alert" className="fx-card space-y-3 p-5 text-[13px]"><p>Could not load Explorer. {loadError}</p><Button variant="secondary" onClick={() => setReload(n => n + 1)}>Retry</Button></div>;
-  if (!data) return <p role="status" className="py-8 text-[13px] text-[#657794]">Loading API Explorer…</p>;
+  if (!data) return <Card><RemoteLoadingState subject="API Explorer" /></Card>;
 
   return (
-    <div className="space-y-5">
-      <header><h2 className="text-[18px] font-bold text-[#111B37]">API Explorer</h2>
-        <p className="text-[13px] text-[#657794]">Browse the published API using an application's current scope.</p></header>
-      {notice && <p role="alert" className="rounded-lg bg-[#FEF2F2] p-3 text-[13px] text-[#A61119]">{notice}</p>}
-      <Card title="API connection" action={<a className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#D9141D] hover:underline"
-        href={explorerBase + '/openapi.json'} target="_blank" rel="noreferrer"><Braces size={16} /> OpenAPI</a>}>
-        <div className="grid gap-4 text-[13px] text-[#334568] sm:grid-cols-2 lg:grid-cols-3">
-          <div><span className="block text-[#657794]">Base URL</span><code className="break-all">{window.location.origin + publicBase}</code></div>
-          <div><span className="block text-[#657794]">Version / installation</span><strong>{data.info.version} · {data.info.role}</strong></div>
-          <div><span className="block text-[#657794]">Limits</span>{Object.entries(data.info.limits).map(([key, value]) => <div key={key}>{key}: {value}</div>)}</div>
-        </div>
-        <div className="mt-4 max-w-md">
-          <label htmlFor="explorer-app" className="mb-1 block text-[13px] font-semibold text-[#334568]">Application scope</label>
-          <select id="explorer-app" className="fx-input w-full" value={appId} onChange={e => {
+    <div className="space-y-4">
+      {notice && <InlineNotice tone="warning">{notice}</InlineNotice>}
+      <Card title="Application scope" action={<Button variant="outline" size="sm" icon={<RefreshCw size={14} />}
+        onClick={() => {
+          resetResult(); setAppId(''); setAsset(null); setScopeInfo(null); setScopeError(''); setNotice(''); setReload(n => n + 1);
+        }}>Refresh applications</Button>}>
+        <div className="flex flex-wrap items-center gap-3">
+          <select aria-label="Application scope" id="explorer-app" className="fx-input w-full max-w-md" value={appId} onChange={e => {
             resetResult(); setNotice(''); setAsset(null); setScopeInfo(null); setScopeError(''); setAppId(e.target.value);
           }}>
             <option value="">Select an application with an active key</option>
             {apps.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
-          {!apps.length && <p className="mt-2 text-[13px] text-[#657794]">No applications with an active key. <Link className="text-[#D9141D] underline" to="/integrations/applications">Manage applications</Link></p>}
-          {scopeInfo && <p className="mt-2 text-[13px] text-[#657794]">Granted capabilities · {scopeInfo.capabilities.join(', ') || 'None'}</p>}
-          {scopeError && <p role="alert" className="mt-2 text-[13px] text-[#A61119]">{scopeError}</p>}
-          <Button size="sm" variant="ghost" className="mt-2" onClick={() => { resetResult(); setAppId(''); setAsset(null); setScopeInfo(null); setScopeError(''); setNotice(''); setReload(n => n + 1); }}>Refresh applications</Button>
+          {app && scopeInfo && <StatusBadge status="ACTIVE" label="Access verified" />}
+          {app && !scopeInfo && !scopeError && <span role="status">Checking access…</span>}
+          <Link className="font-semibold text-fx-primary hover:underline" to="/integrations/applications">Manage applications</Link>
         </div>
+        {!apps.length && <InlineNotice tone="info" className="mt-3">Create or enable an application and issue a key to explore its data.</InlineNotice>}
+        {scopeInfo && <p className="mt-3 text-fx-muted">
+          {scopeInfo.capabilities.map(key => permissionLabels[key] || key).join(' · ') || 'No read permissions'}
+        </p>}
+        {scopeError && <InlineNotice className="mt-3">{scopeError}</InlineNotice>}
+        <details className="mt-3 border-t border-fx-border pt-3">
+          <summary className="cursor-pointer font-semibold text-fx-ink">API connection · {data.info.version} · {data.info.role}</summary>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <code className="break-all text-[12px]">{window.location.origin + publicBase}</code>
+            <a className="inline-flex items-center gap-1.5 font-semibold text-fx-primary hover:underline"
+              href={explorerBase + '/openapi.json'} target="_blank" rel="noreferrer"><Braces size={15} /> OpenAPI</a>
+          </div>
+          <dl className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {Object.entries(data.info.limits).map(([key, value]) => <div key={key} className="flex gap-2">
+              <dt className="text-[12px] text-fx-muted">{key.replace(/_/g, ' ')}</dt><dd>{value}</dd>
+            </div>)}
+          </dl>
+        </details>
       </Card>
-      {app && scopeInfo && canRead && scopeInfo.limits.stream_points > 0 && <StreamGuide limits={scopeInfo.limits} />}
+      {app && scopeInfo && canAssets && <AssetBrowser key={app.id} applicationId={app.id} onDenied={denied}
+        onSelect={(id, label) => setAsset({ id, label })} />}
+      {app && scopeInfo && asset && <div className="flex items-center gap-3 text-[13px]">
+        <span>Point filter · {asset.label}</span><Button size="sm" variant="outline" onClick={() => setAsset(null)}>Clear asset filter</Button>
+      </div>}
+      {app && scopeInfo && (canSearch
+        ? <PointBrowser key={app.id + ':' + app.scope_revision + ':' + (asset?.id || '')} applicationId={app.id} assetId={asset?.id} canReadLatest={canRead}
+            canHistory={canHistory} onLatest={readPoint} onHistory={readHistory} onDenied={denied} />
+        : <InlineNotice tone="info">This application needs Signal details permission to browse points.</InlineNotice>)}
+
       {app && scopeInfo && metrics.length > 0 && <MonitoringPanel key={app.id + ':' + app.scope_revision}
         applicationId={app.id} metrics={metrics} onDenied={denied} />}
       {app && scopeInfo && canDashboards && <DashboardBrowser key={app.id + ':' + app.scope_revision} applicationId={app.id}
@@ -372,24 +399,14 @@ export function ExplorerPage() {
         applicationId={app.id} canReadValues={canRead && available.some(e => e.key === 'GET /models/{model_id}/latest')} onDenied={denied}
         onSchema={available.some(e => e.key === 'GET /models/{model_id}/schema') ? id => inspectEndpoint('GET /models/{model_id}/schema', id) : undefined}
         onPoint={canRead && available.some(e => e.key === 'GET /points/{point_id}/latest') ? id => inspectEndpoint('GET /points/{point_id}/latest', id) : undefined} />}
-      {app && scopeInfo && canAssets && <AssetBrowser key={app.id} applicationId={app.id} onDenied={denied}
-        onSelect={(id, label) => setAsset({ id, label })} />}
-      {app && scopeInfo && asset && <div className="flex items-center gap-3 text-[13px]">
-        <span>Point filter · {asset.label}</span><Button size="sm" variant="outline" onClick={() => setAsset(null)}>Clear asset filter</Button>
-      </div>}
-      {app && scopeInfo && (canSearch
-        ? <PointBrowser key={app.id + ':' + app.scope_revision + ':' + (asset?.id || '')} applicationId={app.id} assetId={asset?.id} canReadLatest={canRead}
-            canHistory={canHistory} onLatest={readPoint} onHistory={readHistory} onDenied={denied} />
-        : <p className="fx-card p-4 text-[13px] text-[#657794]">Point browsing requires signals.read.</p>)}
       <div id="endpoint-browser">
         <Card title="Endpoint browser" subtitle="Read-only operations from the published schema.">
           <div className="grid gap-5 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
             <div className="min-w-0">
-              <input aria-label="Filter endpoints" className="fx-input w-full" value={filter}
-                onChange={e => setFilter(e.target.value)} placeholder="Filter endpoints" />
+              <SearchField label="Filter endpoints" value={filter} onChange={setFilter} placeholder="Filter endpoints" />
               <div className="mt-3 max-h-[420px] space-y-1 overflow-y-auto">
                 {groups.map(([group, items]) => <section key={group}>
-                  <h4 className="px-2 py-1 text-[11px] font-bold uppercase text-[#657794]">{group}</h4>
+                  <h4 className="px-2 py-1 text-[12px] font-bold uppercase text-[#657794]">{group}</h4>
                   {items.map(endpoint => <button type="button" key={endpoint.key} onClick={() => selectEndpoint(endpoint.key)} aria-pressed={selected === endpoint.key}
                     className={'block w-full rounded-lg border p-2 text-left text-[12px] ' + (selected === endpoint.key ? 'border-[#F5B6B9] bg-[#FEF2F2]' : 'border-transparent hover:bg-[#F1F5FA]')}>
                     <span className="mr-2 font-bold">{endpoint.method}</span><code className="break-all">{endpoint.path}</code>
@@ -399,11 +416,12 @@ export function ExplorerPage() {
               </div>
             </div>
             <div className="min-w-0 space-y-3">
+              {!app && <InlineNotice tone="info">Choose an application above to run a request.</InlineNotice>}
               {current && <>
-                <h3 className="break-all text-[15px] font-bold text-[#111B37]">{current.method} <code>{current.path}</code></h3>
+                <h3 className="break-all text-[14px] font-bold text-fx-ink">{current.method} <code>{current.path}</code></h3>
                 {current.operation.summary && <p className="text-[13px] text-[#334568]">{current.operation.summary}</p>}
                 {current.parameters.filter(param => current.path !== '/points/{point_id}/history' || param.in === 'path').map(param => (
-                  <label key={param.in + ':' + param.name} className="block text-[13px] text-[#334568]">
+                  <label key={param.in + ':' + param.name} className="block text-[12px] font-semibold text-fx-body">
                     <span className="mb-1 block font-semibold">{param.name} · {param.in}{param.required ? ' *' : ''}</span>
                     <input className="fx-input w-full" value={values[param.name] || ''} onChange={e => {
                       resetResult(); setValues(old => ({ ...old, [param.name]: e.target.value }));
@@ -412,23 +430,23 @@ export function ExplorerPage() {
                 ))}
                 {current.path === '/points/{point_id}/history' && <fieldset className="space-y-2 rounded-lg border border-[#E3EAF3] p-3">
                   <legend className="px-1 text-[13px] font-semibold">History window</legend>
-                  {(['from', 'to'] as const).map(field => <label key={field} className="block text-[13px]">
+                  {(['from', 'to'] as const).map(field => <label key={field} className="block text-[12px] font-semibold">
                     {field === 'from' ? 'From (UTC)' : 'To (UTC, exclusive)'}
                     <input type="datetime-local" className="fx-input mt-1 w-full" value={history[field]}
                       onChange={e => { resetResult(); setHistory(old => ({ ...old, [field]: e.target.value })); setSingleCursor(''); }} />
                   </label>)}
-                  <label className="block text-[13px]">Mode
+                  <label className="block text-[12px] font-semibold">Mode
                     <select className="fx-input mt-1 w-full" value={singleModes.length ? singleMode : ''}
                       onChange={e => { resetResult(); setSingleMode(e.target.value as HistoryMode); setSingleCursor(''); }}>
                       {!singleModes.length && <option value="">Select an available point first</option>}
                       {singleModes.map(mode => <option key={mode}>{mode}</option>)}
                     </select>
                   </label>
-                  <label className="block text-[13px]">Limit
+                  <label className="block text-[12px] font-semibold">Limit
                     <input type="number" min={1} max={1000} className="fx-input mt-1 w-full" value={history.limit}
                       onChange={e => { resetResult(); setHistory(old => ({ ...old, limit: e.target.value })); setSingleCursor(''); }} />
                   </label>
-                  <label className="block text-[13px]">Cursor (optional)
+                  <label className="block text-[12px] font-semibold">Cursor (optional)
                     <input className="fx-input mt-1 w-full" maxLength={2048} value={singleCursor}
                       onChange={e => { resetResult(); setSingleCursor(e.target.value); }} />
                   </label>
@@ -438,39 +456,44 @@ export function ExplorerPage() {
                 {current.method === 'POST' && ['/history/query', '/history/aggregate'].includes(current.path) &&
                   <HistoryEditor value={history} onChange={value => { resetResult(); setHistory(value); }} />}
                 {current.path === '/history/aggregate' && <div className="grid gap-2 sm:grid-cols-2">
-                  <label className="text-[13px]">Method
+                  <label className="text-[12px] font-semibold">Method
                     <select className="fx-input mt-1 w-full" value={aggregateMethod} onChange={e => { resetResult(); setAggregateMethod(e.target.value); }}>
                       {['min', 'max', 'sum', 'avg', 'count'].map(method => <option key={method}>{method}</option>)}
                     </select>
                   </label>
-                  <label className="text-[13px]">Bucket size (ms)
+                  <label className="text-[12px] font-semibold">Bucket size (ms)
                     <input type="number" min={1000} max={86400000} className="fx-input mt-1 w-full" value={bucketMs}
                       onChange={e => { resetResult(); setBucketMs(e.target.value); }} />
                   </label>
                 </div>}
                 {current.method === 'POST' && !['/history/query', '/history/aggregate'].includes(current.path) && <label className="block text-[13px] font-semibold text-[#334568]">JSON request body
-                  <textarea className="fx-input mt-1 min-h-32 w-full font-mono" value={body} onChange={e => { resetResult(); setBody(e.target.value); }} />
+                  <textarea className="fx-input mt-1 min-h-32 w-full" value={body} onChange={e => { resetResult(); setBody(e.target.value); }} />
                 </label>}
                 <div className="flex flex-wrap gap-2">
-                  <Button icon={<Play size={15} />} disabled={!app || pending} loading={pending} onClick={run}>Run</Button>
+                  <Button icon={<Play size={15} />} disabled={!app || !scopeInfo || pending} loading={pending} onClick={run}>Run</Button>
                   <Button variant="secondary" icon={<Copy size={15} />} onClick={() => void copy('url')}>Copy URL</Button>
                   <Button variant="secondary" icon={<Copy size={15} />} onClick={() => void copy('curl')}>Copy example cURL</Button>
                 </div>
               </>}
-              {error && <p role="alert" className="rounded-lg bg-[#FEF2F2] p-3 text-[13px] text-[#A61119]">{error}</p>}
+              {error && <InlineNotice>{error}</InlineNotice>}
               {copied && <p role="status" className="flex items-center gap-1 text-[12px] text-[#24633F]"><Check size={14} /> Copied</p>}
               {result && <div className="rounded-lg border border-[#E3EAF3]">
                 <div className="flex items-center justify-between border-b border-[#E3EAF3] px-3 py-2 text-[13px] text-[#334568]">
-                  <strong>HTTP {result.status} · {result.ms} ms</strong>
-                  <Button variant="ghost" size="sm" onClick={() => void copy('json')}>Copy redacted JSON</Button>
+                  <span><StatusBadge status="GOOD" label="Request completed" /> · {result.ms} ms</span>
+                  <Button variant="ghost" size="sm" icon={<Copy size={14} />} onClick={() => void copy('json')}>Copy redacted JSON</Button>
                 </div>
+                {current?.path.endsWith('/latest') && current.path.startsWith('/points/') && <LatestReadings payload={result.payload} />}
                 {current?.path === '/history/query' && <HistoryResult payload={result.payload} />}
-                <pre className="max-h-[420px] overflow-auto p-3 text-[12px] text-[#111B37]">{JSON.stringify(result.payload, null, 2)}</pre>
+                <details className="p-3">
+                  <summary className="cursor-pointer text-[12px] font-semibold">Response JSON · HTTP {result.status}</summary>
+                  <pre className="max-h-[420px] overflow-auto py-3 text-[12px] text-fx-ink">{JSON.stringify(result.payload, null, 2)}</pre>
+                </details>
               </div>}
             </div>
           </div>
         </Card>
       </div>
+      {app && scopeInfo && canRead && scopeInfo.limits.stream_points > 0 && <StreamGuide limits={scopeInfo.limits} />}
       <Guide canSearch={canSearch} canRead={canRead} canHistory={canHistory} onBrowse={() => document.getElementById('data-points')?.scrollIntoView({ behavior: 'smooth' })} />
     </div>
   );

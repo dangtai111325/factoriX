@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, ApiError } from '../../api/client';
+import { Plus, X } from 'lucide-react';
+import { triggerNames } from './OutputTable';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
@@ -129,39 +131,39 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
   }
   return <Card title="Create output" subtitle="New outputs start as drafts. Activate only after reviewing the destination.">
     <form className="space-y-3" onSubmit={submit}>
-      <label className="block text-[13px] font-semibold">Name
-        <input required maxLength={128} className="fx-input mt-1 w-full" value={name} onChange={e => setName(e.target.value)} />
+      <div className="grid gap-3 sm:grid-cols-2">
+      <label className="block text-[12px] font-semibold">Name
+        <input required maxLength={160} className="fx-input mt-1 w-full" value={name} onChange={e => setName(e.target.value)} />
       </label>
-      <label className="block text-[13px] font-semibold">Transport
+      <label className="block text-[12px] font-semibold">Transport
         <select className="fx-input mt-1 w-full" value={kind} onChange={e => {
           setKind(e.target.value as OutputDraft['kind']); setPassword(''); setUsername(''); setTopic(''); setEndpoint('');
         }}><option value="webhook">Webhook</option><option value="mqtt">MQTT</option></select>
       </label>
-      <label className="block text-[13px] font-semibold">TLS endpoint
+      <label className="block text-[12px] font-semibold sm:col-span-2">TLS endpoint
         <input required className="fx-input mt-1 w-full" placeholder={kind === 'mqtt' ? 'mqtts://broker.example:8883' : 'https://example.com/receive'}
           value={endpoint} onChange={e => setEndpoint(e.target.value)} />
       </label>
       {kind === 'mqtt' && <>
-        <label className="block text-[13px]">Topic
+        <label className="block text-[12px] font-semibold sm:col-span-2">Topic
           <input required className="fx-input mt-1 w-full" value={topic} onChange={e => setTopic(e.target.value)} />
         </label>
-        <p className="text-xs text-[#657794]">Prefix · factorix/{profile?.installation_id || 'installation ID'}/</p>
-        <label className="block text-[13px]">Username (optional)
+        <p className="break-all text-xs text-fx-muted sm:col-span-2">Prefix · factorix/{profile?.installation_id || 'installation ID'}/</p>
+        <label className="block text-[12px] font-semibold">Username (optional)
           <input autoComplete="off" className="fx-input mt-1 w-full" value={username} onChange={e => setUsername(e.target.value)} />
         </label>
-        <label className="block text-[13px]">Password (optional)
+        <label className="block text-[12px] font-semibold">Password (optional)
           <input type="password" autoComplete="new-password" className="fx-input mt-1 w-full" value={password} onChange={e => setPassword(e.target.value)} />
         </label>
       </>}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-[13px]">Trigger
+        <label className="text-[12px] font-semibold">Trigger
           <select className="fx-input mt-1 w-full" value={trigger} onChange={e => {
             setTrigger(e.target.value as OutputDraft['trigger']); setSelected([]); setEvents([]);
           }}>
-            {triggers.map(value => <option key={value} value={value}>{value}</option>)}
+            {triggers.map(value => <option key={value} value={value}>{triggerNames[value]}</option>)}
           </select>
         </label>
-        {!eventTrigger && <label className="text-[13px]">Interval (ms)
+        {!eventTrigger && <label className="text-[12px] font-semibold">Interval (ms)
           <input type="number" min={1000} max={3600000} required className="fx-input mt-1 w-full" value={interval}
             onChange={e => setInterval(e.target.value)} />
         </label>}
@@ -175,7 +177,7 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
         <SearchField label="Search output sources" placeholder="Search name or path" value={query}
           onChange={value => { setQuery(value); setCursors([null]); }} />
         {loading && <p role="status">Loading sources…</p>}
-        {!loading && !options.length && <p className="text-xs">No eligible sources found.</p>}
+        {!loading && !error && !options.length && <p className="text-xs">No eligible sources found.</p>}
         <div className="max-h-52 overflow-auto divide-y divide-[#E3EAF3]">
           {options.map(item => <label key={item.point_id} className="flex items-start gap-2 py-2 text-[13px]">
             <input type="checkbox" checked={selected.some(s => s.point_id === item.point_id)}
@@ -194,8 +196,8 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
       </fieldset>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
       <div className="flex gap-2">
-        <Button type="submit" loading={busy} disabled={eventTrigger ? !events.length : !selected.length}>Create draft</Button>
-        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Button type="submit" icon={<Plus size={15} />} loading={busy} disabled={eventTrigger ? !events.length : !selected.length}>Create draft</Button>
+        <Button type="button" variant="outline" icon={<X size={15} />} disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </form>
   </Card>;

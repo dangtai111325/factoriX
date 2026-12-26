@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy } from 'lucide-react';
+import { Copy, Plus, RefreshCw } from 'lucide-react';
 import { ApiError } from '../../api/client';
-import { Badge } from '../../components/common/Badge';
+import { useSearchParams } from 'react-router-dom';
+import { RemoteEmptyState, RemoteLoadingState } from '../../components/common/RemoteResourceState';
+import { StatusBadge } from '../../components/common/StatusBadge';
+import { OutputTable } from './OutputTable';
+import { DeliveryTable } from './DeliveryTable';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useDialogA11y } from '../../components/modals/useDialogA11y';
-import { serverNowMs } from '../../lib/serverClock';
 import { useConnectivity } from '../../lib/connectivity';
 import { useAuth } from '../auth';
 import { canAccessIntegrations } from './navigation';
@@ -18,11 +21,12 @@ import {
   type CreatedOutput, type Delivery, type Output, type OutputTrigger,
 } from './outputsApi';
 
-type Action = { kind: 'state'; output: Output; state: Output['state'] }
+export type Action = { kind: 'state'; output: Output; state: Output['state'] }
   | { kind: 'test'; output: Output } | { kind: 'duplicate'; output: Output }
   | { kind: 'replay'; output: Output; delivery: Delivery };
 
 function operationError(error: unknown) {
+  if (error instanceof ApiError && error.status === 422) return 'Check the destination and permissions for the selected sources.';
   if (error instanceof ApiError && error.status === 409) return 'The output changed. Refresh before trying again.';
   if (error instanceof ApiError && error.status === 403) return 'This account cannot perform this operation.';
   return 'Could not confirm the operation. Refresh before trying again.';
@@ -80,10 +84,13 @@ function ActionConfirmation({ action, onCancel, onDone }: {
   action: Action; onCancel: () => void; onDone: (created?: CreatedOutput) => void;
 }) {
   const [error, setError] = useState('');
-  const title = action.kind === 'state' ? 'Change output state?' : action.kind === 'test' ? 'Send synthetic test?' :
+  const title = action.kind === 'state' ? (action.state === 'ACTIVE' ? 'Activate' : action.state === 'PAUSED' ? 'Pause' : 'Revoke') + ' output?' : action.kind === 'test' ? 'Send synthetic test?' :
     action.kind === 'duplicate' ? 'Duplicate output?' : 'Replay delivery?';
-  const message = action.kind === 'state' ? 'Set ' + action.output.name + ' to ' + action.state + '.' +
-      (action.state === 'PAUSED' || action.state === 'REVOKED' ? ' Queued deliveries will be cancelled and pending payloads discarded.' : ' A new snapshot may be sent to the destination.')
+  const message = action.kind === 'state' ? action.output.name + '. ' + (action.state === 'REVOKED'
+      ? 'This permanently stops delivery and discards pending payloads.'
+      : action.output.trigger === 'alarm' || action.output.trigger === 'report'
+        ? action.state === 'PAUSED' ? 'Pending events stay queued until they expire.' : 'Unexpired events may be sent to the destination.'
+        : action.state === 'PAUSED' ? 'Pending deliveries will be cancelled.' : 'A new snapshot may be sent to the destination.')
     : action.kind === 'test' ? 'A synthetic test will be sent to the configured destination.'
     : action.kind === 'duplicate' ? 'Create a new draft. MQTT credentials are not copied.'
     : 'Send this delivery again to the configured destination.';
@@ -96,7 +103,7 @@ function ActionConfirmation({ action, onCancel, onDone }: {
       else { await replayDelivery(action.output.id, action.delivery.id); onDone(); }
     } catch (err) { setError(operationError(err)); }
   }
-  return <ConfirmDialog isOpen title={title} message={message} confirmLabel="Confirm" error={error}
+  return <ConfirmDialog isOpen title={title} message={message} confirmLabel="Confirm" variant={action.kind === 'state' && action.state === 'REVOKED' ? 'danger' : 'primary'} error={error}
     onCancel={onCancel} onConfirm={apply} />;
 }
 
@@ -113,46 +120,26 @@ function OutputsContent() {
     if (result.webhook_secret) setSecret(result.webhook_secret);
   }
   function done(result?: CreatedOutput) {
-    setAction(null); reload();
-    if (result) created(result);
-    else setNotice('Operation accepted. Refresh delivery status in Delivery Monitor.');
+    if (result) return created(result);
+    setAction(null);
+    reload();
+    setNotice(action?.kind === 'test' ? 'Test queued. Check the outcome in Delivery Monitor.' : 'Output state updated.');
   }
   return <section className="space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-[18px] font-bold text-[#111B37]">Outputs</h2>
+      <span className="text-fx-muted">Send selected data and events to MQTT or HTTPS destinations.</span>
       <div className="flex gap-2">
-        <Button variant="outline" disabled={loading || lost} onClick={reload}>Refresh</Button>
-        <Button disabled={lost || creating} onClick={() => { setCreating(true); setNotice(''); }}>New output</Button>
+        <Button variant="outline" icon={<RefreshCw size={15} />} disabled={loading || lost} onClick={reload}>Refresh</Button>
+        <Button icon={<Plus size={16} />} disabled={lost || creating || loading || !!error} onClick={() => { setCreating(true); setNotice(''); }}>New output</Button>
       </div>
     </header>
     {creating && <OutputForm triggers={triggers} onCreated={created} onCancel={() => setCreating(false)} />}
     {lost && <p role="alert">Connection lost. Refresh before changing outputs.</p>}
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {notice && <p role="status" className="text-emerald-700">{notice}</p>}
-    {loading && <p role="status">Loading outputs…</p>}
-    {!loading && !error && !items.length && <Card><p>No outputs configured.</p></Card>}
-    {items.map(output => <Card key={output.id} title={output.name} subtitle={output.kind + ' · ' + output.endpoint}>
-      <div className="space-y-2 text-[13px] text-[#334568]">
-        <Badge variant={output.state === 'ACTIVE' ? 'good' : 'neutral'}>{output.state}</Badge>
-        <p>{output.trigger} · {'rule_ids' in output.scope ? output.scope.rule_ids.length + (output.scope.rule_ids.length === 1 ? ' rule' : ' rules') :
-          'report_ids' in output.scope ? output.scope.report_ids.length + (output.scope.report_ids.length === 1 ? ' report' : ' reports') :
-          output.point_ids.length + (output.point_ids.length === 1 ? ' point · ' : ' points · ') + output.interval_ms + ' ms'} · revision {output.revision}</p>
-        {output.topic && <p className="break-all">Topic · {output.topic}</p>}
-        <p>Pending {output.pending} · Failed {output.failed} · Last success {output.last_success_at || 'Never'}</p>
-        {output.last_error && <p className="text-red-700">Last error · {output.last_error}</p>}
-        <div className="flex flex-wrap gap-2">
-          {output.state !== 'REVOKED' && <>
-            {output.state !== 'ACTIVE' && <Button size="sm" variant="outline" disabled={lost}
-              onClick={() => setAction({ kind: 'state', output, state: 'ACTIVE' })}>Activate</Button>}
-            {output.state === 'ACTIVE' && <Button size="sm" variant="outline" disabled={lost}
-              onClick={() => setAction({ kind: 'state', output, state: 'PAUSED' })}>Pause</Button>}
-            <Button size="sm" variant="outline" disabled={lost} onClick={() => setAction({ kind: 'test', output })}>Test</Button>
-            <Button size="sm" variant="outline" disabled={lost} onClick={() => setAction({ kind: 'duplicate', output })}>Duplicate</Button>
-            <Button size="sm" variant="danger" disabled={lost} onClick={() => setAction({ kind: 'state', output, state: 'REVOKED' })}>Revoke</Button>
-          </>}
-        </div>
-      </div>
-    </Card>)}
+    {loading && <Card><RemoteLoadingState subject="outputs" /></Card>}
+    {!loading && !lost && !error && (items.length ? <OutputTable items={items} select={setAction} />
+      : <Card><RemoteEmptyState title="No outputs configured" description="Create a draft to review its destination and sources before activation." /></Card>)}
     {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={done} />}
     {secret && <SecretReveal secret={secret} close={() => setSecret('')} />}
   </section>;
@@ -161,7 +148,8 @@ function OutputsContent() {
 function DeliveryContent() {
   const outputs = useOutputs();
   const { lost } = useConnectivity();
-  const [id, setId] = useState('');
+  const [params, setParams] = useSearchParams();
+  const id = params.get('output') || '';
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [page, setPage] = useState<{ items: Delivery[]; next_cursor: string | null } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -170,10 +158,11 @@ function DeliveryContent() {
   const [action, setAction] = useState<Action | null>(null);
   const cursor = cursors[cursors.length - 1];
   const selected = outputs.items.find(item => item.id === id);
+  const [pageOutput, setPageOutput] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    setPage(null); setError('');
-    if (!id) { setLoading(false); return () => controller.abort(); }
+    setPage(null); setError(''); setPageOutput(id);
+    if (!selected || outputs.loading || outputs.error) { setLoading(false); return () => controller.abort(); }
     setLoading(true);
     outputDeliveries(id, controller.signal, cursor || undefined)
       .then(data => { if (!controller.signal.aborted) setPage(data); })
@@ -183,60 +172,45 @@ function DeliveryContent() {
         else setError(operationError(err));
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [id, cursor, refresh]);
+  }, [id, cursor, refresh, selected, outputs.loading, outputs.error]);
   return <section className="space-y-4">
-    <h2 className="text-[18px] font-bold">Delivery Monitor</h2>
-    <IntegrationMetricsCard outputId={id} />
-    <Card title="Deliveries" subtitle="Review delivery attempts for an output.">
-      <label className="block text-[13px] font-semibold">Output
-        <select className="fx-input mt-1 w-full" value={id} onChange={e => { setId(e.target.value); setCursors([null]); }}>
-          <option value="">Select output</option>
-          {outputs.items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.state}</option>)}
-        </select>
-      </label>
-      <Button className="mt-2" size="sm" variant="outline" disabled={loading || outputs.loading} onClick={() => {
-        outputs.reload(); setRefresh(n => n + 1);
-      }}>Refresh</Button>
+    <Card title="Deliveries" action={<Button size="sm" variant="outline" icon={<RefreshCw size={14} />}
+      disabled={lost || loading || outputs.loading} onClick={() => {
+        outputs.reload(); setCursors([null]); setRefresh(n => n + 1);
+      }}>Refresh</Button>}>
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <label className="block w-full max-w-md text-[12px] font-semibold">Output
+          <select className="fx-input mt-1 w-full" value={id} disabled={outputs.loading || !!outputs.error}
+            onChange={e => { setParams(e.target.value ? { output: e.target.value } : {}); setCursors([null]); }}>
+            <option value="">Select output</option>
+            {outputs.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>
+        {selected && <div className="flex flex-wrap items-center gap-2 pb-1">
+          <StatusBadge status={selected.state} label={selected.state === 'REVOKED' ? 'Revoked' : undefined} />
+          <span>{selected.pending} pending · {selected.failed} failed</span>
+        </div>}
+      </div>
       {(error || outputs.error) && <p role="alert" className="text-red-700">{error || outputs.error}</p>}
-      {(loading || outputs.loading) && <p role="status">Loading deliveries…</p>}
-      {page && <>
-        {!page.items.length && <p>No deliveries returned.</p>}
-        <ul className="divide-y divide-[#E3EAF3]">{page.items.map(delivery => <li key={delivery.id} className="space-y-1 py-3 text-[13px]">
-          <p><strong>{delivery.status}</strong> · {delivery.created_at} · {delivery.attempts} {delivery.attempts === 1 ? 'attempt' : 'attempts'}</p>
-          <p className="break-all text-xs">Event {delivery.event_id} · {delivery.test ? 'Test' : 'Live'} {delivery.replay ? '· Replay' : ''}</p>
-          {delivery.last_error && <p className="text-red-700">{delivery.last_error}</p>}
-          {delivery.next_attempt_at && <p>Next attempt {delivery.next_attempt_at}</p>}
-          <details className="py-1">
-            <summary className="cursor-pointer font-medium">Delivery details</summary>
-            <p className="break-all text-xs">Delivery {delivery.id} · Revision {delivery.revision}</p>
-            <p className="text-xs">Replay deadline {delivery.expires_at}</p>
-            {delivery.attempt_history?.length > 0 && <ol className="space-y-2 py-2">
-              {delivery.attempt_history.map(attempt => <li key={attempt.id} className="border-l-2 border-slate-200 pl-3">
-                <p>{attempt.started_at} · {attempt.status}
-                  {attempt.http_status && ' · HTTP ' + attempt.http_status}
-                  {attempt.finished_at && ' · ' + Math.max(0, Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) + ' ms'}
-                  {' · '}{attempt.payload_bytes} bytes</p>
-                <p className="break-all text-xs">Attempt {attempt.id}{attempt.reason && ' · ' + attempt.reason}</p>
-              </li>)}
-            </ol>}
-            {selected?.kind === 'mqtt' && delivery.status === 'SUCCESS' && <p>Broker acknowledged the publish.</p>}
-          </details>
-          {selected && delivery.status === 'FAILED' && !delivery.test && delivery.attempts < 20 &&
-            Date.parse(delivery.expires_at) > serverNowMs() &&
-            <Button size="sm" variant="outline" disabled={lost || selected.state !== 'ACTIVE'}
-            onClick={() => setAction({ kind: 'replay', output: selected, delivery })}>Replay</Button>}
-        </li>)}</ul>
-        <div className="flex items-center gap-2">
+      {(loading || outputs.loading) && <RemoteLoadingState subject="deliveries" />}
+      {!outputs.loading && !outputs.error && !selected && <p className="py-5 text-fx-muted">
+        {id ? 'This output is unavailable. Select another output.' : outputs.items.length
+          ? 'Select an output to see its delivery history.' : 'Create an output to start tracking deliveries.'}
+      </p>}
+      {selected && page && pageOutput === id && !outputs.loading && !outputs.error && <>
+        <DeliveryTable rows={page.items} output={selected} replay={delivery => setAction({ kind: 'replay', output: selected, delivery })} />
+        {(cursors.length > 1 || page.next_cursor) && <nav aria-label="Delivery pages" className="flex items-center justify-end gap-3 py-2">
           <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
-          <span>Page {cursors.length}</span>
+          <span aria-live="polite">Page {cursors.length}</span>
           <Button size="sm" variant="outline" disabled={!page.next_cursor} onClick={() => {
             if (page.next_cursor) setCursors(old => [...old, page.next_cursor]);
           }}>Next</Button>
-        </div>
+        </nav>}
       </>}
     </Card>
+    <IntegrationMetricsCard outputId={selected?.id || ''} />
     {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={() => {
-      setAction(null); setRefresh(n => n + 1);
+      setAction(null); outputs.reload(); setRefresh(n => n + 1);
     }} />}
   </section>;
 }

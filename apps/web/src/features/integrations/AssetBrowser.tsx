@@ -75,13 +75,13 @@ export function AssetBrowser({ applicationId, onSelect, onDenied }: {
   function navigate(path: Asset[]) { setParents(path); setQuery(''); setCursors([null]); }
   return <Card title="Assets and origins" subtitle="Browse assets available to this application. Search includes visible assets at any level.">
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="text-[13px] font-semibold">Origin
+      <label className="text-[12px] font-semibold">Origin
         <select className="fx-input mt-1 w-full" value={origin} onChange={e => { setOrigin(e.target.value); navigate([]); }}>
           <option value="">All visible origins</option>
           {origins.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}</option>)}
         </select>
       </label>
-      <label className="text-[13px] font-semibold">Search assets
+      <label className="text-[12px] font-semibold">Search assets
         <input className="fx-input mt-1 w-full" value={query} maxLength={256} placeholder="Name or code"
           onChange={e => { setQuery(e.target.value); setParents([]); setCursors([null]); }} />
       </label>
@@ -106,7 +106,7 @@ export function AssetBrowser({ applicationId, onSelect, onDenied }: {
           <Button size="sm" variant="secondary" onClick={() => onSelect(item.id, item.name)}>Filter points</Button>
         </li>)}
       </ul>
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-3 flex items-center justify-end gap-2">
         <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
         <span>Page {cursors.length}</span>
         <Button size="sm" variant="outline" disabled={!page.next_cursor} onClick={() => {

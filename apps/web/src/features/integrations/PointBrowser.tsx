@@ -1,7 +1,10 @@
 import { AppPointInspector } from './AppPointInspector';
 import React, { useEffect, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Activity, History, ScanSearch } from 'lucide-react';
 import { ApiError } from '../../api/client';
+import { SearchField } from '../../components/common/SearchPicker';
+import { DataTable } from '../../components/common/DataTable';
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { searchPoints, type Point, type PointPage } from './explorerApi';
@@ -14,6 +17,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [page, setPage] = useState<PointPage | null>(null);
+  const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState('');
   const [inspect,setInspect]=useState(false);
   const [mode, setMode] = useState<HistoryMode>('operational');
@@ -41,7 +45,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, 250);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [applicationId, assetId, query, cursor, onDenied]);
+  }, [applicationId, assetId, query, cursor, onDenied, retry]);
 
   const point = page?.items.find(item => item.id === selected);
   const modes = historyModes(point?.capabilities.history_modes);
@@ -49,57 +53,56 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
   return (
     <div id="data-points">
     <Card title="Data points" subtitle="Search the selected application's permitted sources.">
-      <label className="relative block max-w-lg">
-        <Search size={16} className="absolute left-3 top-2.5 text-[#657794]" aria-hidden="true" />
-        <input className="fx-input w-full pl-9" aria-label="Search data points" placeholder="Search name or code"
-          value={query} maxLength={256} onChange={e => { setInspect(false); setQuery(e.target.value); setCursors([null]); }} />
-      </label>
-      {loading && <p role="status" className="mt-3 text-[13px] text-[#657794]">Loading points…</p>}
-      {error && <p role="alert" className="mt-3 text-[13px] text-[#A61119]">{error}</p>}
+      <div className="mb-4 max-w-sm">
+        <SearchField label="Search data points" placeholder="Search name or code" value={query}
+          onChange={value => { setInspect(false); setQuery(value); setCursors([null]); }} />
+      </div>
+      {loading && <p role="status" className="py-3 text-fx-muted">Loading points…</p>}
+      {error && <InlineNotice>{error} <Button size="sm" variant="outline" onClick={() => setRetry(n => n + 1)}>Retry</Button></InlineNotice>}
       {page && <>
-        <div className="mt-3 max-h-80 overflow-auto rounded-lg border border-[#E3EAF3]">
-          <table className="w-full text-left text-[13px] text-[#334568]">
-            <thead className="sticky top-0 bg-[#F6F8FC] text-[#657794]">
-              <tr><th className="p-2">Point</th><th className="p-2">Origin / asset</th><th className="p-2">Type / unit</th></tr>
-            </thead>
-            <tbody>{page.items.map(item => (
-              <tr key={item.id} className={'border-t border-[#E3EAF3] ' + (selected === item.id ? 'bg-[#FEF2F2]' : '')}>
-                <td className="p-2"><button type="button" aria-pressed={selected === item.id}
-                  className="text-left font-semibold text-[#D9141D] hover:underline" onClick={() => setSelected(item.id)}>
-                  {item.name || item.code}</button><span className="block text-xs">{item.code}</span></td>
-                <td className="break-all p-2 text-xs">{item.origin_id}<span className="block">{item.asset_id || 'No asset'}</span></td>
-                <td className="p-2">{item.data_type} · {item.unit || 'No unit'}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-          {!page.items.length && <p className="p-3 text-[13px] text-[#657794]">No points match this search and scope.</p>}
-        </div>
-        <div className="mt-3 flex items-center gap-2">
+        {page.items.length ? <div className="max-h-80 overflow-auto">
+          <DataTable label="Data points" minWidth={660} rows={page.items} rowKey={item => item.id} columns={[
+            { key: 'name', label: 'Point', render: item => <button type="button" aria-pressed={selected === item.id}
+              className={'text-left font-semibold hover:text-fx-primary ' + (selected === item.id ? 'text-fx-primary' : 'text-fx-ink')}
+              onClick={() => { setInspect(false); setSelected(item.id); }}>
+              {item.name || item.code}
+              {item.name && item.code !== item.name && <span className="block text-[12px] font-normal text-fx-muted">{item.code}</span>}
+            </button> },
+            { key: 'origin', label: 'Origin / asset', render: item => <div className="text-[12px]">
+              <code>{item.origin_id}</code>{item.asset_id && <code className="block text-fx-muted">{item.asset_id}</code>}
+            </div> },
+            { key: 'type', label: 'Type / unit', render: item => <>{item.data_type} · {item.unit || 'No unit'}</> },
+            { key: 'actions', label: 'Actions', className: 'text-right', render: item =>
+              <Button size="sm" variant="outline" icon={<ScanSearch size={14} />} onClick={() => { setSelected(item.id); setInspect(true); }}>Inspect</Button> },
+          ]} />
+        </div> : <p className="py-6 text-center text-fx-muted">No points match this search and scope.</p>}
+        {(cursors.length > 1 || page.next_cursor) && <div className="mt-3 flex items-center justify-end gap-2">
           <Button size="sm" variant="secondary" disabled={cursors.length < 2}
             onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
           <span className="text-[13px] text-[#657794]">Page {cursors.length}</span>
           <Button size="sm" variant="secondary" disabled={!page.next_cursor}
             onClick={() => { if (page.next_cursor) setCursors(old => [...old, page.next_cursor]); }}>Next</Button>
-        </div>
+        </div>}
       </>}
       {point && <div className="mt-4 space-y-2 rounded-lg bg-[#F6F8FC] p-3 text-[13px] text-[#334568]">
         <h3 className="font-bold">{point.name || point.code}</h3>
         <p className="break-all">Point ID · <code>{point.id}</code></p>
         <p className="break-all">Source · {point.source_type} · <code>{point.source_id}</code>{point.field_id ? ' / ' + point.field_id : ''}</p>
         <p>Schema revision · {point.schema_revision}</p>
-        <Button size="sm" variant="outline" onClick={()=>setInspect(true)}>Inspect point</Button>
+        <div className="flex flex-wrap items-center gap-2">
         {inspect && <AppPointInspector key={point.id} applicationId={applicationId} pointId={point.id}
           canReadLatest={canReadLatest} canHistory={canHistory} onDenied={onDenied} onClose={()=>setInspect(false)}/>}
-        <Button size="sm" disabled={!canReadLatest || !point.capabilities.latest} onClick={() => onLatest(point)}>Read latest</Button>
-        {(!canReadLatest || !point.capabilities.latest) && <p>Latest values require values.read.</p>}
+        <Button size="sm" icon={<Activity size={14} />} disabled={!canReadLatest || !point.capabilities.latest} onClick={() => onLatest(point)}>Read latest</Button>
+        {(!canReadLatest || !point.capabilities.latest) && <p>Latest values require permission to read current values.</p>}
         {canHistory && activeMode && <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2">History mode
+          <label className="flex items-center gap-2 text-[12px]">History mode
             <select className="fx-input" value={activeMode} onChange={e => setMode(e.target.value as HistoryMode)}>
               {modes.map(item => <option key={item} value={item}>{item}</option>)}
             </select>
           </label>
-          <Button size="sm" variant="secondary" onClick={() => onHistory(point, activeMode)}>Query history</Button>
+          <Button size="sm" variant="secondary" icon={<History size={14} />} onClick={() => onHistory(point, activeMode)}>Query history</Button>
         </div>}
+        </div>
         {canHistory && !activeMode && <p>No supported history mode is available for this point.</p>}
       </div>}
     </Card>

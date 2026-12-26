@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
+import { RefreshCw } from 'lucide-react';
+import { DataTable } from '../../components/common/DataTable';
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 
@@ -48,37 +51,37 @@ export function IntegrationMetricsCard({ outputId }: { outputId: string }) {
   const queue = summary?.outputs.find(item => item.id === outputId);
   return <Card title="Integration traffic" subtitle="Local measurements. P95 is an approximate upper bound from latency buckets.">
     <div className="flex flex-wrap items-center gap-3">
-      <label className="text-sm">Window
+      <label className="text-[12px] font-semibold">Window
         <select className="fx-input ml-2" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
           <option value={15}>15 minutes</option>
           <option value={60}>1 hour</option>
           <option value={1440}>24 hours</option>
         </select>
       </label>
-      <Button variant="outline" size="sm" onClick={() => setRefresh(n => n + 1)}>Refresh traffic</Button>
+      <Button variant="outline" size="sm" icon={<RefreshCw size={14} />} onClick={() => setRefresh(n => n + 1)}>Refresh traffic</Button>
     </div>
-    {error && <p role="alert" className="mt-2 text-red-700">Traffic measurements are unavailable. Refresh to retry.</p>}
+    {error && <InlineNotice className="mt-2">Traffic measurements are unavailable. Refresh to retry.</InlineNotice>}
     {!summary && !error && <p role="status" className="mt-2">Loading traffic…</p>}
     {summary && <>
-      <p className="mt-2 text-xs">{summary.window_start} – {summary.generated_at}</p>
-      <p className="mt-2 text-sm">Open WSS connections on this API process · {summary.local_open_sockets ?? 'Unknown'}</p>
+      <p className="mt-2 text-xs">{new Date(summary.window_start).toLocaleString()} – {new Date(summary.generated_at).toLocaleString()}</p>
+      <p className="mt-2">Open WSS connections on this API process · {summary.local_open_sockets ?? 'Unknown'}</p>
       {summary.unrecorded_local > 0 && <p role="alert" className="text-red-700">Some samples were lost on this process.</p>}
-      {queue && queue.oldest_pending_at && <p className="mt-2 text-sm">
-        Selected output · {queue.pending} pending · Oldest queued at {queue.oldest_pending_at}
+      {queue && queue.oldest_pending_at && <p className="mt-2">
+        Selected output · {queue.pending} pending · Oldest queued at {new Date(queue.oldest_pending_at).toLocaleString()}
       </p>}
       {!summary.channels.length ? <p className="mt-2">No observations in this window.</p> :
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-left text-[13px]">
-            <thead><tr className="border-b">
-              <th>Traffic</th><th>Observed minutes</th><th>Success</th><th>Failed</th><th>Bytes</th><th>P95</th>
-            </tr></thead>
-            <tbody>{summary.channels.map(row => <tr key={row.channel + row.category + row.anonymous} className="border-b">
-              <td className="py-2">{title[row.channel]} · {row.category}{row.anonymous && ' · Unauthenticated'}</td>
-              <td>{row.observed_minutes} / {summary.window_minutes}</td>
-              <td>{row.succeeded}</td><td>{row.failed}</td><td>{row.bytes_sent.toLocaleString()}</td>
-              <td>{row.p95_upper_ms == null ? 'Unknown' : '≤ ' + row.p95_upper_ms + ' ms'}</td>
-            </tr>)}</tbody>
-          </table>
+        <div className="mt-3">
+          <DataTable label="Integration traffic" minWidth={660} rows={summary.channels}
+            rowKey={row => row.channel + row.category + row.anonymous} columns={[
+              { key: 'channel', label: 'Traffic', render: row => <>{title[row.channel]} · {row.category.replace(/_/g, ' ')}
+                {row.anonymous && ' · Unauthenticated'}</> },
+              { key: 'minutes', label: 'Observed minutes', render: row => row.observed_minutes + ' / ' + summary.window_minutes },
+              { key: 'success', label: 'Success', render: row => row.succeeded },
+              { key: 'failed', label: 'Failed', render: row => row.failed ? <span className="font-semibold text-red-700">{row.failed}</span> : 0 },
+              { key: 'retry', label: 'Retries', render: row => row.retries },
+              { key: 'bytes', label: 'Bytes', render: row => row.bytes_sent.toLocaleString() },
+              { key: 'p95', label: 'P95', render: row => row.p95_upper_ms == null ? 'Unknown' : '≤ ' + row.p95_upper_ms + ' ms' },
+            ]} />
         </div>}
       <p className="mt-2 text-xs">Minutes without observations have unknown coverage. WebSocket frame timing measures sends. Output timing measures individual delivery attempts.</p>
     </>}

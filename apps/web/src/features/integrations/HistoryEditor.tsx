@@ -18,18 +18,18 @@ export function HistoryEditor({ value, onChange }: { value: HistoryDraft; onChan
       <p className="text-[12px] text-[#657794]">Enter both times in UTC. The end is exclusive.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         {(['from', 'to'] as const).map(field => (
-          <label key={field} className="block text-[13px] text-[#334568]">{field === 'from' ? 'From (UTC)' : 'To (UTC)'}
+          <label key={field} className="block text-[12px] font-semibold text-fx-body">{field === 'from' ? 'From (UTC)' : 'To (UTC)'}
             <input type="datetime-local" className="fx-input mt-1 w-full" value={value[field]}
               onChange={e => onChange({ ...value, [field]: e.target.value })} />
           </label>
         ))}
       </div>
-      <label className="block text-[13px] text-[#334568]">Series JSON
-        <textarea className="fx-input mt-1 min-h-28 w-full font-mono" value={value.series}
+      <label className="block text-[12px] font-semibold text-fx-body">Series JSON
+        <textarea className="fx-input mt-1 min-h-28 w-full" value={value.series}
           onChange={e => onChange({ ...value, series: e.target.value })} />
       </label>
       <p className="text-[12px] text-[#657794]">Use point IDs from the scoped browser and a mode advertised by the source. Model fields may support snapshots within the current revision. A cursor belongs to its original query.</p>
-      <label className="block text-[13px] text-[#334568]">Limit per series
+      <label className="block text-[12px] font-semibold text-fx-body">Limit per series
         <input type="number" min={1} max={1000} className="fx-input mt-1 w-28" value={value.limit}
           onChange={e => onChange({ ...value, limit: e.target.value })} />
       </label>
