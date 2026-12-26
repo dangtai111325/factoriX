@@ -21,6 +21,7 @@ def binding(method, **kw):
         kind="signal",
         mode="recorded",
         method=method,
+        interpolation=kw.pop("interpolation", "step"),
         max_gap_ms=kw.pop("max_gap_ms", 3600000),
         **kw,
     )
@@ -186,3 +187,117 @@ async def test_alarm_permissions_cannot_expand_after_queueing(monkeypatch):
     visible.remove(first)
     with pytest.raises(AppError):
         await jobs.authorize_run(None, context, stored)
+
+def test_step_linear_and_missing_interpolation_are_distinct():
+    data = [read(0, 10), read(10, 20)]
+    assert summarize(data, period(10), binding("time_mean", interpolation="step"), None)[0]["time_mean"] == 10
+    assert summarize(data, period(10), binding("time_mean", interpolation="linear"), None)[0]["time_mean"] == 15
+    values, spans, _, flags = summarize(data, period(10), binding("integral", unit="kW", interpolation="none"), None)
+    assert not values and not spans and "INTERPOLATION_REQUIRED" in flags
+    values, _, _, _ = summarize([read(0, 10), read(20, 30)], period(10),
+                                 binding("time_mean", interpolation="linear"), None)
+    assert values["time_mean"] == 15  # clipped at the window boundary
+
+
+def test_quality_durations_do_not_fill_unobserved_time():
+    data = [read(0, 1), Reading(START + timedelta(minutes=2), None, "STALE", "stale"),
+            Reading(START + timedelta(minutes=4), None, "BAD", "bad")]
+    values, spans, _, _ = summarize(data, period(10), binding("quality_summary", max_gap_ms=120000), None)
+    assert values == dict(good_s=120, stale_s=120, unknown_s=360)
+    assert coverage(spans, period(10)) == (0.2, 480000)
+    values, _, _, flags = summarize(data, period(10), binding("quality_summary", max_gap_ms=None), None)
+    assert not values and "NO_VALIDITY_INTERVAL" in flags
+    values, _, _, flags = summarize([], period(10), binding("quality_summary"), None)
+    assert not values and "NO_VALID_RESULT" in flags
+
+
+def test_simultaneous_coverage_is_intersection_not_minimum():
+    from factorix.application.reports.calculations import Segment
+    from factorix.application.reports.engine import common_spans
+    from factorix.application.reports.worker import combine
+    p = period(10)
+    a = [Segment(START, START + timedelta(minutes=5), 1, 1)]
+    b = [Segment(START + timedelta(minutes=5), START + timedelta(minutes=10), 1, 1)]
+    assert coverage(a, p)[0] == coverage(b, p)[0] == 0.5
+    assert coverage(common_spans([a, b]), p) == (0, 600000)
+    stats = dict(required_sources=1, valid_sources=1, valid_samples=1, expected_samples=2,
+                 time_fraction=0.5, longest_gap_ms=300000)
+    result = combine([dict(coverage=stats, _coverage_spans=x, issues=[]) for x in (a, b)], p, sample=True)
+    assert result["coverage"]["time_fraction"] == 0
+    assert result["coverage"]["longest_gap_ms"] == 600000
+    assert "_coverage_spans" not in result["blocks"][0]
+    assert common_spans([a, None]) is None
+
+
+def test_extrema_only_use_valid_numeric_samples_in_window():
+    from factorix.application.reports.calculations import sample_extrema
+    data = [read(-1, -100), read(0, 10), Reading(START + timedelta(minutes=1), 100, "BAD", "bad"),
+            read(2, 20), read(10, 999)]
+    assert sample_extrema(data, period(10), binding("min")) == dict(min=10, max=20)
+    assert sample_extrema([read(0, True)], period(10), binding("min")) == dict(min=None, max=None)
+
+@pytest.mark.asyncio
+async def test_preview_provenance_is_scoped_to_bound_sources(monkeypatch):
+    from types import SimpleNamespace
+    from factorix.application.reports import engine, worker
+    from factorix.application.reports.contracts import Kpi
+
+    a = binding("integral", unit="kW")
+    b = binding("integral", unit="t/h")
+    block = Kpi(id=uuid4(), title="Intensity", kind="kpi", calculation="ratio", decimals=2, bindings=[a, b])
+    catalog = {z.source_id: dict(id=z.source_id, origin_id=z.origin_id, label=name, epoch=2,
+                expected_interval_ms=60000, valid_from=None) for z, name in [(a, "Power"), (b, "Production")]}
+    catalog[uuid4()] = dict(label="Unselected")
+    async def history(*args):
+        return [read(0, 100), read(10, 100)]
+    monkeypatch.setattr(engine, "read", history)
+    result, _ = await engine.evaluate_block(None, SimpleNamespace(tenant=uuid4()), block, period(10),
+                                            catalog, sample=True, remaining=100)
+    public = worker.combine([result], period(10), sample=True)
+    sources = public["blocks"][0]["sources"]
+    assert [s["label"] for s in sources] == ["Power", "Production"]
+    assert all(s["epoch"] == 2 and s["mode"] == "recorded" for s in sources)
+    assert public["blocks"][0]["rows"][0]["ratio_inputs"][1]["source_id"] == str(b.source_id)
+    assert "Unselected" not in repr(public)
+
+
+@pytest.mark.asyncio
+async def test_alarm_summary_uses_journal_not_ack_as_activation(monkeypatch):
+    from types import SimpleNamespace
+    from factorix.application.reports import engine
+    start = START
+    before = start - timedelta(minutes=5)
+    ack = start + timedelta(minutes=2)
+    clear = start + timedelta(minutes=4)
+    entries = [dict(origin_id=uuid4(), origin_incident_id=uuid4(), rule_name="Pressure", severity="CRITICAL",
+                    source_label="Pump", activated_at=before, acked_at=ack, cleared_at=clear,
+                    activation=before, ack=ack, closure=clear, activations=1,
+                    events=[dict(transition="ACK", at=ack.isoformat()), dict(transition="CLEAR", at=clear.isoformat())])]
+    async def fetch(session, sql, params):
+        assert "alarm_transitions" in sql
+        return entries
+    monkeypatch.setattr(engine, "fetch_all", fetch)
+    source = dict(id=uuid4(), origin_id=uuid4(), label="Alarm journal", journal_visibility="[]", journal_origins=None)
+    block = SimpleNamespace(kind="kpi")
+    rows, flags = await engine.alarms(None, SimpleNamespace(tenant=uuid4()), block, period(10), source)
+    assert not flags
+    values = {r["metric"]: r["value"] for r in rows}
+    assert values == dict(opening=1, activated=0, critical=0, remaining=0, unacknowledged=0)
+    entries[0]["activations"] = 0
+    rows, flags = await engine.alarms(None, SimpleNamespace(tenant=uuid4()), block, period(10), source)
+    assert not rows and {"JOURNAL_INCOMPLETE", "NO_JOURNAL_COVERAGE"} <= flags
+
+
+@pytest.mark.asyncio
+async def test_metrics_use_measured_minutes_and_histogram_bounds(monkeypatch):
+    from types import SimpleNamespace
+    from factorix.application.reports import engine
+    rows = [dict(bucket=START + timedelta(minutes=i), channel="REST", category="read", succeeded=2,
+                 failed=0, bytes_sent=10, retries=0, histogram=[0, 0, 0, 0, 0, 0, 0, 0, 2, 0]) for i in (0, 2)]
+    async def fetch(*args):
+        return rows
+    monkeypatch.setattr(engine, "fetch_all", fetch)
+    result, spans = await engine.metrics(None, SimpleNamespace(tenant=uuid4(), installation=uuid4()),
+                                         dict(id=uuid4(), origin_id=uuid4(), label="Integration"), period(3))
+    assert coverage(spans, period(3)) == (2 / 3, 60000)
+    assert next(r["value"] for r in result if r["metric"].endswith("p99_upper_ms")) == 10000

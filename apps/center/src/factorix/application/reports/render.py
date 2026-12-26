@@ -287,6 +287,8 @@ class _Report:
                     ),
                     8,
                 )
+                for event in row.get("transitions") or []:
+                    self.text(f"{event.get('at')} · {event.get('transition')}", 8)
             self.canvas.line(_MARGIN, self.y + 5, _WIDTH - _MARGIN, self.y + 5)
             self.y -= 4
 
@@ -377,6 +379,17 @@ class _Report:
                     9,
                     _ACCENT,
                 )
+            for source in preview.get("sources", []):
+                if source.get("kind") in {"signal", "model_field"}:
+                    bounds = source.get("extrema") or {}
+                    self.text(
+                        f"Source {source.get('label')} ({source['source_id']}) · {source.get('mode')}"
+                        f" · revision {source.get('schema_revision')}"
+                        f" · epoch {source.get('epoch')} · {source.get('method')} / {source.get('interpolation')}"
+                        f" · quality {source.get('quality_policy')} · max gap {source.get('max_gap_ms')} ms"
+                        f" · min {_text(bounds.get('min')) or 'Unknown'} / max {_text(bounds.get('max')) or 'Unknown'}"
+                        f" {source.get('unit') or ''}", 8, _ACCENT,
+                    )
             self.issues(preview.get("issues", []))
             if kind in {"bar", "trend"}:
                 self.chart(block, preview["rows"])

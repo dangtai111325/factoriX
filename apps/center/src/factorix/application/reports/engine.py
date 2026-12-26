@@ -8,12 +8,12 @@ from math import ceil
 from factorix.application.alarms import views as alarm_views
 from factorix.application.data_api.history import _points
 from factorix.application.data_api.history_contracts import SeriesInput
-from factorix.application.integration_metrics import _p95
+from factorix.application.integration_metrics import BOUNDS_MS, _p95
 from factorix.modules.common import fetch_all
 from factorix.modules.history_repository import get_history_provider
 from factorix.platform.errors import AppError
 
-from .calculations import Reading, coverage, ratio, result_unit, summarize
+from .calculations import Reading, Segment, coverage, intersection, ratio, result_unit, summarize, sample_extrema
 from .contracts import PREVIEW_ROWS, Sources
 
 PAGE = 1000
@@ -26,7 +26,10 @@ async def read(session, tenant, row, b, period, limit):
     dataset = row["modes"][b.mode]
     gap = b.max_gap_ms or (row["expected_interval_ms"] or 0) * 2
     cursor = period.start - timedelta(milliseconds=gap)
-    stop = period.end
+    # Linear interpolation and counter deltas need the first following sample
+    # at the right boundary. Never read beyond the configured evidence horizon.
+    lookahead = b.method == "counter_delta" or b.interpolation == "linear"
+    stop = period.end + timedelta(milliseconds=gap) if lookahead else period.end
     if row["valid_from"]:
         cursor = max(cursor, row["valid_from"])
     series = SeriesInput(point_id=str(b.source_id), mode=b.mode)
@@ -45,6 +48,12 @@ async def read(session, tenant, row, b, period, limit):
             samples.append(
                 Reading(p.timestamp, p.value, p.quality.value if hasattr(p.quality, "value") else p.quality, p.id)
             )
+            if p.timestamp >= period.end:
+                if len(samples) > limit:
+                    raise AppError(
+                    413, "REPORT_LIMIT", "Narrow the time range or choose a lower-frequency recorded source."
+                )
+                return samples
         if len(samples) > limit:
             raise AppError(413, "REPORT_LIMIT", "Narrow the time range or choose a lower-frequency recorded source.")
         if len(page) > PAGE:
@@ -80,25 +89,44 @@ async def alarms(session, ctx, block, period, source):
     }
     entries = await fetch_all(
         session,
-        """SELECT a.origin_id,a.origin_incident_id,a.rule_name,a.severity,
-            a.source_label,a.activated_at,a.acked_at,a.cleared_at
-        """
+        """WITH allowed AS (SELECT a.* """
         + alarm_views._SCOPE
         + """
         AND (CAST(:origins AS uuid[]) IS NULL OR a.origin_id=ANY(CAST(:origins AS uuid[])))
         AND a.activated_at<:end AND (a.cleared_at IS NULL OR a.cleared_at>:start)
-        AND (CAST(:severities AS text[]) IS NULL OR a.severity=ANY(CAST(:severities AS text[])))
-        ORDER BY a.activated_at,a.origin_id,a.origin_incident_id LIMIT 5001""",
+        AND (CAST(:severities AS text[]) IS NULL OR a.severity=ANY(CAST(:severities AS text[]))))
+        SELECT a.origin_id,a.origin_incident_id,a.rule_name,a.severity,a.source_label,
+               a.activated_at,a.acked_at,a.cleared_at,j.activation,j.ack,j.closure,j.activations,j.events
+        FROM allowed a LEFT JOIN LATERAL (
+          SELECT min(t.occurred_at) FILTER (WHERE t.transition='ACTIVATE') AS activation,
+                 min(t.occurred_at) FILTER (WHERE t.transition='ACK') AS ack,
+                 min(t.occurred_at) FILTER (WHERE t.transition IN ('CLEAR','ADMIN_CLOSE')) AS closure,
+                 count(*) FILTER (WHERE t.transition='ACTIVATE') AS activations,
+                 jsonb_agg(jsonb_build_object('transition',t.transition,'at',t.occurred_at)
+                           ORDER BY t.sequence) FILTER (WHERE t.occurred_at>=:start) AS events
+            FROM alarm_transitions t WHERE t.tenant_id=:tenant AND t.incident_id=a.id
+             AND t.origin_id=a.origin_id AND t.origin_epoch=a.origin_epoch AND t.occurred_at<:end
+        ) j ON true
+        ORDER BY a.activated_at,a.origin_id,a.origin_incident_id LIMIT 5001
+        """,
         params,
     )
     if len(entries) > 5000:
         raise AppError(413, "REPORT_LIMIT", "Reduce the alarm window.")
     results = []
+    flags = set()
+    verified = 0
     counts = dict(opening=0, activated=0, critical=0, remaining=0, unacknowledged=0)
     for entry in entries:
-        active = entry["activated_at"]
-        acknowledged = entry["acked_at"] if entry["acked_at"] and entry["acked_at"] < period.end else None
-        closed = entry["cleared_at"] if entry["cleared_at"] and entry["cleared_at"] < period.end else None
+        active, acknowledged, closed = entry["activation"], entry["ack"], entry["closure"]
+        # The projection alone cannot prove a journal transition. Never count
+        # ACK/CLEAR as an activation or invent a missing opening event.
+        if (entry["activations"] != 1 or active != entry["activated_at"]
+                or (entry["acked_at"] and entry["acked_at"] < period.end and acknowledged != entry["acked_at"])
+                or (entry["cleared_at"] and entry["cleared_at"] < period.end and closed != entry["cleared_at"])):
+            flags.add("JOURNAL_INCOMPLETE")
+            continue
+        verified += 1
         counts["opening"] += active < period.start
         counts["activated"] += active >= period.start
         counts["critical"] += active >= period.start and entry["severity"] == "CRITICAL"
@@ -119,11 +147,16 @@ async def alarms(session, ctx, block, period, source):
                     source=entry["source_label"],
                     ack_seconds=(acknowledged - active).total_seconds() if acknowledged else None,
                     cleared_at=closed.isoformat() if closed else None,
+                    activated_at=active.isoformat(), acked_at=acknowledged.isoformat() if acknowledged else None,
+                    transitions=entry["events"] or [],
                 )
             )
+    if not verified:
+        flags.add("NO_JOURNAL_COVERAGE")
+        return [], flags
     if block.kind != "alarm_table" or not results:
         results.extend(row_for(source, period.start, k, v) for k, v in counts.items())
-    return results
+    return results, flags
 
 
 async def metrics(session, ctx, source, period):
@@ -137,7 +170,9 @@ async def metrics(session, ctx, source, period):
     if len(rows) > 50000:
         raise AppError(413, "REPORT_LIMIT", "Narrow the integration metrics period.")
     by_channel = {}
+    minutes = set()
     for r in rows:
+        minutes.add(r["bucket"])
         counters, hist = by_channel.setdefault((r["channel"], r["category"]), ({}, [0] * 10))
         for key in ("succeeded", "failed", "bytes_sent", "retries"):
             counters[key] = counters.get(key, 0) + r[key]
@@ -145,7 +180,14 @@ async def metrics(session, ctx, source, period):
             hist[i] += count
     result = []
     for (channel, category), (counters, hist) in by_channel.items():
-        for key, value in {**counters, "p95_upper_ms": _p95(hist)}.items():
+        target = ceil(sum(hist) * .99)
+        p99 = None
+        for upper, count in zip(BOUNDS_MS, hist):
+            target -= count
+            if target <= 0 and sum(hist):
+                p99 = upper
+                break
+        for key, value in {**counters, "p95_upper_ms": _p95(hist), "p99_upper_ms": p99}.items():
             if value is not None:
                 result.append(
                     row_for(
@@ -153,22 +195,37 @@ async def metrics(session, ctx, source, period):
                         period.start,
                         f"{channel}.{category}.{key}",
                         value,
-                        "ms" if key == "p95_upper_ms" else None,
+                        "ms" if key in {"p95_upper_ms", "p99_upper_ms"} else None,
                     )
                 )
-    return result
+    spans = [Segment(start, start + timedelta(minutes=1), 1, 1) for start in sorted(minutes)]
+    return result, spans
 
 
 def summarize_coverage(stats):
+    stats = [s for s in stats if s["required_sources"]]
     expected = [s["expected_samples"] for s in stats]
     return dict(
         required_sources=sum(s["required_sources"] for s in stats),
         valid_sources=sum(s["valid_sources"] for s in stats),
         valid_samples=sum(s["valid_samples"] for s in stats),
         expected_samples=sum(expected) if expected and None not in expected else None,
-        time_fraction=min((s["time_fraction"] for s in stats if s["time_fraction"] is not None), default=None),
-        longest_gap_ms=max((s["longest_gap_ms"] for s in stats if s["longest_gap_ms"] is not None), default=None),
+        # Fractions alone cannot establish simultaneous coverage. Callers with
+        # intervals calculate their intersection rather than taking a minimum.
+        time_fraction=stats[0]["time_fraction"] if len(stats) == 1 else None,
+        longest_gap_ms=stats[0]["longest_gap_ms"] if len(stats) == 1 else None,
     )
+
+
+def common_spans(groups):
+    """Intersect source evidence without allocating counter deltas across boundaries."""
+    if not groups or any(group is None for group in groups):
+        return None
+    normalized = [[Segment(s.start, s.end, 1, 1) for s in group] for group in groups]
+    common = normalized[0]
+    for group in normalized[1:]:
+        common = [left for left, _ in intersection(common, group)]
+    return common
 
 
 def issue(block, source, code):
@@ -179,7 +236,12 @@ def issue(block, source, code):
         "NO_VALIDITY_INTERVAL": "Set a maximum gap before computing time coverage.",
         "INVALID_RATIO": "Choose two compatible interval totals with a nonzero denominator.",
         "NO_METRICS": "No complete measured minutes in this window.",
+        "NO_JOURNAL_COVERAGE": "No verified journal incidents establish coverage for this window.",
         "UNSUPPORTED_UNIT": "Choose a supported rate or power unit.",
+        "INTERPOLATION_REQUIRED": "Choose step or linear interpolation for a time-weighted mean or integral.",
+        "BATCH_PROVENANCE_UNAVAILABLE": "This history does not provide verified batch IDs.",
+        "JOURNAL_INCOMPLETE": "An incident lacks a matching journal transition and was excluded.",
+        "SCHEMA_REVISION_BOUNDARY": "The current model revision begins inside the requested window; earlier values are not comparable.",
         "SAMPLE": "Preview is limited to the first rows.",
     }
     return dict(
@@ -195,6 +257,8 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
     issues = []
     stats = []
     evidence = []
+    provenance = []
+    coverage_groups = []
     used = 0
     for b in block.bindings if isinstance(block, Sources) else ():
         source = catalog[b.source_id]
@@ -203,21 +267,35 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
         expected = None
         count = 0
         flags = set()
+        source_spans = None
+        extrema = dict(min=None, max=None)
         if b.kind == "alarm_journal":
-            data = await alarms(session, ctx, block, period, source)
+            data, flags = await alarms(session, ctx, block, period, source)
         elif b.kind == "operational_metric":
-            data = await metrics(session, ctx, source, period)
+            data, source_spans = await metrics(session, ctx, source, period)
             if not data:
                 flags.add("NO_METRICS")
+            else:
+                count = len(source_spans)
+                expected = ceil((period.end - period.start).total_seconds() / 60)
+                span, missing = coverage(source_spans, period)
+                if missing:
+                    flags.add("PARTIAL_COVERAGE")
         else:
             readings = await read(session, ctx.tenant, source, b, period, remaining - used)
             used += len(readings)
             cadence = source["expected_interval_ms"]
             values, segments, count, flags = summarize(readings, period, b, cadence)
+            if source["valid_from"] and period.start < source["valid_from"]:
+                flags.add("SCHEMA_REVISION_BOUNDARY")
+            extrema = sample_extrema(readings, period, b)
+            if b.method == "batch_sum" and "MISSING_BATCH_ID" in flags:
+                flags.add("BATCH_PROVENANCE_UNAVAILABLE")
             evidence.append((b, segments))
             if cadence:
                 expected = ceil((period.end - period.start).total_seconds() * 1000 / cadence)
-            if cadence or b.max_gap_ms:
+            if (cadence or b.max_gap_ms) and "INTERPOLATION_REQUIRED" not in flags:
+                source_spans = segments
                 span, missing = coverage(segments, period)
                 if missing:
                     flags.add("PARTIAL_COVERAGE")
@@ -241,19 +319,47 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
                     )
                     for key, value in values.items()
                 ]
-        rows.extend(data)
-        stats.append(
+        source_stats = dict(
+            required_sources=1, valid_sources=int(bool(data) and (
+                b.kind in {"alarm_journal", "operational_metric"} or count > 0 or bool(span)
+            )), expected_samples=expected, valid_samples=count, time_fraction=span, longest_gap_ms=missing,
+        )
+        cadence = source["expected_interval_ms"]
+        provenance.append(
             dict(
-                required_sources=1,
-                valid_sources=int(bool(data)),
-                expected_samples=expected,
-                valid_samples=count,
-                time_fraction=span,
-                longest_gap_ms=missing,
+                source_id=str(b.source_id),
+                origin_id=str(b.origin_id),
+                label=source["label"],
+                kind=b.kind,
+                schema_revision=b.schema_revision,
+                epoch=source["epoch"],
+                mode=b.mode,
+                method=b.method,
+                unit=b.unit,
+                result_unit=result_unit(b),
+                quality_policy=b.quality_policy,
+                interpolation=b.interpolation,
+                max_gap_ms=b.max_gap_ms or (cadence * 2 if cadence else None),
+                reset_policy=b.reset_policy,
+                rollover_value=b.rollover_value,
+                extrema=extrema,
+                coverage=source_stats,
+                issues=sorted(flags),
             )
         )
+        for item in data:
+            item.update(method=b.method, schema_revision=b.schema_revision, epoch=source["epoch"],
+                        history_mode=b.mode, quality_policy=b.quality_policy, interpolation=b.interpolation)
+            if flags and item.get("quality") == "GOOD" and block.kind not in {"trend", "table"}:
+                item["quality"] = "PARTIAL"
+        rows.extend(data)
+        stats.append(source_stats)
+        coverage_groups.append(source_spans)
         issues.extend(issue(block, b.source_id, code) for code in sorted(flags))
     combined = summarize_coverage(stats)
+    common = common_spans(coverage_groups)
+    if common is not None:
+        combined["time_fraction"], combined["longest_gap_ms"] = coverage(common, period)
     if getattr(block, "calculation", None) == "ratio":
         rows = []
         if len(evidence) == 2 and all(
@@ -276,6 +382,11 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
                         "PARTIAL" if issues else "GOOD",
                     )
                 ]
+                rows[0]["ratio_inputs"] = [
+                    {key: item[key] for key in ("source_id", "origin_id", "mode", "method", "unit", "result_unit",
+                      "schema_revision", "epoch", "quality_policy", "interpolation", "max_gap_ms")}
+                    for item in provenance
+                ]
         if not rows:
             issues.append(issue(block, None, "INVALID_RATIO"))
     if block.kind in {"trend", "table"}:
@@ -283,4 +394,5 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
     if sample and len(rows) > PREVIEW_ROWS:
         rows = rows[:PREVIEW_ROWS]
         issues.append(issue(block, None, "SAMPLE"))
-    return dict(block_id=str(block.id), rows=rows, coverage=combined, issues=issues), used
+    return dict(block_id=str(block.id), rows=rows, coverage=combined, issues=issues,
+                sources=provenance, _coverage_spans=common), used

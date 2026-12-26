@@ -56,7 +56,12 @@ export type Coverage = {
   required_sources: number; valid_sources: number; expected_samples: number | null; valid_samples: number;
   time_fraction: number | null; longest_gap_ms: number | null;
 };
-export type PreviewBlock = { block_id: UUID; coverage: Coverage; issues: BlockIssue[]; rows: Record<string, unknown>[] };
+export type SourceEvidence = SourceBinding & {
+  label: string; epoch: number | null; result_unit: string | null;
+  extrema: { min: number | null; max: number | null } | null;
+  coverage: Coverage; issues: string[];
+};
+export type PreviewBlock = { sources?: SourceEvidence[]; block_id: UUID; coverage: Coverage; issues: BlockIssue[]; rows: Record<string, unknown>[] };
 export type ReportPreview = { sample: true; range: TimeRange; blocks: PreviewBlock[]; issues: BlockIssue[] };
 export type RunState = 'QUEUED' | 'GENERATING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'CANCELLED';
 export type Artifact = { format: 'pdf' | 'csv'; bytes: number; sha256: string; available: boolean };

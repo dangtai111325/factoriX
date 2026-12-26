@@ -11,7 +11,7 @@ test('report skeletons have unique block identities and require real mappings', 
   draft.name = 'Energy';
   assert.equal(new Set(draft.blocks.map(b => b.id)).size, draft.blocks.length);
   assert.ok(validateTemplate(draft));
-  for (const block of draft.blocks) if ('bindings' in block) block.bindings = block.kind === 'kpi' && block.calculation === 'ratio' ? [{ ...bindSource(source), method: 'integral' }, { ...bindSource(source), method: 'integral' }] : [bindSource(source)];
+  for (const block of draft.blocks) if ('bindings' in block) block.bindings = block.kind === 'kpi' && block.calculation === 'ratio' ? [{ ...bindSource(source), method: 'integral', interpolation: 'step' }, { ...bindSource(source), method: 'integral', interpolation: 'step' }] : [bindSource(source)];
   assert.equal(validateTemplate(draft), null);
   const kpi = draft.blocks.find(b => b.kind === 'kpi');
   if (kpi?.kind !== 'kpi') throw new Error('Missing KPI');
@@ -20,6 +20,8 @@ test('report skeletons have unique block identities and require real mappings', 
   kpi.bindings.push(bindSource(source));
   assert.match(validateTemplate(draft) || '', /integral/);
   kpi.bindings = kpi.bindings.map(b => ({ ...b, method: 'integral' }));
+  assert.match(validateTemplate(draft) || '', /interpolation/);
+  kpi.bindings = kpi.bindings.map(b => ({ ...b, interpolation: 'linear' }));
   assert.equal(validateTemplate(draft), null);
 });
 test('source binding preserves identity, history mode and unit', () => {

@@ -18,7 +18,8 @@ from factorix.platform.errors import AppError
 
 from .catalog import access
 from .contracts import Period
-from .engine import MAX_READINGS, MAX_ROWS, evaluate_block, summarize_coverage
+from .engine import MAX_READINGS, MAX_ROWS, common_spans, evaluate_block, summarize_coverage
+from .calculations import coverage
 from .jobs import authorize_run, run_due
 from .render import render
 
@@ -116,12 +117,18 @@ async def finish(session, row, result, artifacts):
 
 
 def combine(blocks, period, *, sample):
+    combined = summarize_coverage([b["coverage"] for b in blocks])
+    groups = [b.get("_coverage_spans") for b in blocks if b["coverage"]["required_sources"]]
+    spans = common_spans(groups)
+    if spans is not None:
+        combined["time_fraction"], combined["longest_gap_ms"] = coverage(spans, period)
+    public_blocks = [{k: v for k, v in b.items() if k != "_coverage_spans"} for b in blocks]
     return dict(
         sample=sample,
         range=period.payload(),
-        blocks=blocks,
+        blocks=public_blocks,
         issues=[i for b in blocks for i in b["issues"]],
-        coverage=summarize_coverage([b["coverage"] for b in blocks]),
+        coverage=combined,
     )
 
 

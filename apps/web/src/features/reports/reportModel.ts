@@ -84,6 +84,8 @@ export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSource
         if (binding.kind !== 'alarm_journal' && draft.scope.origin_ids.length && !draft.scope.origin_ids.includes(binding.origin_id))
           return 'A mapped source is outside the selected origins. Remove it or adjust the scope.';
         if (!binding.mode && (binding.kind === 'signal' || binding.kind === 'model_field')) return 'Select a source with available history for every data block.';
+        if ((binding.method === 'time_mean' || binding.method === 'integral') && binding.interpolation === 'none')
+          return 'Choose step or linear interpolation for ' + block.title + ' before previewing or saving.';
         if (binding.max_gap_ms !== null && (!Number.isInteger(binding.max_gap_ms) || binding.max_gap_ms <= 0)) return 'Maximum gap must be positive whole milliseconds.';
         if (binding.reset_policy === 'declared_rollover' && (binding.rollover_value === null || !Number.isFinite(binding.rollover_value) || binding.rollover_value <= 0)) return 'Enter a positive rollover value.';
       }

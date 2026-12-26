@@ -106,3 +106,50 @@ async def test_report_fences_and_artifact_lifecycle():
             await s.rollback()
     finally:
         await db.dispose()
+
+@pytest.mark.asyncio
+async def test_alarm_report_uses_transitions_and_carry_in():
+    from types import SimpleNamespace
+    db = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
+    try:
+        async with AsyncSession(db) as session:
+            tenant, origin = uuid4(), uuid4()
+            start = datetime(2026, 12, 24, tzinfo=UTC)
+            period = Period.model_validate({"from": start, "to": start + timedelta(minutes=10), "timezone": "UTC"})
+            async def sql(query, **params):
+                return await session.execute(text(query), dict(tenant=tenant, origin=origin, **params))
+            await sql("INSERT INTO tenants(id,code,display_name,created_at) VALUES(:tenant,:code,'Fixture',now())",
+                      code=tenant.hex[:12])
+            ids = [uuid4(), uuid4()]
+            active = [start - timedelta(minutes=5), start + timedelta(minutes=1)]
+            for i, iid in enumerate(ids):
+                await sql("""INSERT INTO alarm_incidents(id,tenant_id,origin_id,origin_epoch,origin_incident_id,
+                    rule_id,rule_revision,rule_name,source_kind,source_id,source_label,severity,condition,quality,
+                    state,activated_at,acked_at,cleared_at,revision,replica)
+                    VALUES(:id,:tenant,:origin,1,:id,:rule,1,'Fixture','signal',:sid,'Pump','CRITICAL','HIGH','GOOD',
+                    :state,:active,:ack,:clear,1,false)""", id=iid, rule=uuid4(), sid=uuid4(),
+                    state="CLEARED" if i == 0 else "ACTIVE", active=active[i],
+                    ack=start+timedelta(minutes=2) if i == 0 else None,
+                    clear=start+timedelta(minutes=4) if i == 0 else None)
+            events = [(ids[0], "ACTIVATE", active[0]), (ids[1], "ACTIVATE", active[1]),
+                      (ids[0], "ACK", start+timedelta(minutes=2)),
+                      (ids[0], "CLEAR", start+timedelta(minutes=4))]
+            for seq, (iid, transition, at) in enumerate(events, 1):
+                await sql("""INSERT INTO alarm_transitions(id,tenant_id,incident_id,origin_id,origin_epoch,sequence,
+                    origin_transition_id,transition,occurred_at,payload)
+                    VALUES(:id,:tenant,:incident,:origin,1,:seq,:id,:transition,:at,'{}'::jsonb)""",
+                    id=uuid4(), incident=iid, seq=seq, transition=transition, at=at)
+            source = dict(id=uuid4(), origin_id=origin, label="Journal", journal_visibility="[]", journal_origins=None)
+            rows, flags = await engine.alarms(session, SimpleNamespace(tenant=tenant), SimpleNamespace(kind="kpi"),
+                                              period, source)
+            assert not flags
+            assert {r["metric"]: r["value"] for r in rows} == dict(
+                opening=1, activated=1, critical=1, remaining=1, unacknowledged=1)
+            await sql("DELETE FROM alarm_transitions WHERE tenant_id=:tenant AND sequence=1")
+            rows, flags = await engine.alarms(session, SimpleNamespace(tenant=tenant), SimpleNamespace(kind="kpi"),
+                                              period, source)
+            assert "JOURNAL_INCOMPLETE" in flags
+            assert {r["metric"]: r["value"] for r in rows}["activated"] == 1
+            await session.rollback()
+    finally:
+        await db.dispose()

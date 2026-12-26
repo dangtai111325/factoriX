@@ -193,6 +193,38 @@ def states(segments):
     }
 
 
+def sample_extrema(readings, period, binding):
+    values = [r.value for r in readings if period.start <= r.at < period.end and _valid(r, binding) and _number(r.value)]
+    return dict(min=min(values) if values else None, max=max(values) if values else None)
+
+
+def quality_durations(readings, period, gap_ms, binding):
+    """Classify only bounded evidence. Unobserved time remains unknown."""
+    durations = {"good_s": 0.0, "stale_s": 0.0, "unknown_s": 0.0}
+    valid = []
+    observed = False
+    for i, r in enumerate(readings):
+        end = min(period.end, r.at + timedelta(milliseconds=gap_ms),
+                  readings[i + 1].at if i + 1 < len(readings) else period.end)
+        start = max(period.start, r.at)
+        if end <= start:
+            continue
+        observed = True
+        seconds = (end - start).total_seconds()
+        if r.quality == "GOOD" and r.value is not None:
+            durations["good_s"] += seconds
+            valid.append(Segment(start, end, 1, 1))
+        elif r.quality == "STALE":
+            durations["stale_s"] += seconds
+        elif r.quality == "UNCERTAIN" and binding.quality_policy == "include_uncertain" and r.value is not None:
+            valid.append(Segment(start, end, 1, 1))
+    if not observed:
+        return {}, []
+    duration = (period.end - period.start).total_seconds()
+    durations["unknown_s"] = max(0.0, duration - durations["good_s"] - durations["stale_s"])
+    return durations, valid
+
+
 def summarize(readings: list[Reading], period: Period, binding: Binding, expected_ms: int | None):
     """Return raw (unrounded) values, evidence, valid count and explicit missing reasons."""
     gap = binding.max_gap_ms or (expected_ms * 2 if expected_ms else None)
@@ -203,18 +235,22 @@ def summarize(readings: list[Reading], period: Period, binding: Binding, expecte
     method = binding.method
     numeric = [r.value for r in samples if _number(r.value)]
     values = {}
+    if method in ("time_mean", "integral") and binding.interpolation == "none":
+        spans = []
     if method in ("min", "max", "sample_mean"):
         if numeric:
             values[method] = {"min": min, "max": max, "sample_mean": fmean}[method](numeric)
     elif method in ("time_mean", "integral", "counter_delta"):
-        if method == "integral" and not result_unit(binding):
+        if method in ("time_mean", "integral") and binding.interpolation == "none":
+            spans = []
+            flags.add("INTERPOLATION_REQUIRED")
+        elif method == "integral" and not result_unit(binding):
+            spans = []
             flags.add("UNSUPPORTED_UNIT")
         elif spans:
             values[method] = total(spans, method)
-    elif method == "quality_summary":
-        valid, _ = coverage(spans, period)
-        duration = (period.end - period.start).total_seconds()
-        values = {"valid_s": valid * duration, "unknown_s": (1 - valid) * duration}
+    elif method == "quality_summary" and gap:
+        values, spans = quality_durations(readings, period, gap, binding)
     elif method == "state_duration" and spans:
         spans = [s for s in spans if isinstance(s.value, bool) or str(s.value).upper() in {"RUN", "STOP", "TRIP"}]
         if spans:
@@ -233,4 +269,5 @@ def summarize(readings: list[Reading], period: Period, binding: Binding, expecte
             values[method] = fsum(batches.values())
     if not values:
         flags.add("NO_VALID_RESULT")
-    return values, spans, len(samples), flags
+    count = len(numeric) if method in ("min", "max", "sample_mean", "time_mean", "integral", "counter_delta") else len(samples)
+    return values, spans, count, flags
