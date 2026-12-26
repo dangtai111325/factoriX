@@ -14,7 +14,7 @@ export type RuleDraft = {
 export type Rule = RuleDraft & { id: string; revision: number; read_only: boolean };
 export type Incident = {
   id: string; rule_id: string; rule_name: string; rule_revision: number; source_kind: AlarmKind; source_id: string;
-  source_label: string; origin_id: string; severity: Severity; condition: Condition; value: unknown; quality: string;
+  source_label: string; origin_id: string; origin_label: string | null; severity: Severity; condition: Condition; value: unknown; quality: string;
   serving_point_id: string | null; asset_id: string | null; asset_label: string | null;
   factory_id: string | null; historian_token: string | null;
   state: string; activated_at: string; cleared_at: string | null; acked_at: string | null; ack_by: string | null;
@@ -48,4 +48,30 @@ export function useAlarmAccess() {
   }, [identity]);
   return result?.identity === identity ? { capabilities: result.capabilities, role: result.role, loading: false } :
     { capabilities: [] as string[], role: '', loading: !!identity };
+}
+
+/** Counts use the same owner and replica visibility as the incident list. */
+export function useAlarmCounts(enabled = true) {
+  const { state } = useAuth();
+  const identity = state.status === 'authenticated' ? state.user.admin_id : '';
+  const [result, setResult] = useState<{ identity: string; counts: Counts | null; error: string } | null>(null);
+  useEffect(() => {
+    if (!identity || !enabled) return;
+    const controller = new AbortController();
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const counts = await alarmGet<Counts>('/counts', controller.signal);
+        if (!controller.signal.aborted) setResult({ identity, counts, error: '' });
+      } catch {
+        if (!controller.signal.aborted) setResult({ identity, counts: null, error: 'Alarm counts unavailable.' });
+      } finally { pending = false; }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [identity, enabled]);
+  return enabled && result?.identity === identity ? { counts: result.counts, error: result.error } : { counts: null, error: '' };
 }

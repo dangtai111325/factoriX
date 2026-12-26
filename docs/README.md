@@ -1758,6 +1758,7 @@ null = auto, display), `show_quality` (boolean, true, display).
 
 | type | category | bindings / roles | history | type-specific options (key = default) |
 |---|---|---|---|---|
+| `alarm_summary` | status | 0 | none | `title_align`=left (left center, common) |
 | `kpi` | value | 1, number/any | optional | `value_mode`=latest (latest min max avg sum count delta first) · `prefix`="" · `suffix`="" · `show_unit`=true · `compact`=false · `sparkline`=false · `color_mode`=value (value background none) · `font_size`=lg (sm md lg xl) · `icon`=none (none activity gauge thermometer zap droplet fan cpu factory building layers box globe flame sun shield truck) · `null_text`="—" · `thresholds`=[] |
 | `gauge` | value | 1, number | none | `variant`=radial (radial semicircle horizontal vertical) · `min`=0 · `max`=100 · `target`=null · `show_value`=true · `show_ticks`=true · `thresholds`=[] |
 | `progress` | value | roles actual (req) + target (opt), number | none | `target_value`=100 (used without a target binding) · `min`=0 · `direction`=horizontal (horizontal vertical) · `show_percent`=true · `show_values`=true · `thresholds`=[] (on percent) |
@@ -1814,7 +1815,7 @@ The oldest timestamp measures reading age across those signals. It includes time
 Missing timestamps are counted separately. The widget reads the current catalog, so an inaccessible binding cannot
 supply a cached origin. Numeric readings include their unit when `show_unit` is enabled.
 
-Sizes (lg grid units, row height 40 px): kpi 3×3 (min 2×2) · gauge 3×4 (2×3) · progress 3×2 (2×2) ·
+Sizes (lg grid units, row height 40 px): alarm_summary 3×3 (min 2×2) · kpi 3×3 (min 2×2) · gauge 3×4 (2×3) · progress 3×2 (2×2) ·
 status 3×2 (2×2) · timeseries 6×6 (3×4) · state_timeline 6×4 (3×3) · bar 4×5 (3×3) · pie 4×5 (3×4) ·
 histogram 4×5 (3×3) · scatter 4×5 (3×4) · latest_table 4×6 (3×3) · history_table 6×6 (3×4) ·
 equipment 3×4 (2×3) · text 4×2 (1×1) · image 3×3 (1×1) · divider 12×1 (1×1) · link 2×1 (1×1) ·

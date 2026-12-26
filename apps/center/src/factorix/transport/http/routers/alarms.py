@@ -182,17 +182,19 @@ async def incidents(
     origin_id: UUID | None = None,
     factory_id: UUID | None = None,
     asset_id: UUID | None = None,
+    cause_id: UUID | None = None,
     rule_id: UUID | None = None,
     source_id: UUID | None = None,
     q: str = Query("", max_length=256),
     cursor: UUID | None = None,
     limit: Limit = 50,
+    show_all_levels: bool = False,
 ):
     params = views.args(
         ctx.tenant, state=state, severity=severity or "", origin_id=origin_id, factory_id=factory_id,
-        asset_id=asset_id, rule_id=rule_id, source_id=source_id, q=q
+        asset_id=asset_id, cause_id=cause_id, rule_id=rule_id, source_id=source_id, q=q
     )
-    return await views.incidents(ctx.session, params, after=cursor, limit=limit, can_ack=ctx.can_ack)
+    return await views.incidents(ctx.session, params, after=cursor, limit=limit, can_ack=ctx.can_ack, show_all_levels=show_all_levels)
 
 
 @router.get(BASE + "/incidents/{incident_id}")

@@ -53,8 +53,22 @@ _LINKS = """
           FROM replica_resources r JOIN ancestry x ON r.center_id=x.mapped_parent_id
          WHERE r.tenant_id=a.tenant_id AND r.origin_installation_id=a.origin_id
            AND cardinality(x.path)<64 AND NOT r.center_id=ANY(x.path)
-      ) SELECT center_id AS id,name FROM ancestry WHERE lower(type_key) IN ('site','factory')
-        ORDER BY cardinality(path) LIMIT 1
+      ), local_ancestry AS (
+        SELECT r.id,r.parent_id,t.key AS type_key,r.name,ARRAY[r.id] AS path
+          FROM resources r JOIN resource_types t ON t.id=r.type_id AND t.tenant_id=r.tenant_id
+         WHERE NOT a.replica AND r.tenant_id=a.tenant_id AND r.id=link.asset_id
+        UNION ALL
+        SELECT r.id,r.parent_id,t.key,r.name,x.path || r.id
+          FROM resources r JOIN local_ancestry x ON r.id=x.parent_id
+          JOIN resource_types t ON t.id=r.type_id AND t.tenant_id=r.tenant_id
+         WHERE r.tenant_id=a.tenant_id AND cardinality(x.path)<64 AND NOT r.id=ANY(x.path)
+      ) SELECT id,name FROM (
+          SELECT center_id AS id,name,cardinality(path) AS depth FROM ancestry
+           WHERE lower(type_key) IN ('site','plant','factory')
+          UNION ALL
+          SELECT id,name,cardinality(path) AS depth FROM local_ancestry
+           WHERE lower(type_key) IN ('site','plant','factory')
+        ) candidates ORDER BY depth LIMIT 1
     ) factory ON true
 """
 
@@ -63,9 +77,10 @@ def linked_scope():
     return _SCOPE.replace("    WHERE a.tenant_id", _LINKS + "    WHERE a.tenant_id", 1)
 
 _FILTER = """
-    AND (CAST(:factory AS uuid) IS NULL OR COALESCE(link.factory_id,factory.id)=:factory)
+    AND (CAST(:factory AS uuid) IS NULL OR COALESCE(factory.id,link.factory_id)=:factory)
     AND (CAST(:asset AS uuid) IS NULL OR link.asset_id=:asset)
     AND (CAST(:orig AS uuid) IS NULL OR a.origin_id=:orig)
+    AND (CAST(:cause AS uuid) IS NULL OR (a.cause_id=:cause AND a.severity<>'CRITICAL'))
     AND (CAST(:rule AS uuid) IS NULL OR a.rule_id=:rule)
     AND (CAST(:source AS uuid) IS NULL OR a.source_id=:source)
     AND (CAST(:incident AS uuid) IS NULL OR a.id=:incident)
@@ -76,10 +91,10 @@ _FILTER = """
 """
 
 
-def args(tenant, *, origin_id=None, factory_id=None, asset_id=None, rule_id=None, source_id=None, incident_id=None, severity="", q="", state="all"):
+def args(tenant, *, origin_id=None, factory_id=None, asset_id=None, cause_id=None, rule_id=None, source_id=None, incident_id=None, severity="", q="", state="all"):
     return dict(
         tenant=tenant,
-        orig=origin_id, factory=factory_id, asset=asset_id,
+        orig=origin_id, factory=factory_id, asset=asset_id, cause=cause_id,
         rule=rule_id,
         source=source_id,
         incident=incident_id,
@@ -119,6 +134,7 @@ def incident_view(r, *, ack):
     } | {
         "value": r["value_json"],
         "can_ack": ack and not r["replica"] and r["state"] in {"ACTIVE", "CLEARED"} and r["acked_at"] is None,
+        "origin_label": r.get("origin_label"),
         "serving_point_id": r.get("serving_point_id"), "asset_id": r.get("asset_id"),
         "asset_label": r.get("asset_label"), "factory_id": r.get("factory_id"),
         "historian_token": r.get("historian_token"),
@@ -127,18 +143,21 @@ def incident_view(r, *, ack):
     }
 
 
-async def incidents(session, params, *, after=None, limit=50, can_ack=False):
+async def incidents(session, params, *, after=None, limit=50, can_ack=False, show_all_levels=False):
     rows = await fetch_all(
         session,
         """WITH scoped AS (
-        SELECT a.*,link.point_id AS serving_point_id,link.asset_id,link.asset_label,
-          COALESCE(link.factory_id,factory.id) AS factory_id,link.historian_token,
+        SELECT a.*,COALESCE(f.label,(SELECT display_name FROM installation_profile
+          WHERE installation_id=a.origin_id AND singleton_id=1),a.origin_id::text) AS origin_label,
+          link.point_id AS serving_point_id,link.asset_id,link.asset_label,
+          COALESCE(factory.id,link.factory_id) AS factory_id,link.historian_token,
           COALESCE((SELECT t.payload->>'group' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
             AND t.incident_id=a.id ORDER BY t.sequence LIMIT 1),'') AS configured_group,
           COALESCE((SELECT t.payload->>'group_mode' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
             AND t.incident_id=a.id ORDER BY t.sequence LIMIT 1),'ALL') AS group_mode,CASE WHEN NOT a.replica THEN 'LOCAL' WHEN f.link_status='ONLINE'
           AND f.last_seen_at>now()-interval '20 seconds' THEN 'ONLINE' ELSE 'LAST_KNOWN' END AS link_state,
-          count(*) OVER (PARTITION BY a.origin_id,COALESCE(a.cause_id,a.id)) AS group_size
+          count(*) OVER (PARTITION BY a.origin_id,
+            CASE WHEN a.severity='CRITICAL' THEN a.id ELSE COALESCE(a.cause_id,a.id) END) AS group_size
         """
         + linked_scope()
         + _FILTER
@@ -149,12 +168,12 @@ async def incidents(session, params, *, after=None, limit=50, can_ack=False):
                     WHEN 'LOW' THEN 2 ELSE 1 END DESC,
               CASE WHEN condition IN ('HIGH_HIGH','LOW_LOW') THEN 2 ELSE 1 END DESC,activated_at,id) AS group_rank
             FROM scoped
-        ), displayed AS (SELECT * FROM ranked WHERE :phase<>'active' OR group_mode<>'HIGHEST'
+        ), displayed AS (SELECT * FROM ranked WHERE :show_all OR :phase<>'active' OR group_mode<>'HIGHEST'
                           OR configured_group='' OR group_rank=1)
         SELECT * FROM displayed WHERE CAST(:after AS uuid) IS NULL OR (activated_at,id)<
            (SELECT activated_at,id FROM displayed WHERE id=:after)
          ORDER BY activated_at DESC,id DESC LIMIT :limit""",
-        {**params, "visible": await visible_mirrors(session, params["tenant"]), "after": after, "limit": limit + 1},
+        {**params, "visible": await visible_mirrors(session, params["tenant"]), "after": after, "limit": limit + 1, "show_all": show_all_levels},
     )
     return {
         "items": [incident_view(r, ack=can_ack) for r in rows[:limit]],
@@ -167,8 +186,8 @@ async def filter_options(session, tenant, kind, *, origin_id=None, factory_id=No
     # permission and replication predicates as the incident list.
     expressions = {
         "origin": ("a.origin_id", "COALESCE(f.label,(SELECT display_name FROM installation_profile WHERE singleton_id=1),a.origin_id::text)"),
-        "factory": ("COALESCE(link.factory_id,factory.id)",
-                    "COALESCE((SELECT name FROM sites WHERE tenant_id=a.tenant_id AND id=link.factory_id),factory.name)"),
+        "factory": ("COALESCE(factory.id,link.factory_id)",
+                    "COALESCE(factory.name,(SELECT name FROM sites WHERE tenant_id=a.tenant_id AND id=link.factory_id))"),
         "asset": ("link.asset_id", "link.asset_label"),
     }
     identity, label = expressions[kind]
@@ -177,7 +196,7 @@ async def filter_options(session, tenant, kind, *, origin_id=None, factory_id=No
           SELECT DISTINCT {identity} AS id,{label} AS label
           """ + linked_scope() + """
             AND (CAST(:orig AS uuid) IS NULL OR a.origin_id=:orig)
-            AND (CAST(:factory AS uuid) IS NULL OR COALESCE(link.factory_id,factory.id)=:factory)
+            AND (CAST(:factory AS uuid) IS NULL OR COALESCE(factory.id,link.factory_id)=:factory)
         ) SELECT id,COALESCE(label,id::text) AS label FROM options
           WHERE id IS NOT NULL AND (CAST(:after AS uuid) IS NULL OR id>:after)
             AND (:q='' OR strpos(lower(COALESCE(label,id::text)),lower(:q))>0)
@@ -192,7 +211,7 @@ async def counts(session, tenant):
         session,
         """SELECT count(*) FILTER (WHERE a.state='ACTIVE') AS active,
         count(*) FILTER (WHERE a.acked_at IS NULL AND a.state IN ('ACTIVE','CLEARED')) AS needs_action,
-        count(DISTINCT (a.origin_id,COALESCE(a.cause_id,a.id))) FILTER (WHERE a.state='ACTIVE') AS groups
+        count(DISTINCT (a.origin_id,CASE WHEN a.severity='CRITICAL' THEN a.id ELSE COALESCE(a.cause_id,a.id) END)) FILTER (WHERE a.state='ACTIVE') AS groups
         """
         + _SCOPE,
         {"tenant": tenant, "visible": await visible_mirrors(session, tenant)},

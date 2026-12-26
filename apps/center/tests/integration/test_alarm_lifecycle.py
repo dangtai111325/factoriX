@@ -225,6 +225,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             assert (await receive(s, peer, rest))["ready"]
             assert (await receive(s, peer, rest))["through"] == 7
             assert len((await views.timeline(s, p["ct"]))["items"]) == 7
+            assert (await sql("SELECT count(*) FROM alarm_delivery_intents WHERE tenant_id=:ct")).scalar_one() == 0
             copied = (await views.incidents(s, views.args(p["ct"]), can_ack=True))["items"]
             assert len(copied) == 3 and all(not i["can_ack"] for i in copied)
             assert all(i["serving_point_id"] == p["remote_signal"] and
@@ -232,13 +233,14 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
                        i["historian_token"] == str(p["remote_signal"]) for i in copied)
             replica_site, original_site = uuid4(), uuid4()
             await sql("""INSERT INTO replica_resources(center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
-                VALUES(:site,:ct,:node,:original,'site','S','Factory')""", site=replica_site, original=original_site)
+                VALUES(:site,:ct,:node,:original,'plant','S','Factory')""", site=replica_site, original=original_site)
             await sql("""INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
                 VALUES(:id,:ct,:node,:tenant,'resource',:original,:site)""", id=uuid4(), original=original_site, site=replica_site)
             await sql("UPDATE replica_resources SET mapped_parent_id=:site WHERE center_id=:remote_asset", site=replica_site)
             linked = (await views.incidents(s, views.args(p["ct"])))["items"]
             assert all(x["factory_id"] == replica_site for x in linked), [(x["factory_id"],x["asset_id"]) for x in linked]
             assert len(linked) == 3, linked
+            assert all(x["origin_label"] == "E01" for x in linked)
             assert len((await views.incidents(s, views.args(p["ct"], origin_id=p["node"])))["items"]) == 3, [(x["origin_id"], p["node"]) for x in linked]
             assert len((await views.incidents(s, views.args(p["ct"], factory_id=replica_site)))["items"]) == 3
             assert len((await views.incidents(s, views.args(p["ct"], asset_id=p["remote_asset"])))["items"]) == 3

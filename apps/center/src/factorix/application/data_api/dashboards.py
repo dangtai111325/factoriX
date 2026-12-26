@@ -55,6 +55,10 @@ def _sources(raw: dict) -> list[dict] | None:
     if document is None or documents.has_errors(issues) or document.get("variables"):
         return None
     for widget in document.get("widgets", []):
+        # This widget reads installation-wide alarm counts rather than fixed
+        # signal bindings, so dashboard grants cannot authorize its contents.
+        if widget["type"] == "alarm_summary":
+            return None
         options = widget["options"]
         if any(
             spec.type in {"resource_ref", "dashboard_ref"} and options.get(spec.key) is not None

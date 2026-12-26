@@ -22,8 +22,8 @@ NEW_TYPES = (
 SIG = "00000000-0000-0000-0000-000000000301"
 
 
-def test_all_49_widget_types_registered_and_domain_neutral() -> None:
-    assert len(R.WIDGET_TYPES) == 49
+def test_all_50_widget_types_registered_and_domain_neutral() -> None:
+    assert len(R.WIDGET_TYPES) == 50
     for k in NEW_TYPES:
         assert k in R.WIDGET_TYPES
     payload_str = str(R.widget_types_payload()).lower()

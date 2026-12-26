@@ -163,3 +163,37 @@ def test_stale_alarm_cannot_clear_on_delayed_bad_or_unknown_evidence():
         assert action is None and not state["known"]
     _, action = advance(rule, state, sample(5, 1, "GOOD", "FRESH"), active=True)
     assert action == "CLEAR"
+
+def test_k05_heartbeat_evidence_and_restart_reset_both_delays():
+    state = {}
+    active = False
+    transitions = []
+    # One valid observation per second holds the activation timer. Missing
+    # evidence interrupts it, and a scheduler restart interrupts clearing.
+    values = [(0, 1501), (1, 1501), (2, None), (3, 1501), (4, 1501),
+              (5, 1501), (6, 1501), (7, 1501), (8, 1501), (9, 1479),
+              (10, 1479), (11, None), (12, 1479), (13, 1479)]
+    values += [(t, 1479) for t in range(14, 26)]
+    for t, value in values:
+        observation = sample(t, value, "UNKNOWN" if value is None else "GOOD",
+                             "NO_DATA" if value is None else "FRESH")
+        state, edge = advance(RULE, state, observation, active=active, continuous=t != 15)
+        if edge:
+            transitions.append((edge, t))
+            active = edge == "ACTIVATE"
+    assert transitions == [("ACTIVATE", 8), ("CLEAR", 25)]
+
+
+@pytest.mark.parametrize("condition,threshold,clear,values", [
+    ("LOW_LOW", 1400, 1420, [(1399, True), (1420, False), (1421, True)]),
+    ("LOW", 1450, 1470, [(1449, True), (1470, False), (1471, True)]),
+    ("HIGH", 1500, 1480, [(1501, True), (1480, False), (1479, True)]),
+    ("HIGH_HIGH", 1600, 1580, [(1601, True), (1580, False), (1579, True)]),
+])
+def test_k02_level_boundaries(condition, threshold, clear, values):
+    from factorix.application.alarms.evaluator import evidence
+    rule = RuleDraft(name=condition, source_kind="signal", source_id=uuid4(),
+                     condition=condition, threshold=threshold, clear_threshold=clear)
+    assert evidence(rule, sample(0, values[0][0]), False) is True
+    assert evidence(rule, sample(1, values[1][0]), True) is values[1][1]
+    assert evidence(rule, sample(2, values[2][0]), True) is values[2][1]

@@ -77,7 +77,7 @@ function AlarmFilter({ kind, value, origin, factory, onChange }: {
         const id = e.target.value;
         setSelected(options.find(x => x.id === id) || null); onChange(id);
       }}>
-        <option value="">All {kind === 'origin' ? 'origins' : kind + 's'}</option>
+        <option value="">All {kind === 'origin' ? 'origins' : kind === 'factory' ? 'factories' : 'assets'}</option>
         {value && !options.some(x => x.id === value) && <option value={value}>{selected?.id === value ? selected.label : value}</option>}
         {options.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
       </Select>
@@ -165,24 +165,32 @@ function Incidents() {
   const [params] = useSearchParams();
   const initial = params.get('state') === 'needs_action' ? 'needs_action' : 'active';
   const [state, setState] = useState<'active' | 'needs_action' | 'all'>(initial);
+  const [showAllLevels, setShowAllLevels] = useState(false);
   const [severity, setSeverity] = useState('');
   const [origin, setOrigin] = useState('');
   const [factory, setFactory] = useState('');
   const [asset, setAsset] = useState('');
+  const [cause, setCause] = useState('');
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [selected, setSelected] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [now, setNow] = useState(serverNowMs);
+  const requestedState = params.get('state');
+  useEffect(() => {
+    setState(requestedState === 'needs_action' ? 'needs_action' : 'active');
+    setCursors([null]);
+    setShowAllLevels(false);
+  }, [requestedState]);
   const cursor = cursors[cursors.length - 1];
   const path = alarmUrl('/incidents', { state, severity, origin_id: origin, factory_id: factory,
-    asset_id: asset, q: query.trim(), limit: '50', cursor });
+    asset_id: asset, cause_id: cause, q: query.trim(), limit: '50', cursor, show_all_levels: showAllLevels ? 'true' : undefined });
   const { page, loading, error } = usePage<Incident>(path, refresh);
   useEffect(() => { const timer = window.setInterval(() => setNow(serverNowMs()), 30000); return () => window.clearInterval(timer); }, []);
   const resetPage = () => setCursors([null]);
   const groups = new Map<string, Incident[]>();
   for (const item of page?.items || []) {
-    const key = item.cause_id && item.severity !== 'CRITICAL' ? 'cause:' + item.cause_id : 'incident:' + item.id;
+    const key = item.cause_id && item.severity !== 'CRITICAL' ? 'cause:' + item.origin_id + ':' + item.cause_id : 'incident:' + item.id;
     groups.set(key, [...(groups.get(key) || []), item]);
   }
   function row(item: Incident) {
@@ -190,13 +198,13 @@ function Incidents() {
       <div className="min-w-0">
         <button type="button" className="break-words text-left font-bold text-[#1D63BD] hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
         <p className="break-words text-xs text-fx-muted">{item.source_label} · {conditionLabels[item.condition]} · {JSON.stringify(item.value)} · {qualityLabel(item.quality)}</p>
-        <p className="mt-1 break-all text-xs text-fx-muted">Owner {item.origin_id} · {item.link_state ? alarmStateLabel(item.link_state) : 'Unknown link state'}</p>
+        <p className="mt-1 text-xs text-fx-muted">{item.origin_label || 'Unknown origin'} · {item.link_state ? alarmStateLabel(item.link_state) : 'Unknown link state'}</p>
       </div>
       <div><div className="flex flex-wrap gap-1"><Badge variant={severityStyle[item.severity]}>{severityLabels[item.severity]}</Badge><Badge>{alarmStateLabel(item.state)}</Badge></div>
         <p className="mt-1 text-xs text-fx-muted">{item.acked_at ? 'Acknowledged' : 'Unacknowledged'}</p>
       </div>
       <div className="tabular-nums"><time dateTime={item.activated_at}>{time(item.activated_at)}</time>
-        <p className="text-xs text-fx-muted">{age(item.activated_at, now)} elapsed</p></div>
+        <p className="text-xs text-fx-muted">{item.cleared_at ? 'Duration ' + age(item.activated_at, new Date(item.cleared_at).getTime()) : age(item.activated_at, now) + ' elapsed'}</p></div>
     </li>;
   }
   return <div className="space-y-4">
@@ -209,7 +217,7 @@ function Incidents() {
         <label className="text-xs font-semibold">Severity<Select className="mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
           <option value="">All severities</option>{severities.map(s => <option key={s} value={s}>{severityLabels[s]}</option>)}
         </Select></label>
-        <AlarmFilter kind="origin" value={origin} onChange={id => { setOrigin(id); setFactory(''); setAsset(''); resetPage(); }} />
+        <AlarmFilter kind="origin" value={origin} onChange={id => { setOrigin(id); setFactory(''); setAsset(''); setCause(''); resetPage(); }} />
         <AlarmFilter key={'factory-' + origin} kind="factory" value={factory} origin={origin}
           onChange={id => { setFactory(id); setAsset(''); resetPage(); }} />
         <AlarmFilter key={'asset-' + origin + '-' + factory} kind="asset" value={asset} origin={origin} factory={factory}
@@ -217,9 +225,16 @@ function Incidents() {
         <div><span className="text-xs font-semibold">Search</span><SearchField label="Search alarms" placeholder="Rule or source" value={query}
           onChange={value => { setQuery(value); resetPage(); }} /></div>
       </div>
+      {cause && <div className="my-2 flex items-center gap-2 text-xs">Shared cause filter active
+        <Button size="sm" variant="outline" onClick={() => { setCause(''); resetPage(); }}>Clear cause</Button>
+      </div>}
+      {state === 'active' && <label className="my-2 flex items-center gap-2 text-xs text-fx-muted">
+        <input type="checkbox" checked={showAllLevels} onChange={e => { setShowAllLevels(e.target.checked); resetPage(); }} />
+        Show all severity levels, including levels grouped under the highest
+      </label>}
       <div className="my-2 flex flex-wrap gap-2">
         <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
-        <Button icon={<FilterX size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setFactory(''); setAsset(''); setQuery(''); resetPage(); }}>Clear filters</Button>
+        <Button icon={<FilterX size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setFactory(''); setAsset(''); setQuery(''); setCause(''); setShowAllLevels(false); resetPage(); }}>Clear filters</Button>
       </div>
       {loading && <RemoteLoadingState subject="alarms" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
       {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No incidents match these filters.</p>}
@@ -228,9 +243,13 @@ function Incidents() {
           <span>Rule / source</span><span>Severity / state</span><span>Activated (local)</span>
         </div>
         {Array.from(groups.entries()).map(([key, items]) =>
-        items.length > 1 ? <details key={key} className="py-2">
+        items[0].cause_id && items[0].severity !== 'CRITICAL' && items[0].group_size > 1 ? <details key={key} className="py-2">
           <summary className="cursor-pointer font-semibold">{items[0].cause_label || 'Shared cause'} · {items[0].group_size || items.length} incidents · {items.length} on this page</summary>
           <ul className="divide-y divide-fx-border pl-3">{items.map(row)}</ul>
+          {!cause && <Button size="sm" variant="outline" onClick={() => {
+            setCause(items[0].cause_id!); setOrigin(items[0].origin_id); setFactory(''); setAsset('');
+            setSeverity(''); setQuery(''); setShowAllLevels(true); resetPage();
+          }}>Show all incidents in group</Button>}
         </details> : <ul key={key}>{items.map(row)}</ul>)}</div>}
       <Pages count={cursors.length} next={page?.next_cursor || null} onPrevious={() => setCursors(old => old.slice(0, -1))}
         onNext={() => { if (page?.next_cursor) setCursors(old => [...old, page.next_cursor!]); }} />
