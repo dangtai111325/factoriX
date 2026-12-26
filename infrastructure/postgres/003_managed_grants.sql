@@ -109,6 +109,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.integration_model_fields, p
 GRANT SELECT, INSERT, DELETE ON TABLE public.integration_model_receipts TO :"app_user";
 GRANT INSERT, DELETE ON TABLE public.edge_external_export_grants, public.replica_external_export_grants TO :"app_user";
 
+-- Delivery workers lease and settle existing work; revocation clears the encrypted destination credential.
+GRANT INSERT, UPDATE ON TABLE public.integration_outputs, public.integration_deliveries,
+    public.integration_delivery_attempts TO :"app_user";
+
 -- Append-only / protected tables: explicit least privilege overrides.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.audit_events FROM :"app_user";
 GRANT SELECT, INSERT ON TABLE public.audit_events TO :"app_user";
