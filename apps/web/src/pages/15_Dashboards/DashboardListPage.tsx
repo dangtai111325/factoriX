@@ -62,7 +62,7 @@ export const DashboardListPage: React.FC = () => {
   const [error, setError] = useState<unknown>(null);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
-  const view = useCatalogLayout('dashboards', 'grid');
+  const catalogView = useCatalogLayout('dashboards', 'grid');
   const [sort, setSort] = useState<SortKey>('updated');
   const [view, setView] = useState<ViewTab>('dashboards');
   const [remoteItems, setRemoteItems] = useState<RemoteDashboardItem[]>([]);
@@ -209,7 +209,7 @@ export const DashboardListPage: React.FC = () => {
               <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
                 {`${filtersActive ? `${filtered.length} of ${items.length}` : items.length} dashboard${items.length === 1 ? '' : 's'}`}
               </span>
-              <CatalogLayoutToggle label="Dashboard view" {...view} />
+              <CatalogLayoutToggle label="Dashboard view" {...catalogView} />
               <button type="button" onClick={() => void load()} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -235,12 +235,12 @@ export const DashboardListPage: React.FC = () => {
           ) : loaded && filtered.length === 0 ? (
             <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No dashboard matches the filters.</div>
           ) : (
-            <div role="list" aria-label="Dashboards" className={view.layout === 'grid'
+            <div role="list" aria-label="Dashboards" className={catalogView.layout === 'grid'
               ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4'
               : 'divide-y divide-slate-100 rounded-xl border border-fx-border bg-white'}>
               {filtered.map((d) => (
                 <DashboardCard
-                  compact={view.layout === 'list'}
+                  compact={catalogView.layout === 'list'}
                   key={d.id}
                   d={d}
                   now={now}
