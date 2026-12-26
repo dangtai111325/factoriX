@@ -11,6 +11,8 @@ to the new modules (``factorix._shims``).
 
 from __future__ import annotations
 
+import os
+
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 
@@ -46,6 +48,7 @@ from factorix.transport.http.routers import (
     edge_legacy as _edge_legacy_routes,
     software_updates as _software_updates_routes,
 )
+from factorix.application.health.system import release_label
 from factorix.transport.http.data_api_v1 import public_api
 from factorix.transport.http.integration_metrics import IntegrationMetrics
 from factorix.transport.ws import stream as _stream_routes
@@ -154,7 +157,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await td_client.close()
 
 
-app = FastAPI(title="FactoriX IIoT Center", version="1.0.0", openapi_url="/api/openapi.json", lifespan=lifespan)
+_CONSOLE_VERSION = "1.1.0"
+app = FastAPI(
+    title="FactoriX IIoT Center",
+    version=release_label("FACTORIX_RELEASE_VERSION", os.getenv("FACTORIX_RELEASE_VERSION")) or _CONSOLE_VERSION,
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
 app.add_middleware(IntegrationMetrics)
 app.add_middleware(
     CORSMiddleware,

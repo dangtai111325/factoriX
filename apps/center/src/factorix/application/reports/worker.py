@@ -12,10 +12,12 @@ from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from factorix.application.health.system import disk_stats
 from factorix.application.integration_outputs.events import enqueue_report
 from factorix.modules.common import fetch_one, execute, jsonb
 from factorix.platform.db import session_factory
 from factorix.platform.errors import AppError
+from factorix.platform.settings import get_settings
 
 from .catalog import access
 from .contracts import Period
@@ -133,7 +135,14 @@ def combine(blocks, period, *, sample):
     )
 
 
+def check_capacity():
+    disk = disk_stats(get_settings().data_dir)
+    if disk and disk["pressure"] == "CRITICAL":
+        raise AppError(503, "REPORT_STORAGE_CRITICAL", "Report generation paused at 95% disk usage.")
+
+
 async def generate(row, pool):
+    check_capacity()
     async with session_factory()() as session:
         ctx, template, sources = await verify(session, row)
     period = Period.model_validate(row["snapshot"]["range"])
@@ -159,12 +168,14 @@ async def generate(row, pool):
     payload = dict(template.payload(), id=str(row["template_id"]), revision=row["template_revision"])
     run = dict(id=str(row["id"]), version=row["version"], state="PARTIAL" if result["issues"] else "COMPLETED")
     artifacts = await asyncio.get_running_loop().run_in_executor(pool, render, payload, run, result)
+    check_capacity()
     async with session_factory().begin() as session:
         await finish(session, row, result, artifacts)
 
 
 async def fail(session, row, code):
     messages = {
+        "REPORT_STORAGE_CRITICAL": "Data storage is at least 95% full. Free space before regenerating the report.",
         "REPORT_STORAGE_FULL": "Report storage is full. Free space and regenerate the report.",
         "REPORT_STORAGE_DENIED": "Report storage rejected the write. Check permissions and regenerate.",
         "REPORT_TIMEOUT": "A history read or render exceeded the job time limit. Narrow the window or retry.",

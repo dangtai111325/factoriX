@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID, uuid4
 
 from fastapi import Depends, Request, Response
 from pydantic import BaseModel
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import ensure_default_edge_profile
 from factorix.modules import identity
-from factorix.modules.common import as_uuid, fetch_one
+from factorix.modules.common import as_uuid, audit, fetch_one
 from factorix.modules.identity import (
     SESSION_COOKIE,
     BootstrapIn,
@@ -33,7 +34,7 @@ from factorix.platform.errors import AppError
 
 from factorix.transport.http.routing import RouteTable
 
-from factorix.transport.http.deps import _settings, admin, db_session
+from factorix.transport.http.deps import _commit_now, _settings, admin, db_session
 
 router = RouteTable()
 
@@ -200,14 +201,27 @@ async def update_user(
     principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
-    return await identity.update_admin_user(
-        session,
-        tenant_id=as_uuid(principal["tenant_id"]),
-        actor_id=as_uuid(principal["admin_id"]),
-        user_id=as_uuid(user_id),
-        body=body,
-        correlation_id=correlation_id(request),
-    )
+    tenant = as_uuid(principal["tenant_id"])
+    actor = as_uuid(principal["admin_id"])
+    target = as_uuid(user_id)
+    try:
+        cid = str(UUID(correlation_id(request)))
+    except ValueError:
+        cid = uuid4().hex
+    try:
+        return await identity.update_admin_user(
+            session, tenant_id=tenant, actor_id=actor, user_id=target, body=body, correlation_id=cid,
+        )
+    except AppError as exc:
+        if exc.code == "LAST_ADMIN":
+            # The last-admin guard fires before any writes. Preserve the denial across request rollback.
+            await audit(
+                session, tenant_id=tenant, actor_id=actor, entity_type="admin", entity_id=target,
+                event_type="USER_UPDATE_DENIED", correlation_id=cid, severity="WARN",
+                before=None, after={"code": "LAST_ADMIN", "status": 409},
+            )
+            await _commit_now(session)
+        raise
 
 
 @router.post("/api/v1/admin/users/{user_id}/password")

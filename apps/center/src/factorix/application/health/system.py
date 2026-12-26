@@ -43,10 +43,9 @@ _STORAGE = {
 }
 
 
-def _release(name: str) -> str | None:
-    value = os.getenv(name, "")
+def release_label(name: str, value: object) -> str | None:
     pattern = r"[0-9a-f]{7,64}" if name == "FACTORIX_RELEASE_COMMIT" else r"v?\d+\.\d+\.\d+(?:[-+.][A-Za-z0-9.-]{1,48})?"
-    return value if re.fullmatch(pattern, value) else None
+    return value if isinstance(value, str) and re.fullmatch(pattern, value) else None
 
 
 def _pressure(used: int | float | None, limit: int | float | None) -> str:
@@ -91,16 +90,21 @@ def _cpu_sample() -> tuple[int, str, float | None] | None:
     return usage, "UNKNOWN", None
 
 
+def disk_stats(data_dir: str) -> dict | None:
+    if not data_dir:
+        return None
+    try:
+        usage = shutil.disk_usage(data_dir)
+    except OSError:
+        return None
+    return {"total": usage.total, "used": usage.used, "free": usage.free,
+            "pressure": _pressure(usage.used, usage.total)}
+
+
 async def host_stats(data_dir: str) -> dict:
     """Read the data filesystem and cgroup counters without assuming host capacity."""
-    disk = ram = cpu = None
-    if data_dir:
-        try:
-            usage = shutil.disk_usage(data_dir)
-            disk = {"total": usage.total, "used": usage.used, "free": usage.free,
-                    "pressure": _pressure(usage.used, usage.total)}
-        except OSError:
-            pass
+    ram = cpu = None
+    disk = disk_stats(data_dir)
     try:
         used = int((_CGROUP / "memory.current").read_text())
         if used < 0:
@@ -304,7 +308,8 @@ async def system_health(session: AsyncSession, tenant: UUID, minutes: int) -> di
         "DELAYED" if alarm["next_due"] and (now - alarm["next_due"]).total_seconds() > 5 else "SCHEDULED")
     return {
         "at": now, "installation_id": identity["installation_id"], "role": identity["role"],
-        "version": _release("FACTORIX_RELEASE_VERSION"), "build": _release("FACTORIX_RELEASE_COMMIT"),
+        "version": release_label("FACTORIX_RELEASE_VERSION", os.getenv("FACTORIX_RELEASE_VERSION")),
+        "build": release_label("FACTORIX_RELEASE_COMMIT", os.getenv("FACTORIX_RELEASE_COMMIT")),
         "protocol": [PROTOCOL_MIN, PROTOCOL_MAX], "host": host,
         "postgres": {"state": "HEALTHY", "bytes": identity["database_bytes"]},
         "historian": historian, "broker": _broker(), "collector": collector, "connections": connections,

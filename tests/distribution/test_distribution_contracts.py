@@ -8,6 +8,7 @@ installation is created, started, stopped or removed.
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import os
@@ -137,6 +138,10 @@ def test_project_versions_and_lockfiles_agree() -> None:
     for name in ("center", "acquisition"):
         project = tomllib.loads((ROOT / "apps" / name / "pyproject.toml").read_text())
         assert project["project"]["version"] == version
+    console = ast.parse((ROOT / "apps/center/src/factorix/transport/app.py").read_text(encoding="utf-8"))
+    fallback = next(node.value for node in console.body if isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "_CONSOLE_VERSION")
+    assert ast.literal_eval(fallback) == version
     web = ROOT / "apps/web"
     assert json.loads((web / "package.json").read_text())["version"] == version
     npm = json.loads((web / "package-lock.json").read_text())

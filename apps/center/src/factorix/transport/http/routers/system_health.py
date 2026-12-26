@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -12,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.application.health.system import system_health
+from factorix.application.health.system import release_label, system_health
 from factorix.modules.common import audit
 from factorix.platform.errors import AppError
 from factorix.platform.permissions import ADMINISTRATOR
@@ -36,7 +37,14 @@ def _administrator(principal: dict) -> tuple[UUID, UUID]:
 
 
 def _numbers(row: dict, fields: tuple[str, ...]) -> dict:
-    return {key: row.get(key) if type(row.get(key)) in (int, float, datetime) else None for key in fields}
+    values = {}
+    for key in fields:
+        value = row.get(key)
+        if type(value) in (int, datetime) or (type(value) is float and isfinite(value)):
+            values[key] = value
+        else:
+            values[key] = None
+    return values
 
 
 def _state(row: dict) -> str:
@@ -49,7 +57,7 @@ def _state(row: dict) -> str:
 
 def _limit_state(row: dict) -> str:
     state = row.get("limit_state")
-    return state if state in {"LIMITED", "UNLIMITED", "UNKNOWN"} else "UNKNOWN"
+    return state if state in ("LIMITED", "UNLIMITED", "UNKNOWN") else "UNKNOWN"
 
 
 def _bundle(health: dict, request_id: UUID) -> dict:
@@ -65,12 +73,18 @@ def _bundle(health: dict, request_id: UUID) -> dict:
             "channel": row["channel"], "category": row["category"], "anonymous": row["anonymous"] is True,
             **_numbers(row, ("succeeded", "failed", "retries", "bytes_sent", "observed_minutes", "p95_upper_ms")),
         })
+    protocol = health["protocol"]
+    if not isinstance(protocol, list) or len(protocol) != 2 or any(type(v) is not int for v in protocol):
+        protocol = None
     return {
-        "schema_version": 1, "request_id": request_id, "generated_at": health["at"],
-        "installation_id": health["installation_id"], "role": health["role"], "version": health["version"],
-        "build": health["build"], "protocol": health["protocol"],
-        "window": {"start": traffic["window_start"], "end": traffic["generated_at"],
-                   "minutes": traffic["window_minutes"]},
+        "schema_version": 1, "request_id": request_id, "generated_at": _numbers(health, ("at",))["at"],
+        "installation_id": health["installation_id"] if isinstance(health["installation_id"], UUID) else None,
+        "role": health["role"] if health["role"] in ("EDGE", "CENTER") else "UNKNOWN",
+        "version": release_label("FACTORIX_RELEASE_VERSION", health["version"]),
+        "build": release_label("FACTORIX_RELEASE_COMMIT", health["build"]), "protocol": protocol,
+        "window": {"start": _numbers(traffic, ("window_start",))["window_start"],
+                   "end": _numbers(traffic, ("generated_at",))["generated_at"],
+                   "minutes": _numbers(traffic, ("window_minutes",))["window_minutes"]},
         "resources": {
             **_numbers(host, ("cpu_percent", "process_uptime_s")),
             "disk": _numbers(host["disk"] or {}, ("total", "used", "free")),

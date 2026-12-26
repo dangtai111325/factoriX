@@ -74,6 +74,12 @@ async def test_diagnostics_allowlist_and_admin_audit(monkeypatch):
     assert audit.await_args.kwargs["actor_id"] == actor and audit.await_args.kwargs["tenant_id"] == tenant
     assert audit.await_args.kwargs["event_type"] == "SYSTEM_DIAGNOSTICS_DOWNLOADED"
     assert secret not in repr(audit.await_args_list)
+    source.update(role=secret, version=secret, build=secret, protocol=[1, secret], at=secret)
+    source["integration"].update(window_start=secret, generated_at=secret, window_minutes=secret)
+    source["host"]["disk"]["free"] = float("inf")
+    rejected = await routes.diagnostics(routes.Window(minutes=15), principal, object())
+    assert secret.encode() not in rejected.body
+    assert b'"role":"UNKNOWN"' in rejected.body and b'"protocol":null' in rejected.body
 
 @pytest.mark.asyncio
 async def test_cpu_quota_is_not_host_capacity(tmp_path, monkeypatch):
@@ -94,3 +100,32 @@ async def test_cpu_quota_is_not_host_capacity(tmp_path, monkeypatch):
     result = await system.host_stats("")
     assert result["cpu"]["limit_state"] == "UNKNOWN" and result["cpu_percent"] is None
     assert result["cpu"]["pressure"] == "UNKNOWN"
+
+
+def test_report_capacity_follows_the_same_disk_pressure_as_system_health(monkeypatch):
+    from factorix.application.reports import worker
+
+    monkeypatch.setattr(worker, "get_settings", lambda: SimpleNamespace(data_dir="/fixture"))
+    for used, expected in ((799, "NORMAL"), (800, "WARNING"), (949, "WARNING"), (950, "CRITICAL")):
+        monkeypatch.setattr(system.shutil, "disk_usage", lambda _: SimpleNamespace(total=1000, used=used, free=1000-used))
+        assert system.disk_stats("/fixture")["pressure"] == expected
+        if expected == "CRITICAL":
+            with pytest.raises(AppError) as error:
+                worker.check_capacity()
+            assert error.value.code == "REPORT_STORAGE_CRITICAL"
+        else:
+            worker.check_capacity()
+    monkeypatch.setattr(system.shutil, "disk_usage", lambda _: (_ for _ in ()).throw(OSError()))
+    assert system.disk_stats("/fixture") is None
+    worker.check_capacity()
+
+
+def test_console_release_version_is_separate_from_the_public_contract():
+    import os
+    from factorix.transport.app import app, public_api
+
+    assert app.version == (system.release_label("FACTORIX_RELEASE_VERSION", os.getenv("FACTORIX_RELEASE_VERSION"))
+                           or "1.1.0")
+    assert public_api.version == "1.0.0"
+    assert system.release_label("FACTORIX_RELEASE_VERSION", "1.1.0-rc.1") == "1.1.0-rc.1"
+    assert system.release_label("FACTORIX_RELEASE_VERSION", "https://fixture.invalid/secret") is None
