@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.modules import storage_designs as SD
 from factorix.modules.common import parse_uuid
 from factorix.platform.http import correlation_id
+from factorix.platform.permissions import STORAGE_WRITE, has_permission, principal_role
 
 from factorix.transport.http.routers.storage.context import StorageRouterContext
 
@@ -231,6 +232,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             tenant_id,
             design_id=parse_uuid(design_id),
             body=body,
+            persist_result=has_permission(principal_role(principal), STORAGE_WRITE),
         )
 
     @router.post("/api/v1/storage/designs/{design_id}/physical-plan", tags=["storage"])

@@ -1,3 +1,5 @@
+import { collectorAccess } from '../../features/collector/collectorAccess';
+import { useAuth } from '../../features/auth';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -156,6 +158,23 @@ function readDraft(): Partial<Draft> | null {
 }
 
 export const AddDataWizardPage: React.FC = () => {
+  const { capabilities } = useInstallation();
+  const { state } = useAuth();
+  const access = collectorAccess(state.status === 'authenticated' ? state.user.permissions : null, capabilities);
+  const navigate = useNavigate();
+  if (!capabilities.can_collect_ot || !access.canConfigure) {
+    return <div className="max-w-2xl mx-auto py-12"><Card className="p-6 space-y-3">
+      <h1 className="text-[18px] font-bold text-fx-ink">Add Data</h1>
+      <p role="alert">{!capabilities.can_collect_ot
+        ? 'Direct OT onboarding is available only on Edge installations.'
+        : 'Configuration permission is required to add data.'}</p>
+      <Button variant="outline" onClick={() => navigate('/overview')}>Back to Overview</Button>
+    </Card></div>;
+  }
+  return <AuthorizedAddDataWizard />;
+};
+
+const AuthorizedAddDataWizard: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { resources, connections, edges, signals, refresh } = useApp();
@@ -1079,24 +1098,6 @@ export const AddDataWizardPage: React.FC = () => {
     }
     return { ...rateBudget(paths.size, intervalMs, rateLimit), existing };
   })();
-
-  if (!capabilities.can_collect_ot) {
-    return (
-      <div className="max-w-2xl mx-auto py-12">
-        <Card className="p-6 space-y-3">
-          <h1 className="text-[18px] font-bold text-[#111B37]">Add Data Wizard Disabled on Center</h1>
-          <p className="text-[13px] text-[#657794] leading-relaxed">
-            Direct OT connection and field onboarding is available only on <strong>Edge</strong> installations. Center aggregates replicated catalogs and streams from paired Edge nodes.
-          </p>
-          <div className="pt-2">
-            <Button variant="primary" onClick={() => navigate('/overview')}>
-              Back to Overview
-            </Button>
-          </div>
-        </Card>
-      </div>
-    );
-  }
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">

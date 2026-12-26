@@ -4,6 +4,8 @@ In Historian, compare identical closed windows by origin, mode, unit, row count 
 
 Read the [operator guide](../../wiki/van-hanh-edge-center.md), [replication contract](../knowledge/domains/replication-edge.md), [freshness rules](../knowledge/domains/live-freshness.md) and [verification rules](verification.md). Record build identity, applied schema, time zone, measured clock uncertainty, loaded policies, scope revision and active counts for each installation before a trial. Record application and storage identities separately. Never log credentials or raw process values.
 
+Use the [replication network runbook](replication-network.md) to reproduce the isolated upgrade, traffic and outage trials.
+
 ## Exercise the HTTP commit boundary
 
 On an isolated Edge, create an empty zone and a separate machine. Submit a move into the zone and an archive of that zone concurrently. Expect one success and one HTTP 409. Read both records immediately. Either the zone is active with its child, or the zone is archived and the machine remains outside it. Reverse the request order and repeat. Verify that a committed edit reaches Center through the catalog. An archive acknowledged by Edge must never allow a subsequent move into that archived parent.
@@ -82,6 +84,18 @@ For coverage, expand each route into control, role, prerequisites, action, API, 
 
 T0 source, T1 acquisition, T2 Edge commit, T3 send, T4 receive, T5 Center commit, T6 browser frame and T7 DOM render require the same origin, signal, epoch and event. Report missing source clocks, callback delay and observer overhead. A server ACK is never a DOM timestamp. Test both listeners. Compare the same factory across builds with matched window, protocol, load and policy. Classify as improved only beyond repeated control noise with confidence bounds and no correctness regression. Name inconclusive measurements separately from equivalence and regressions.
 
+### Opt-in browser timing capture
+
+Enable `FACTORIX_LIVE_TRACE=1` only for the approved measurement window on each measured instance. It also enables the existing T2–T5 log trace. Record the image, instance, time synchronization and trace overhead for each run. Disable it after the trial. The default is off.
+
+In System Settings → Browser timing capture, select up to 32 representative signals and start capture. Open Signals in the same tab. The server issues a 300-second lease, renewed by the open tab every 120 seconds, with a hard limit of 7,800 seconds. Browser throttling, sleep, logout or a process restart can terminate capture. Start a separate session if it expires. Use at least ten changing signals per origin and include a constant and a Boolean when available. Only Signals catalog value cells are instrumented.
+
+T6 is the browser WebSocket frame callback timestamp before JSON parsing. T7 is the React layout effect after the value cell's DOM commit. It does not measure pixel paint. Visibility records whether the tab and, for T7, the cell are in the viewport. Hidden, offscreen and unmatched observations must be reported separately. Correlate the event digest with T2/T5; never match on rounded timestamps or names. Legacy rows without sufficient source evidence do not produce a digest. An unchanged value, coalesced frame or offscreen row may have no T7.
+
+The administrator who started the session can read `GET /api/v1/system/browser-trace/{id}?after=0&limit=1000`, then continue with `next_after` while `has_more` is true. Poll regularly during long trials and retain the returned metadata in the approved evidence location. The ring holds 50,000 rows; record `lost_before` and `client_dropped`. The UI export is suitable for short captures. A stop or expiry leaves a brief readout window. No business values, payloads or credentials are captured. The buffer is process-local and disappears on restart. Do not interpret missing rows as proof of a dropped business event.
+
+The start, renew, stop and rows endpoints require `admin.system`. The client buffers bounded metadata and retries idempotent batches. Compare runs with tracing enabled consistently, report clock uncertainty and the observer's extra requests, and exclude hidden-tab samples from visible UI latency claims.
+
 ## Verify late responses and revocation
 
 - In a separate QA session, subscribe on /stream, sign out through POST /api/v1/auth/logout and verify GET /api/v1/auth/me returns 401 for that session. Check that the next authorization check closes the stream with 4401, without a client ping. Distinguish bytes already sent before logout from a newly authorized send. Verify unrelated sessions stay active. Run test_websocket_rechecks_session_before_first_outbound_batch.
@@ -144,3 +158,9 @@ Filter a shared signal key on two Edges and on Center. Compare the Center CSV
 Test a mixed local/remote page boundary and an origin-only request. Verify
 revoked and unmapped rows are still excluded. See test_center_catalog_read_paths.py
 and test_real_pg_picker_same_name_origins_and_missing_identity.
+
+### Health and diagnostic evidence
+
+On each installation, open Administration → Health and storage. Confirm the installation identity, build and role. Compare current resource pressure, connection evidence, peer heartbeat and the independently applied Live and History checkpoints. Check the oldest pending output and traffic observations before and after restoring a stalled destination. Keep unknown intervals separate from observed zero counts. Verify pressure thresholds using isolated counters or a disposable volume. Leave existing process data and delivery backlogs in place.
+
+On an isolated fixture, place a synthetic marker in an error message and connection label. Download the reviewed diagnostic JSON as Administrator. Verify the marker, raw values and secret fields are absent. Check the audit event and request ID, then repeat as a restricted user and verify denial. Keep only sanitized evidence.

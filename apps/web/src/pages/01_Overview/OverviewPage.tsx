@@ -1,3 +1,4 @@
+import { collectorAccess } from '../../features/collector/collectorAccess';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Layers,
@@ -304,6 +305,7 @@ export const OverviewPage: React.FC = () => {
   const { capabilities, profile } = useInstallation();
   const showFleet = profile?.role === 'CENTER' && capabilities.can_manage_fleet;
   const isCenterReadOnly = !capabilities.can_collect_ot;
+  const collectorPermissions = collectorAccess(authState.status === 'authenticated' ? authState.user.permissions : null, capabilities);
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
   const { lost: connectionLost } = useConnectivity();
   // R4-OV-01: relative times ("12 s ago") are computed at render; tick so they keep counting even
@@ -428,7 +430,9 @@ export const OverviewPage: React.FC = () => {
         ? `${totalConnections} ${totalConnections === 1 ? 'connection' : 'connections'} configured.`
         : 'MQTT, Modbus TCP, OPC UA, HTTP or WebSocket.',
       done: connectionDone,
-      action: { label: 'Add data', to: '/collector/add-data' },
+      action: collectorPermissions.canConfigure
+        ? { label: 'Add data', to: '/collector/add-data' }
+        : { label: 'View connections', to: '/collector/connections' },
     },
     {
       key: 'collector',
@@ -676,7 +680,7 @@ export const OverviewPage: React.FC = () => {
           >
             Refresh
           </Button>
-          {!isCenterReadOnly && (
+          {collectorPermissions.canConfigure && (
             <Button variant="primary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate('/collector/add-data')}>
               Add data
             </Button>

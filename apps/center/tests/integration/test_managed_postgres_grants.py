@@ -392,3 +392,26 @@ async def test_two_real_sessions_serialize_last_admin_and_revoke_sessions() -> N
             assert still_admin["role"] == "ADMINISTRATOR" and still_admin["admin_id"] == admin_b
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_application_credentials_are_revocable_but_not_replaceable() -> None:
+    _assert_disposable_targets()
+    conn = await asyncpg.connect(APP_DSN)
+    try:
+        for table in ("integration_applications", "integration_credentials"):
+            for privilege in ("SELECT", "INSERT"):
+                assert await conn.fetchval("SELECT has_table_privilege($1, $2)", table, privilege)
+            for privilege in ("DELETE", "TRUNCATE", "UPDATE"):
+                assert not await conn.fetchval("SELECT has_table_privilege($1, $2)", table, privilege)
+        for column in ("revoked_at", "last_used_at", "verifier", "expires_at", "application_id"):
+            allowed = await conn.fetchval(
+                "SELECT has_column_privilege('integration_credentials', $1, 'UPDATE')", column,
+            )
+            assert allowed == (column in {"revoked_at", "last_used_at"})
+        for table in ("edge_external_export_grants", "replica_external_export_grants"):
+            for privilege in ("SELECT", "INSERT", "DELETE", "UPDATE", "TRUNCATE"):
+                allowed = await conn.fetchval("SELECT has_table_privilege($1, $2)", table, privilege)
+                assert allowed == (privilege in {"SELECT", "INSERT", "DELETE"})
+    finally:
+        await conn.close()

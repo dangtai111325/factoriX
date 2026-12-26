@@ -7,6 +7,9 @@ import { MenuButton, MenuItem } from '../../components/common/MenuButton';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { getStorageObject, TDStable, TDSubtable } from '../../lib/storagePhysicalApi';
 import { ErrorBanner, LoadingBlock, WizardHeader, cardCls } from '../historian/hsUi';
+import { useAuth } from '../../features/auth';
+import { useInstallation } from '../../features/installation';
+import { canWriteStorage } from './access';
 import { StorageLifecycleDialog, LifecycleTarget, lifecycleTargetOf, isProtectedTarget } from './StorageLifecycleDialog';
 import { useStorageBackTarget } from './wizards/WizardShared';
 import { StoredEventVerificationPanel } from './StoredEventVerification';
@@ -36,6 +39,9 @@ export const StorageObjectDetailPage: React.FC = () => {
 };
 
 const StorageObjectDetail: React.FC<{ objectId: string }> = ({ objectId }) => {
+  const { state } = useAuth();
+  const { capabilities } = useInstallation();
+  const writable = canWriteStorage(state.user?.permissions) && capabilities.can_manage_local_storage;
   const navigate = useNavigate();
   const location = useLocation();
   const here = `${location.pathname}${location.search}`;
@@ -47,6 +53,9 @@ const StorageObjectDetail: React.FC<{ objectId: string }> = ({ objectId }) => {
   const [objectData, setObjectData] = useState<StorageObjectData | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [lifecycle, setLifecycle] = useState<LifecycleTarget | null>(null);
+  useEffect(() => {
+    if (!writable) setLifecycle(null);
+  }, [writable]);
   const [reloadKey, setReloadKey] = useState(0);
 
   const refresh = useCallback(() => setReloadKey((k) => k + 1), []);
@@ -109,22 +118,22 @@ const StorageObjectDetail: React.FC<{ objectId: string }> = ({ objectId }) => {
                 Open in Historian
               </Button>
             )}
-            {!locked && (
+            {writable && !locked && (
               <Button variant="outline" size="md" icon={<Edit className="w-4 h-4" />} onClick={() => go(`/historian/storage/edit/${encodeURIComponent(objectId)}`)}>
                 Edit
               </Button>
             )}
-            {kind === 'stable' && !locked && (
+            {writable && kind === 'stable' && !locked && (
               <Button variant="primary" size="md" icon={<Plus className="w-4 h-4" />} onClick={() => go(`/historian/storage/create?kind=subtable&stable=${encodeURIComponent(ref)}`)}>
                 Create subtable
               </Button>
             )}
-            {kind === 'database' && (
+            {writable && kind === 'database' && (
               <Button variant="primary" size="md" icon={<Plus className="w-4 h-4" />} onClick={() => go(`/historian/storage/create?kind=stable&database=${encodeURIComponent(physicalName)}`)}>
                 Create supertable
               </Button>
             )}
-            {!locked && kind !== 'database' && (
+            {writable && !locked && kind !== 'database' && (
               <MenuButton
                 label="More"
                 icon={<MoreHorizontal className="w-4 h-4" />}
@@ -202,7 +211,7 @@ const StorageObjectDetail: React.FC<{ objectId: string }> = ({ objectId }) => {
         )}
         {activeTab === 'bindings' && subObj && (
           <div className="space-y-4">
-            <BindingsList subtable={subObj} />
+            <BindingsList subtable={subObj} writable={writable} />
             {(() => {
               const cols = (subObj.bindings || [])
                 .map((raw) => {
@@ -230,7 +239,7 @@ const StorageObjectDetail: React.FC<{ objectId: string }> = ({ objectId }) => {
         {activeTab === 'ddl' && <DdlBlock obj={objectData} />}
       </section>
 
-      {lifecycle && (
+      {writable && lifecycle && (
         <StorageLifecycleDialog
           target={lifecycle}
           onClose={() => setLifecycle(null)}

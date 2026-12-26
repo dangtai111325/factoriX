@@ -28,6 +28,7 @@ from factorix.transport.hub import parse_pg_notify_events
 from factorix.platform.db import session_factory
 
 from factorix.transport.http.deps import _opt_time, _settings, hub, logger
+from factorix.transport.http.data_api_v1.stream import wake_events, wake_points
 from factorix.transport.ws.stream import _latest_message
 from factorix_core.contracts.notify import (
     Channel,
@@ -153,7 +154,7 @@ async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str], *, replica
     read = load_replica_latest_states if replica else telemetry.latest_states
     async with session_factory()() as session:
         for start in range(0, len(ids), _NOTIFY_FETCH_CHUNK):
-            rows = await read(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK])
+            rows = await read(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK], include_trace=True)
             _seed_live_cache_from_rows(tid, rows)
             hub.dispatch(
                 [{"kind": "latest", "tenant_id": str(tid), "signal_id": str(row["signal_id"]), "payload": _latest_message(row)} for row in rows]
@@ -341,6 +342,8 @@ def _queue_latest(
     is_leader: bool,
 ) -> None:
     tenant, ids = _latest_ids_request(request)
+    # External subscriptions own separate permission checks and never receive native hub payloads.
+    wake_points(tenant, set(ids))
     if is_leader:
         if not request.replica:
             from factorix.transport.background.live_worker import note_committed_ids
@@ -391,6 +394,8 @@ async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
                     if channel == Channel.EPOCH_CHANGED:
                         provider = get_live_state_provider()
                         epoch_msg = parse_epoch_changed(payload)
+                        if epoch_msg.tenant_id:
+                            wake_points(epoch_msg.tenant_id)
                         if provider is not None and epoch_msg.active_epoch:
                             try:
                                 tid_u = UUID(epoch_msg.tenant_id) if epoch_msg.tenant_id else None
@@ -399,7 +404,10 @@ async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
                                 pass
                         return
                     if channel == Channel.CONFIG_CHANGED:
-                        # A configuration change only invalidates browser catalog lists: debounce it.
+                        # A configuration change also invalidates external disclosure decisions.
+                        tenant, _ = _config_changed_request(payload)
+                        if tenant:
+                            wake_points(tenant)
                         try:
                             catalog_queue.put_nowait(_config_changed_request(payload))
                         except asyncio.QueueFull:
@@ -414,6 +422,7 @@ async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
                     if events:
                         _seed_live_cache(events)
                         _note_health_evidence(events)
+                        wake_events(events)
                         hub.dispatch(events)
 
                 def _on_close(_c: Any) -> None:

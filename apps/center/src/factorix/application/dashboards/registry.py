@@ -282,6 +282,9 @@ def _enum_list(key: str, label: str, choices: tuple[str, ...], default: list[str
 
 
 _TYPES: tuple[WidgetType, ...] = (
+    _wt("alarm_summary", "Alarm summary", "status",
+        "Current visible alarm incidents and incidents needing action. Requires alarm access.",
+        "bell", (3, 3), (2, 2), (0, 0), (), "none", ()),
     _wt("kpi", "Value", "value", "One value with optional reduction over the time range, sparkline and thresholds.", "gauge",
         (3, 3), (2, 2), (1, 1), ("number", "any"), "optional", (
             _enum("value_mode", "Value", _VALUE_MODES, "latest", "data",

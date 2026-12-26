@@ -624,6 +624,19 @@ def _create_mock_tdengine() -> AsyncMock:
 # ==============================================================================
 
 @pytest.mark.asyncio
+async def test_validation_preview_does_not_persist_saved_design(monkeypatch) -> None:
+    session = FakeStorageAndHistorianSession()
+    write = AsyncMock()
+    monkeypatch.setattr(SD, "execute", write)
+    args = {"design_id": uuid4(), "body": {"source_yaml": SAMPLE_DSL_YAML}}
+    assert (await SD.validate_design(session, TENANT_ID, **args))["valid"]
+    write.assert_not_called()
+    assert (await SD.validate_design(session, TENANT_ID, persist_result=True, **args))["valid"]
+    write.assert_awaited_once()
+    assert "UPDATE storage_designs" in write.await_args.args[1]
+
+
+@pytest.mark.asyncio
 async def test_s10_design_crud_concurrency_and_validation() -> None:
     session = FakeStorageAndHistorianSession()
 

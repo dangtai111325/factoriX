@@ -1,11 +1,13 @@
 import React, { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../features/auth';
+import { modelAccess } from './modelAccess';
 import { useInstallation } from '../../features/installation/InstallationContext';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { once } from '../../lib/useSubmit';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
-import { deleteModel, errorText, setRunning } from './api';
+import { archiveModel, deleteModel, errorText, setRunning, initialModelQuery, matchingModels } from './api';
 import { DuplicateDialog, DuplicateToMachinesDialog } from './DuplicateDialogs';
 import { useModelList } from './hooks';
 import { BulkActions, CardActions, ModelCatalog } from './ModelCatalog';
@@ -20,20 +22,40 @@ import { ModelWizard } from './wizard/ModelWizard';
 export const DataModelsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const { capabilities, profile } = useInstallation();
-  const list = useModelList();
+  const { state: auth } = useAuth();
+  const access = modelAccess(auth.status === 'authenticated' ? auth.user.permissions : undefined, capabilities);
+  const [query, setQuery] = useState(initialModelQuery);
+  const list = useModelList(query);
+  const [nameIndex, setNameIndex] = useState<ModelListItem[]>([]);
   const { toast, show, dismiss } = useActionToast();
   const [dup, setDup] = useState<ModelListItem | null>(null);
   const [dupMachines, setDupMachines] = useState<ModelListItem[] | null>(null);
+  const selectionCache = React.useRef(new Map<string, ModelListItem>());
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [bulkOp, setBulkOp] = useState<{ kind: 'pause' | 'resume' | 'delete'; models: ModelListItem[] } | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  const [toDelete, setToDelete] = useState<ModelListItem | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<{ kind: 'archive' | 'delete'; model: ModelListItem } | null>(null);
+  const archiving = removal?.kind === 'archive';
+  const [removalError, setRemovalError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [refreshToken, setRefreshToken] = useState(0);
 
   const editParam = params.get('edit');
   const modelParam = params.get('model');
+
+  // The catalog and detail share a route. A deep row must open at the model header.
+  React.useLayoutEffect(() => {
+    if (modelParam || editParam) window.scrollTo({ top: 0 });
+  }, [modelParam, editParam]);
+
+  React.useEffect(() => {
+    if (!access.canConfigure || (!dup && !editParam)) return;
+    const ctrl = new AbortController();
+    matchingModels(initialModelQuery, ctrl.signal).then(rows => {
+      if (!ctrl.signal.aborted) setNameIndex(rows);
+    }).catch(() => { if (!ctrl.signal.aborted) setNameIndex([]); });
+    return () => ctrl.abort();
+  }, [dup, editParam, access.canConfigure]);
 
   const go = useCallback(
     (next: { model?: string | null; edit?: string | null }) => {
@@ -48,7 +70,7 @@ export const DataModelsPage: React.FC = () => {
   );
 
   const toggleRunning = async (m: ModelListItem) => {
-    if (busyIds.has(m.id)) return;
+    if (!access.canOperate || busyIds.has(m.id)) return;
     setBusyIds((s) => new Set(s).add(m.id));
     const resume = m.state !== 'RUNNING';
     try {
@@ -71,33 +93,38 @@ export const DataModelsPage: React.FC = () => {
 
   const actions: CardActions = {
     open: (m) => go({ model: m.id }),
-    edit: (m) => go({ edit: m.id }),
-    duplicate: setDup,
-    duplicateToMachines: (m) => setDupMachines([m]),
-    toggleRunning: (m) => void toggleRunning(m),
-    remove: capabilities.can_permanent_delete ? (m) => {
-      setDeleteError(null);
-      setToDelete(m);
+    edit: access.canConfigure ? (m) => go({ edit: m.id }) : undefined,
+    duplicate: access.canConfigure ? setDup : undefined,
+    duplicateToMachines: access.canConfigure ? (m) => setDupMachines([m]) : undefined,
+    toggleRunning: access.canOperate ? (m) => void toggleRunning(m) : undefined,
+    archive: access.canArchive ? (model) => {
+      setRemovalError(null);
+      setRemoval({ kind: 'archive', model });
+    } : undefined,
+    remove: access.canDelete ? (m) => {
+      setRemovalError(null);
+      setRemoval({ kind: 'delete', model: m });
     } : undefined,
   };
 
-  const summary = list.models.find((m) => m.id === modelParam) || null;
+  const detailId = modelParam || (editParam && editParam !== 'new' ? editParam : null);
+  const summary = list.models.find((m) => m.id === detailId) || null;
 
   // UX#4: bulk Pause / Resume / Delete on the selected cards, after a confirmation with the count.
   const bulk: BulkActions = {
-    pause: (models) => {
+    pause: access.canOperate ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'pause', models: models.filter((m) => m.state === 'RUNNING') });
-    },
-    resume: (models) => {
+    } : undefined,
+    resume: access.canOperate ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'resume', models: models.filter((m) => m.state !== 'RUNNING') });
-    },
-    remove: capabilities.can_permanent_delete ? (models) => {
+    } : undefined,
+    remove: access.canDelete ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'delete', models });
     } : undefined,
-    duplicateToMachines: (models) => setDupMachines(models),
+    duplicateToMachines: access.canConfigure ? (models) => setDupMachines(models) : undefined,
   };
 
   const runBulk = async () => {
@@ -134,12 +161,13 @@ export const DataModelsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {editParam ? (
+      {editParam && !access.canConfigure && <p role="alert" className="text-sm text-amber-800">You do not have permission to edit models. <button type="button" className="underline" onClick={() => go(editParam === 'new' ? {} : { model: editParam })}>Return to models</button></p>}
+      {editParam && access.canConfigure ? (
         <ModelWizard
           key={editParam}
           allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_manage_fleet && capabilities.can_view_mirrors}
           modelId={editParam === 'new' ? null : editParam}
-          models={list.models}
+          models={nameIndex.length ? nameIndex : list.models}
           onCancel={() => go(editParam !== 'new' ? { model: editParam } : {})}
           onSaved={(id, message) => {
             void list.reload(true);
@@ -149,28 +177,30 @@ export const DataModelsPage: React.FC = () => {
             go({ model: id });
           }}
         />
-      ) : modelParam ? (
+      ) : (modelParam || (editParam && editParam !== 'new')) ? (
         <ModelView
-          key={modelParam}
-          modelId={modelParam}
+          key={modelParam || editParam!}
+          modelId={modelParam || editParam!}
           summary={summary}
           refreshToken={refreshToken}
-          busy={busyIds.has(modelParam)}
+          busy={detailId ? busyIds.has(detailId) : false}
           onBack={() => go({})}
-          onEdit={() => go({ edit: modelParam })}
-          onDuplicate={setDup}
-          onDuplicateToMachines={(m) => setDupMachines([m])}
-          onToggleRunning={(m) => void toggleRunning(m)}
+          onEdit={access.canConfigure ? () => go({ edit: modelParam || editParam! }) : undefined}
+          onDuplicate={access.canConfigure ? setDup : undefined}
+          onDuplicateToMachines={actions.duplicateToMachines}
+          onToggleRunning={actions.toggleRunning}
+          onArchive={actions.archive}
           onDelete={actions.remove}
         />
       ) : (
         <ModelCatalog
+          query={query} setQuery={setQuery} pageInfo={list.pageInfo} selectedCache={selectionCache}
           models={list.models}
           loading={list.loading}
           loaded={list.loaded}
           error={list.error}
           onReload={() => void list.reload()}
-          onCreate={() => go({ edit: 'new' })}
+          onCreate={access.canConfigure ? () => go({ edit: 'new' }) : undefined}
           actions={actions}
           bulk={bulk}
           busyIds={busyIds}
@@ -180,8 +210,8 @@ export const DataModelsPage: React.FC = () => {
       )}
 
       <DuplicateDialog
-        model={dup}
-        models={list.models}
+        model={access.canConfigure ? dup : null}
+        models={nameIndex.length ? nameIndex : list.models}
         onClose={() => setDup(null)}
         onDone={(id, message) => {
           setDup(null);
@@ -192,7 +222,7 @@ export const DataModelsPage: React.FC = () => {
         }}
       />
       <DuplicateToMachinesDialog
-        models={dupMachines}
+        models={access.canConfigure ? dupMachines : null}
         onClose={() => setDupMachines(null)}
         onDone={(ids, message) => {
           setDupMachines(null);
@@ -204,33 +234,37 @@ export const DataModelsPage: React.FC = () => {
         }}
       />
       <ConfirmDialog
-        isOpen={Boolean(toDelete)}
-        title={`Delete “${toDelete?.name || ''}”?`}
-        message="Permanently deletes the model if it has no retained dependencies. Signals, resources and stored history are not deleted."
-        confirmLabel="Delete model"
-        busyLabel="Deleting…"
-        error={deleteError}
-        onCancel={() => setToDelete(null)}
+        isOpen={Boolean(removal) && (archiving ? access.canArchive : access.canDelete)}
+        title={`${archiving ? 'Archive' : 'Delete'} “${removal?.model.name || ''}”?`}
+        variant={archiving ? 'warning' : 'danger'}
+        message={archiving
+          ? 'Removes this paused model and its latest state from the active catalog. Archived data may be permanently removed under the installation’s retention policy. You cannot undo this here.'
+          : 'Permanently deletes the model if it has no retained dependencies. Signals, resources and stored history are not deleted.'}
+        confirmLabel={archiving ? 'Archive model' : 'Delete model'}
+        busyLabel={archiving ? 'Archiving…' : 'Deleting…'}
+        error={removalError}
+        onCancel={() => setRemoval(null)}
         onConfirm={async () => {
-          if (!toDelete) return;
-          setDeleteError(null);
+          if (!removal) return;
+          const { id, name, version } = removal.model;
+          setRemovalError(null);
           try {
-            await once(`dm-del:${toDelete.id}`, () => deleteModel(toDelete.id, toDelete.version));
-            const name = toDelete.name;
-            const id = toDelete.id;
-            setToDelete(null);
-            list.setModels((prev) => prev.filter((m) => m.id !== id));
+            await once(`dm-remove:${id}`, () => archiving ? archiveModel(id, version) : deleteModel(id, version));
+            setRemoval(null);
+            selectionCache.current.delete(id);
+            setSelection(prev => { const next = new Set(prev); next.delete(id); return next; });
+            list.setModels(prev => prev.filter(m => m.id !== id));
             void list.reload(true);
             notifyCatalogChanged('data_models');
-            show({ message: `Deleted “${name}”.`, tone: 'success' });
+            show({ message: `${archiving ? 'Archived' : 'Deleted'} “${name}”.`, tone: 'success' });
             if (modelParam === id || editParam === id) go({});
           } catch (err) {
-            setDeleteError(errorText(err, 'Could not delete the model.'));
+            setRemovalError(errorText(err, archiving ? 'Could not archive the model.' : 'Could not delete the model.'));
           }
         }}
       />
       <ConfirmDialog
-        isOpen={Boolean(bulkOp)}
+        isOpen={Boolean(bulkOp) && (bulkOp?.kind === 'delete' ? access.canDelete : access.canOperate)}
         title={
           !bulkOp
             ? ''

@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,6 +17,7 @@ from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.fleet.clock import HeartbeatClock, error_bound
 from factorix.application.fleet.endpoint_policy import (
     fetch_peer_json,
     normalize_fingerprint,
@@ -38,7 +42,7 @@ from factorix.platform.settings import get_settings
 
 PROTOCOL_MIN = 1
 PROTOCOL_MAX = 1
-SOFTWARE_VERSION = "2.0.0-edge"
+SOFTWARE_VERSION = os.getenv("FACTORIX_RELEASE_VERSION", "").strip() or "dev"
 PAIRING_CODE_TTL_MINUTES = 10
 CREDENTIAL_OVERLAP_MINUTES = 15
 HEARTBEAT_OFFLINE_AFTER_S = 20
@@ -745,7 +749,7 @@ async def handle_pair_register(session: AsyncSession, body: dict[str, Any]) -> d
         label=label,
         edge_endpoint=edge_endpoint,
         edge_fp=edge_fp,
-        software_version=str(body.get("software_version") or SOFTWARE_VERSION),
+        software_version=str(body.get("software_version") or "unknown"),
         pmin=pmin,
         pmax=pmax,
     )
@@ -881,7 +885,7 @@ async def handle_outbound_register(session: AsyncSession, body: dict[str, Any]) 
         label=label,
         edge_endpoint=edge_endpoint,
         edge_fp=edge_fp,
-        software_version=str(body.get("software_version") or SOFTWARE_VERSION),
+        software_version=str(body.get("software_version") or "unknown"),
         pmin=int(body.get("protocol_min") or 1),
         pmax=int(body.get("protocol_max") or 1),
     )
@@ -1868,6 +1872,19 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "effective_paused": bool(body.get("effective_paused", False)),
         "axes": dict(body.get("axes") or {}),
     }
+    # Bind the issuer statement to the authenticated peer, independently of client-provided axes.
+    from factorix.application.replication.external_export import received_export_proof
+
+    version = body.get("software_version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,95}", version):
+        version = None
+    metadata = summary["axes"].get("metadata_health")
+    clock = error_bound(metadata, now)
+    if clock is not None:
+        summary["clock_bound"] = clock
+    proof = received_export_proof(metadata, peer)
+    if proof:
+        summary["external_export"] = proof
     row = await fetch_one(
         session,
         """
@@ -1875,6 +1892,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         SET last_seen_at = :now,
             link_status = 'ONLINE',
             runtime_health = :rh,
+            software_version = COALESCE(CAST(:version AS text), software_version),
             health_summary_json = CAST(:summary AS jsonb),
             updated_at = :now
         WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
@@ -1882,7 +1900,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
                   (SELECT p.policy_hash FROM sync_policies p WHERE p.tenant_id=:tid
                     AND p.origin_installation_id=fleet_installations.origin_installation_id) AS desired_policy_hash
         """,
-        {"now": now, "rh": runtime_health, "summary": json.dumps(summary), "fid": fleet_id, "tid": peer["tenant_id"]},
+        {"now": now, "rh": runtime_health, "version": version, "summary": json.dumps(summary), "fid": fleet_id, "tid": peer["tenant_id"]},
     )
     if row is None:
         raise AppError(401, "CREDENTIAL_REVOKED", "Fleet installation was revoked.")
@@ -1920,7 +1938,13 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
             "token": decrypt_secret(cfg.data_key, bytes(rot_row["pending_encrypted_token"])),
         }
 
+    alarm_checkpoint=None
+    if body.get("alarm_journal_v1") is True:
+        from factorix.application.alarms.replication import checkpoint
+
+        alarm_checkpoint=await checkpoint(session,peer)
     return {
+        "alarm_checkpoint":alarm_checkpoint,
         "server_time": now.isoformat().replace("+00:00", "Z"),
         "protocol_min": PROTOCOL_MIN,
         "protocol_max": PROTOCOL_MAX,
@@ -1929,6 +1953,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "applied_policy_revision": int(row["applied_policy_revision"]),
         "desired_policy_hash": row.get("desired_policy_hash") or "",
         "pending_rotation": pending_rot,
+        "model_evaluations_v1": True,
     }
 
 
@@ -1998,6 +2023,9 @@ async def _sync_heartbeat_policy(
     await session.commit()
     await fetch_peer_json(endpoint, "/api/v1/replication/policy/ack", method="POST",
                           json_body={"applied_revision": revision, "rejected_rules": [], "policy_hash": digest}, **peer)
+
+
+_heartbeat_clock = HeartbeatClock()
 
 
 async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
@@ -2098,6 +2126,9 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     pending_streams = _optional_nonneg_int((sync_stats or {}).get("pending_streams"))
     pending_bytes = _optional_nonneg_int(trust.get("pending_outbox_bytes"))
 
+    from factorix.application.replication.external_export import owner_export_proof
+
+    export_proof = await owner_export_proof(session, local_tenant, as_uuid(profile["installation_id"]), trust)
     axes = {
         "link_health": "ONLINE",
         "runtime_health": {"acquisition_ok": acq_ok, "ingestion_ok": ing_ok},
@@ -2110,7 +2141,8 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             "quarantined": None,
             "oldest_pending_s": max(0.0, (now - oldest_pending).total_seconds()) if oldest_pending is not None else None,
         },
-        "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0)},
+        "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0),
+                            "external_export": export_proof},
         "data_freshness": {
             "good_signals": int((fresh_stats or {}).get("good_cnt") or 0),
             "stale_or_bad_signals": int((fresh_stats or {}).get("bad_cnt") or 0),
@@ -2132,17 +2164,31 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         "effective_paused": eff_p,
         "axes": axes,
     }
+    body["alarm_journal_v1"]=True
+    peer_generation = (str(trust["id"]), int(trust.get("key_version") or 0))
+    body["software_version"] = SOFTWARE_VERSION
+    timing: tuple[float, datetime] | None = None
+
+    def stamp_clock() -> None:
+        nonlocal timing
+        timing = monotonic(), utcnow()
+        axes["metadata_health"]["clock"] = _heartbeat_clock.evidence(peer_generation, timing[1])
+
     status_code, hb_body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]),
         "/api/v1/replication/heartbeat",
         method="POST",
         json_body=body,
+        before_send=stamp_clock,
         headers={"Authorization": f"Bearer {token}"},
         expected_fingerprint=str(trust["peer_tls_fingerprint"]),
         timeout_s=5.0,
     )
     if status_code == 200:
         now = utcnow()
+        if timing is not None:
+            started, sent = timing
+            _heartbeat_clock.record(peer_generation, sent, started, now, hb_body.get("server_time"))
         # EDGE-016: Center updates ONLY `center_paused`; NEVER overwrites Edge admin's `local_paused`!
         desired_paused = bool(hb_body.get("desired_paused"))
         new_eff = local_p or desired_paused or sec_p
@@ -2196,6 +2242,14 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             session, local_tenant=local_tenant, origin=as_uuid(profile["installation_id"]),
             trust=trust, token=token, heartbeat=hb_body,
         )
+        if not new_eff and not hb_body.get("pending_rotation"):
+            from factorix.application.fleet.transfer import Work
+
+            model_proof=export_proof if hb_body.get("model_evaluations_v1") is True else None
+            checkpoint=hb_body.get("alarm_checkpoint")
+            if model_proof or isinstance(checkpoint,dict):
+                session.info["fx_optional_peer_transfer"]=Work(local_tenant,trust["id"],trust["key_version"],model_proof,
+                                                              checkpoint if isinstance(checkpoint,dict) else None)
         return True
     return False
 

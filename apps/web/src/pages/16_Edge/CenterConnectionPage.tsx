@@ -1,3 +1,4 @@
+import { useReplicationAccess } from './useReplicationAccess';
 import { centerLink } from './centerLink';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
@@ -50,6 +51,7 @@ const DEFAULT_SCOPE: ExportScope = {
 };
 
 export const CenterConnectionPage: React.FC = () => {
+  const { manageSync, rename } = useReplicationAccess();
   const navigate = useNavigate();
   const { profile, saveSettings, capabilities } = useInstallation();
 
@@ -333,17 +335,19 @@ export const CenterConnectionPage: React.FC = () => {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<Edit2 className="w-3.5 h-3.5" />}
-              onClick={() => {
-                setEditName(profile?.display_name || '');
-                setEditOpen(true);
-              }}
-            >
-              Rename
-            </Button>
+            {rename && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Edit2 className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setEditName(profile?.display_name || '');
+                  setEditOpen(true);
+                }}
+              >
+                Rename
+              </Button>
+            )}
             {(profile?.tls_fingerprint || status?.tls_fingerprint) && (
               <Button
                 variant="secondary"
@@ -379,36 +383,40 @@ export const CenterConnectionPage: React.FC = () => {
         <Card className="p-6 space-y-4">
           <h3 className="text-[15px] font-bold text-[#111B37]">Not paired to a Center</h3>
           <p className="text-[13px] text-[#657794]">
-            This Edge can continue collecting, storing, and visualizing data without a Center. When ready, choose a pairing mode below.
+            This Edge can continue collecting, storing, and visualizing data without a Center.{manageSync && ' When ready, choose a pairing mode below.'}
           </p>
           {status?.active_invite && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-800 flex items-center justify-between gap-2">
               <span>An active pairing invite is open until {new Date(status.active_invite.expires_at).toLocaleTimeString()}.</span>
-              <Button variant="secondary" size="sm" onClick={() => void handleRevokeInvite()} disabled={invitePending}>
-                Revoke code
+              {manageSync && (
+                <Button variant="secondary" size="sm" onClick={() => void handleRevokeInvite()} disabled={invitePending}>
+                  Revoke code
+                </Button>
+              )}
+            </div>
+          )}
+          {manageSync && (
+            <div className="flex flex-wrap gap-3">
+              <Button
+                variant="primary"
+                icon={<KeyRound className="w-4 h-4" />}
+                onClick={() => {
+                  preparePairingScope();
+                  setInvite(null);
+                  setAllowOpen(true);
+                }}
+              >
+                Allow pairing
+              </Button>
+              <Button
+                variant="secondary"
+                icon={<Link2 className="w-4 h-4" />}
+                onClick={() => { preparePairingScope(); setConnectOpen(true); }}
+              >
+                Connect to Center
               </Button>
             </div>
           )}
-          <div className="flex flex-wrap gap-3">
-            <Button
-              variant="primary"
-              icon={<KeyRound className="w-4 h-4" />}
-              onClick={() => {
-                preparePairingScope();
-                setInvite(null);
-                setAllowOpen(true);
-              }}
-            >
-              Allow pairing
-            </Button>
-            <Button
-              variant="secondary"
-              icon={<Link2 className="w-4 h-4" />}
-              onClick={() => { preparePairingScope(); setConnectOpen(true); }}
-            >
-              Connect to Center
-            </Button>
-          </div>
         </Card>
       ) : (
         <Card className="p-6 space-y-4">
@@ -425,34 +433,36 @@ export const CenterConnectionPage: React.FC = () => {
                   : 'Waiting for first heartbeat'}
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" size="sm" onClick={() => void handleTest()} disabled={actionPending}>
-                Test Connection
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => void handlePushCatalog()} disabled={actionPending}>
-                Sync Catalog Now
-              </Button>
-              <Button variant="secondary" size="sm" onClick={openSharing}>
-                Edit sharing
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                onClick={() => void handlePauseToggle()}
-                disabled={actionPending}
-              >
-                {status.local_paused ? 'Resume local sync' : 'Pause local sync'}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<Unlink className="w-3.5 h-3.5 text-red-600" />}
-                onClick={() => setDisconnectOpen(true)}
-              >
-                Disconnect
-              </Button>
-            </div>
+            {manageSync && (
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" onClick={() => void handleTest()} disabled={actionPending}>
+                  Test Connection
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => void handlePushCatalog()} disabled={actionPending}>
+                  Sync Catalog Now
+                </Button>
+                <Button variant="secondary" size="sm" onClick={openSharing}>
+                  Edit sharing
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  onClick={() => void handlePauseToggle()}
+                  disabled={actionPending}
+                >
+                  {status.local_paused ? 'Resume local sync' : 'Pause local sync'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Unlink className="w-3.5 h-3.5 text-red-600" />}
+                  onClick={() => setDisconnectOpen(true)}
+                >
+                  Disconnect
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#E3EAF3] text-[12px]">
@@ -479,7 +489,7 @@ export const CenterConnectionPage: React.FC = () => {
       )}
 
       {/* Rename Modal */}
-      {editOpen && (
+      {rename && editOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
@@ -511,7 +521,7 @@ export const CenterConnectionPage: React.FC = () => {
       )}
 
       {/* Allow Pairing Dialog (Edge LAN Invite) */}
-      {allowOpen && (
+      {manageSync && allowOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="allow-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
@@ -566,7 +576,7 @@ export const CenterConnectionPage: React.FC = () => {
       )}
 
       {/* Connect to Center Dialog (Alternate Flow) */}
-      {connectOpen && (
+      {manageSync && connectOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="connect-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
@@ -618,7 +628,7 @@ export const CenterConnectionPage: React.FC = () => {
       )}
 
       {/* Edit Sharing Scope Modal */}
-      {sharingOpen && (
+      {manageSync && sharingOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="edit-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
@@ -639,7 +649,7 @@ export const CenterConnectionPage: React.FC = () => {
         </ModalPortal>
       )}
 
-      {disconnectOpen && (
+      {manageSync && disconnectOpen && (
         <ConfirmDialog
           isOpen={disconnectOpen}
           title="Disconnect from Center?"

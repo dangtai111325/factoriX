@@ -152,6 +152,7 @@ class BoundedDirtyBuffer:
         self.overflow = False
         self.coalesced = 0
         self.old_ignored = 0
+        self._trace_replace: Callable[[DirtyEntry, LiveSample], None] | None = None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -186,6 +187,8 @@ class BoundedDirtyBuffer:
             if version < existing.version:
                 self.old_ignored += 1
                 return False
+            if self._trace_replace is not None:
+                self._trace_replace(existing, sample)
             self._entries[key] = DirtyEntry(
                 key=key,
                 sample=sample,
@@ -1311,6 +1314,30 @@ class EdgeLiveSender:
         self._rng = rng or random.Random()
         self.stats = LiveSenderStats()
         self._dirty_ready = asyncio.Event()
+        if live_trace.ENABLED:
+            self._trace_tenant: str | None = None
+            self._trace_state: _SessionState | None = None
+            self._trace_sending: set[tuple[DirtyKey, OrderingVersion]] = set()
+            self.dirty._trace_replace = self._trace_replacement
+
+    def _trace_replacement(self, previous: DirtyEntry, replacement: LiveSample) -> None:
+        # Pending means no send is active for this version in the current session.
+        # It says nothing about a previous session or eventual delivery.
+        try:
+            if self._trace_tenant is None:
+                return
+            key = (previous.key, previous.version)
+            state = self._trace_state
+            if state is None:
+                status = "UNKNOWN"
+            elif key in self._trace_sending or key in state.in_flight_versions:
+                status = "IN_FLIGHT"
+            else:
+                status = "PENDING"
+            live_trace.replaced(self._trace_tenant, previous.sample, replacement, status)
+        except Exception:
+            # Opt-in diagnostics must never affect dirty-map behavior.
+            return
 
     def mark_dirty(
         self,
@@ -1374,6 +1401,17 @@ class EdgeLiveSender:
 
     async def run_session(self, ws: Any, context: EdgeLiveContext) -> None:
         """Run one authenticated WSS session until stopped or resync/error is required."""
+        if not live_trace.ENABLED:
+            return await self._run_session(ws, context)
+        self._trace_tenant = context.tenant_id
+        try:
+            return await self._run_session(ws, context)
+        finally:
+            self._trace_tenant = None
+            self._trace_state = None
+            self._trace_sending.clear()
+
+    async def _run_session(self, ws: Any, context: EdgeLiveContext) -> None:
         default_limits = LiveProtocolLimits()
         hello = Hello(
             catalog_rev=int(context.catalog_rev),
@@ -1404,6 +1442,8 @@ class EdgeLiveSender:
             next_context_check=now + max(self.config.scope_revalidate_s, 0.0),
             next_reconcile=now + max(self.config.reconcile_interval_s, 0.0),
         )
+        if live_trace.ENABLED:
+            self._trace_state = state
         self.stats.successful_handshakes += 1
         _prune_dirty_for_context(self.dirty, context, self.stats)
         context_fingerprint = _context_fingerprint(context)
@@ -1595,7 +1635,15 @@ class EdgeLiveSender:
             if frame is None:
                 break
             message, encoded, _chosen, versions, dirty_keys = frame
-            await self._send_encoded(ws, message, state.limits, encoded=encoded, trace_tenant=context.tenant_id)
+            if live_trace.ENABLED:
+                sending = set(versions.items())
+                self._trace_sending.update(sending)
+                try:
+                    await self._send_encoded(ws, message, state.limits, encoded=encoded, trace_tenant=context.tenant_id)
+                finally:
+                    self._trace_sending.difference_update(sending)
+            else:
+                await self._send_encoded(ws, message, state.limits, encoded=encoded, trace_tenant=context.tenant_id)
             state.frame_seq = message.frame_seq
             state.credits_items = max(0, state.credits_items - len(message.items))
             state.credits_bytes = max(0, state.credits_bytes - len(encoded))

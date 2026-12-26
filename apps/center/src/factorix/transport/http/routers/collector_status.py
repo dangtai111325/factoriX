@@ -116,7 +116,7 @@ async def edges(principal: dict[str, Any] = Depends(admin), session: AsyncSessio
             "report_state": report.state,
             "delayed_connections": len(delayed),
             "delivery_lag_ms": max_lag_ms,
-            "software_version": str(r.get("software_version") or "1.0.0"),
+            "software_version": str(r.get("software_version") or "").strip() or "Unknown",
             "outbox_pending": int(r.get("spool_pending") or 0),
             "queues": {},
             "config_state": "IN_SYNC",

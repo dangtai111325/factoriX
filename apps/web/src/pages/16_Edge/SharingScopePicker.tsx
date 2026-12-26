@@ -1,3 +1,4 @@
+import { PickerResults, SearchField } from '../../components/common/SearchPicker';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Button } from '../../components/common/Button';
 import type { ExportScope } from '../../features/edge';
@@ -49,15 +50,8 @@ function DenyList({ options, selectedIds, label, singular, disabled, onToggle }:
         {unseen > 0 ? ` · ${unseen} unavailable (rules retained)` : ''}
       </p>
       <label htmlFor={searchId} className="block text-[12px] font-semibold text-[#334568]">Search {label.toLowerCase()}</label>
-      <input
-        id={searchId}
-        type="search"
-        className="fx-input w-full"
-        placeholder="Name, key, code, path or ID"
-        value={query}
-        onChange={(e) => { setQuery(e.target.value); setPage(0); }}
-        onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
-      />
+      <SearchField id={searchId} label={'Search ' + label.toLowerCase()} placeholder="Name, key, code, path or ID"
+        value={query} onChange={value => { setQuery(value); setPage(0); }} />
       <label className="flex items-center gap-2 text-[12px] text-[#334568] cursor-pointer">
         <input type="checkbox" checked={deniedOnly} onChange={(e) => { setDeniedOnly(e.target.checked); setPage(0); }} />
         Show denied only
@@ -65,29 +59,15 @@ function DenyList({ options, selectedIds, label, singular, disabled, onToggle }:
       <div className="text-[11px] text-[#657794]" aria-live="polite">
         Showing {view.first}–{view.last} of {view.matched} matching {label.toLowerCase()} ({options.length} total)
       </div>
-      <div className="max-h-52 overflow-y-auto rounded-lg border border-[#E3EAF3] divide-y divide-[#E3EAF3]">
-        {view.rows.length === 0 ? (
-          <p className="p-3 text-[12px] text-[#657794]">{options.length ? 'No matching entries.' : `No local ${label.toLowerCase()} available.`}</p>
-        ) : view.rows.map((option) => (
-          <label key={option.id} className="flex items-start gap-2.5 px-3 py-2 hover:bg-[#F8FAFC] cursor-pointer">
-            <input
-              type="checkbox"
-              className="mt-1 shrink-0"
-              checked={selected.has(option.id)}
-              onChange={() => onToggle(option.id)}
-            />
-            <span className="min-w-0">
-              <span className="block text-[12px] font-medium text-[#111B37] break-words">Deny: {option.label}</span>
-              <span className="block text-[10px] text-[#657794] break-all">{option.pathCode ? `${option.pathCode} · ` : ''}ID: {option.id}</span>
-            </span>
-          </label>
-        ))}
-      </div>
-      <div className="flex items-center justify-between gap-2">
-        <Button type="button" variant="secondary" size="sm" aria-label={`Previous ${singular} page`} onClick={() => setPage(view.pageIndex - 1)} disabled={view.pageIndex === 0}>Previous</Button>
-        <span className="text-[11px] text-[#657794]">Page {view.pageIndex + 1} of {view.pageCount}</span>
-        <Button type="button" variant="secondary" size="sm" aria-label={`Next ${singular} page`} onClick={() => setPage(view.pageIndex + 1)} disabled={view.pageIndex + 1 >= view.pageCount}>Next</Button>
-      </div>
+      <PickerResults rows={view.rows} rowKey={option => option.id} page={view.pageIndex} pageCount={view.pageCount}
+        onPage={setPage} name={singular} empty={options.length ? 'No matching entries.' : 'No local ' + label.toLowerCase() + ' available.'}
+        render={option => <label className="flex items-start gap-2.5 px-3 py-2 hover:bg-[#F8FAFC] cursor-pointer">
+          <input type="checkbox" className="mt-1 shrink-0" checked={selected.has(option.id)} onChange={() => onToggle(option.id)} />
+          <span className="min-w-0">
+            <span className="block text-[12px] font-medium text-[#111B37] break-words">Deny: {option.label}</span>
+            <span className="block text-[10px] text-[#657794] break-all">{option.pathCode ? option.pathCode + ' · ' : ''}ID: {option.id}</span>
+          </span>
+        </label>} />
     </fieldset>
   );
 }

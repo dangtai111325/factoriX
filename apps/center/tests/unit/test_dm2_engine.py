@@ -296,9 +296,11 @@ async def test_write_samples_sql_is_batched(monkeypatch: pytest.MonkeyPatch) -> 
     rows = [{"group_id": uuid4(), "tenant_id": TENANT, "body": "{}", "sampled_at": T0, "errors_json": "[]", "error_count": 0} for _ in range(3)]
     await E.write_samples(object(), rows)  # type: ignore[arg-type]
     await E.prune_snapshots(object(), [r["group_id"] for r in rows])  # type: ignore[arg-type]
-    assert len(statements) == 3
+    assert len(statements) == 4
     assert "ON CONFLICT (group_id) DO UPDATE" in statements[0] and "INSERT INTO model_snapshots" in statements[1]
-    assert "DELETE FROM model_snapshots" in statements[2] and "OFFSET :keep" in statements[2]
+    assert "DELETE FROM integration_model_receipts" in statements[2]
+    assert "unnest(CAST(:ids AS uuid[]))" in statements[2] and "OFFSET :keep" in statements[2]
+    assert "DELETE FROM model_snapshots" in statements[3] and "OFFSET :keep" in statements[3]
 
 
 def test_hub_coalesces_model_bodies_per_group() -> None:

@@ -1,6 +1,6 @@
 # FactoriX Demo V1 — build, cài và phát hành bộ cài
 
-Bản online mới là mốc đầu tiên hỗ trợ OTA trên Linux và Windows x64. Đối chiếu SHA-256, mã commit và `capabilities.ota` trong manifest. Bộ cài cũ cùng số phiên bản (`ef5e46b`, SHA-256 `882a020ea551d781ac83590ff40c0482cf0622cfd35bcabb515078d6942f0020`) không có Agent. Giữ đúng ZIP cũ nếu cần Repair. Dùng [runbook OTA](ota-release.md) để phân phối, theo dõi hạn ký và phục hồi.
+Dòng bộ cài online có Agent hỗ trợ OTA trên Linux và Windows x64. Đối chiếu SHA-256, mã commit và `capabilities.ota` trong manifest. Bộ cài cũ cùng số phiên bản (`ef5e46b`, SHA-256 `882a020ea551d781ac83590ff40c0482cf0622cfd35bcabb515078d6942f0020`) không có Agent. Giữ đúng ZIP cũ nếu cần Repair. Dùng [runbook OTA](ota-release.md) để phân phối, theo dõi hạn ký và phục hồi.
 
 ## 1. Chuẩn bị máy build và laptop một lần
 
@@ -8,17 +8,25 @@ Bản online mới là mốc đầu tiên hỗ trợ OTA trên Linux và Windows
 - Windows dùng Python native trong `%LOCALAPPDATA%\FactoriXRelease\python\Scripts\python.exe` và snapshot đã xác minh của runtime `tools/release/`, `.vscode/tasks.json` cùng payload contract cần thiết, tải từ `git archive` của repo VPS. Mở `FactoriX-Build-Installer.code-workspace` trong thư mục snapshot bằng **VS Code local**, không mở bản mirror source local. Giữ thông tin SHA của snapshot trong hồ sơ bàn giao. Nếu hợp đồng gọi CLI đổi thì tạo snapshot từ SHA mới, không sửa bằng tay thư mục tool. Build ứng dụng thường không cần refresh launcher: phần đóng gói VPS lấy source đã chọn, không build source từ snapshot Windows.
 - Không cần khóa ký, PAT GHCR, TUF hoặc Pages để build/verify. Chạy Docker Desktop trên laptop (Linux containers) khi cài/kiểm thử artifact, không phải khi build VPS.
 
+### Khi Windows dừng ở StartingDatabases
+
+Nếu Docker đã tạo container nhưng chưa có sự kiện start, đối chiếu thời gian và trạng thái theo đúng project. Xác minh Docker có chạy được một container tối giản, không mạng, từ image có sẵn trước khi quy lỗi cho database. Không tăng timeout hay xóa volume để bỏ qua lỗi. Khi Windows cho phép gán Job Object, launcher hủy cả CLI và tiến trình Compose con cùng nhóm nếu quá hạn. Thao tác phía daemon có thể còn tiếp diễn. Đối chiếu journal và tài nguyên thực trước khi tiếp tục. Chỉ khởi động lại Docker sau khi đánh giá tác động tới các ứng dụng khác.
+
 ## 2. Build và kiểm tra
+
+Bản nguồn v1.1.0 dùng Alembic head `0040_output_policy`. Đối chiếu head với `infrastructure/distribution/clean-state-allowlist.json` và `release/manifest.json`. Kiểm tra các phiên bản package và lockfile trong `tests/distribution/test_distribution_contracts.py`. CI kiểm hai launcher trên cùng nguồn bằng `apps/bootstrap/Dockerfile.builder`. Kết quả build launcher và kiểm thử Windows ACL bằng fixture là bằng chứng kỹ thuật riêng, chưa đủ điều kiện nghiệm thu bộ cài trên hai hệ điều hành.
+
+Bộ cài mới cần được kiểm trên instance trống. Với instance cũ có schema khác, lập kế hoạch migration và kiểm thử restore riêng trước khi cập nhật. Giữ bản ZIP gốc để Repair hoặc Resume.
 
 1. Phát triển, commit và kiểm thử theo [workflow mặc định](../rules/workflow.md) trên VPS. Chọn SemVer **chưa dùng**, bảo đảm worktree nguồn đúng. `HEAD` là HEAD VPS lúc bắt đầu; có thể chọn SHA đầy đủ (40 hex), trường hợp release chính thức là SHA đã merge lên default. Luồng thường từ chối cùng phiên bản khác SHA; chỉ luồng rebuild tường minh bên dưới mới thay được gói qualified tại VPS.
 2. Từ VS Code local: **Tasks: Run Task → FactoriX: Build Installer** → nhập ref và version. Build frontend/backend và cả hai launcher từ cùng source, tạo gói online, chạy nghiệm thu Linux, tải gói về laptop và kiểm phiên bản, SHA, checksum/report trước khi xuất. Task tương đương từ terminal Windows, trong thư mục snapshot:
 
    ```powershell
    $python = Join-Path $env:LOCALAPPDATA 'FactoriXRelease\python\Scripts\python.exe'
-   & $python -B -E -s -m tools.release.owner build --ref HEAD --version 1.0.1
+   & $python -B -E -s -m tools.release.owner build --ref HEAD --version 1.1.0
    ```
 
-   `--export-dir` nhận thư mục tuyệt đối khác để thử, nếu bỏ qua xuất vào `Desktop\FactoriX\releases`. VS Code Remote-SSH hoặc `python3 -B -m tools.release build --ref HEAD --version 1.0.1 --platform linux/amd64 --package online` chỉ tạo bản chuẩn trên VPS; không tự xuất về laptop nếu không gọi owner launcher từ Windows.
+   `--export-dir` nhận thư mục tuyệt đối khác để thử, nếu bỏ qua xuất vào `Desktop\FactoriX\releases`. VS Code Remote-SSH hoặc `python3 -B -m tools.release build --ref HEAD --version 1.1.0 --platform linux/amd64 --package online` chỉ tạo bản chuẩn trên VPS; không tự xuất về laptop nếu không gọi owner launcher từ Windows.
 3. Mỗi version có hai tên `FactoriX-IIoT-Platform-<version>-windows-x64.zip` và `FactoriX-IIoT-Platform-<version>-linux-x64.zip`, mỗi tên có `.sha256`, thêm `-build.json` và `-install.md`. Hai ZIP là hai bản sao độc lập **cùng bytes** của gói chuẩn có cả Windows EXE và Linux launcher; giống SHA-256 là đúng. Không giải nén rồi đóng ZIP lại. `build.json` ghi SHA commit, version, launcher và kích thước; báo cáo build giữ tại `%LOCALAPPDATA%\FactoriXRelease-work\receipts`, stdout/stderr build ở thư mục `logs` cùng cha. Bản qualified trên VPS nằm ở `/srv/dangtai/iiot-platform/releases/qualified/<version>/`, ngoài Git.
 4. **FactoriX: Verify Installer** kiểm manifest và toàn bộ nội dung. Có thể tự đối chiếu SHA-256 bằng `Get-FileHash -Algorithm SHA256` hoặc `sha256sum -c` với tệp đi kèm lấy từ nguồn đã tin cậy. Checksum không thay Authenticode hoặc chữ ký OTA. Build đạt không có nghĩa Windows runtime/GUI đã đạt.
 5. **Linux** chạy nghiệm thu tự động trên đúng ZIP. Kiểm từng gate trong `acceptance-report.json`. Không triển khai ứng dụng khác cùng lúc vì quá trình này đối chiếu danh sách tài nguyên Docker trước và sau.

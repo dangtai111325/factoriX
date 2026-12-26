@@ -4,9 +4,18 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 
 Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn hình](thao-tac-web-console.md) để tra nút, menu, phím tắt, bộ lọc và trạng thái. Khi cấu hình hoặc sửa lỗi, xem [biểu mẫu, kiểm tra và xác nhận](cau-hinh-va-van-hanh.md).
 
-**Bộ cài:** tải [v1.0.0 Demo Preview](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0) từ Releases của repo FactoriX. Kiểm tra SHA-256 trước khi giải nén; các tệp GitHub tự tạo tên Source code không phải bộ cài. Xem phạm vi nghiệm thu tại [trang chính](../README.md#tải-bộ-cài--v100-demo-preview).
+**Bộ cài:** tải [Demo Preview mới nhất đã phát hành](https://github.com/dangtai111325/factoriX/releases/latest) từ Releases của repo FactoriX. Kiểm tra SHA-256 trước khi giải nén; các tệp GitHub tự tạo tên Source code không phải bộ cài. Xem phạm vi nghiệm thu tại [trang chính](../README.md#tải-bộ-cài--demo-preview).
+
+## Bắt đầu với 1.1.0
+
+1. Đối chiếu phiên bản, checksum và hệ điều hành theo [hướng dẫn cài](#online-install). Nếu máy đang dùng 1.0.0, giữ lại bộ cài cũ. Agent từ chối bản cập nhật khác schema. Không gắn trực tiếp dữ liệu cũ vào một lần cài mới.
+2. Chọn vai trò mỗi máy và làm theo [quy trình ghép Edge với Center](#7-edge-và-center). Kiểm tra chất lượng tín hiệu tại Edge, quyền đồng bộ và nguồn hiển thị trên Center trước khi tạo báo cáo.
+3. Trong [Web Console](thao-tac-web-console.md), mở **Signals**, chọn điểm rồi bấm **View in graph**. Kiểm tra cả nhãn nguồn và tài sản nếu hai nhà máy dùng cùng tên tín hiệu. Trên Center, vào **System Health** để kiểm tra riêng dữ liệu nhận từ Edge.
+4. Để cấp dữ liệu ra bên ngoài, đọc [hướng dẫn tích hợp](tich-hop-du-lieu.md). Xác minh bằng dữ liệu thử và thu hồi quyền thử khi đã xong.
 
 ## Mục lục
+
+- [Đọc dữ liệu, cấp quyền ứng dụng, chuyển sự kiện và đối soát báo cáo](tich-hop-du-lieu.md)
 
 - [0. Quickstart từ hệ thống trống](#0-quickstart-từ-hệ-thống-trống)
 - [1. Kiến trúc và Overview](#1-kiến-trúc-và-overview)
@@ -173,7 +182,7 @@ Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá tr�
 1. Vào `Data Models`, tạo model. Ở **`Basics`** đặt tên, mô tả và tài nguyên/ngữ cảnh phù hợp. Chọn một máy vừa có Signal để thử nhanh.
 2. Ở **`Body`**, xây cấu trúc trường, đặt tên, kiểu và đơn vị. Với một field nhiệt độ, gắn trực tiếp tín hiệu hoặc khai báo rule tính giá trị; giữ đúng kiểu mà widget/recorder cần.
 3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[AA10-01].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
-4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Mục `Outputs` hiển thị `Coming soon`; không dùng mục này để cấu hình xuất MQTT/REST.
+4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Để chuyển kết quả, mở [Integrations](tich-hop-du-lieu.md) và kiểm tra quyền của từng trường đầu ra.
 5. Dùng `Duplicate` để tạo bản sao, hoặc `Duplicate to resources…` để tái sử dụng model cho nhiều tài nguyên. Kiểm tra nguồn tham chiếu đã được ánh xạ đúng cho từng tài nguyên; tài nguyên thiếu tín hiệu tương ứng phải được cấu hình trước.
 
 ![Danh sách Data Models](images/14-models-list.png)
@@ -339,7 +348,9 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 - Schema v2 là strict: runtime cũ hơn có thể từ chối khi ghi/validate document đã dùng `custom_symbols`, `custom_symbol_id`, `display_binding_ids` hay `anchor_geometry`. Vì vậy không rollback riêng backend hoặc frontend sau khi đã có document dùng trường mới; cần giữ runtime hiểu schema mới, hoặc khôi phục revision trước tính năng qua quy trình được hỗ trợ.
 - Ở chế độ xem, chọn biến dashboard, khoảng thời gian và tốc độ làm mới; `Kiosk` dành cho màn hình giám sát. Chọn `Ad Hoc Trend`, `View data` hoặc toàn màn hình widget khi menu loại widget đó có hỗ trợ.
 
-### Từ điển đầy đủ 49 Loại Widget (8 nhóm)
+<a id="từ-điển-đầy-đủ-49-loại-widget-8-nhóm"></a>
+
+### Từ điển đầy đủ 50 loại widget (8 nhóm)
 
 | Nhóm | Mã `type` | Tên hiển thị | Mô tả chức năng chính |
 | :--- | :--- | :--- | :--- |
@@ -349,7 +360,8 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 | | `bullet` | Bullet indicator | Thước Bullet hiển thị giá trị thực, vạch mục tiêu và dải định tính |
 | | `range_indicator` | Range & deviation | Giá trị hiện tại đặt trong dải vận hành cho phép và điểm mục tiêu |
 | | `value_grid` | Value grid | Lưới thẻ số liệu gọn nhẹ cho nhiều nguồn không đồng nhất |
-| **Status (1)** | `status` | Status | Đèn/nhãn trạng thái ánh xạ giá trị sang nhãn chữ và màu sắc |
+| **Status (2)** | `status` | Status | Đèn/nhãn trạng thái ánh xạ giá trị sang nhãn chữ và màu sắc |
+| | `alarm_summary` | Alarm summary | Đếm sự cố đang hoạt động và cần xử lý trong phạm vi được xem. Không cần gán tín hiệu. |
 | **Trend (6)** | `timeseries` | Time series | Đồ thị đường/vùng/bậc/cột tối đa 20 chuỗi từ Historian |
 | | `state_timeline` | State timeline | Dải màu trạng thái theo thời gian, mỗi chuỗi 1 hàng |
 | | `sparkline_matrix` | Sparkline matrix | Bảng gọn có đồ thị sparkline nội tuyến và giá trị mới nhất |
@@ -413,6 +425,8 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 
 Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
 
+Xem [cách kiểm tra liên kết Edge và Center](kiem-tra-lien-ket-edge-center.md) để phân biệt trạng thái kết nối, độ mới của dữ liệu và tiến độ bù lịch sử.
+
 **Edge** thu thập tại cơ sở và vận hành ngay cả khi chưa ghép. **Center** quản lý Fleet và nhận dữ liệu được cho phép từ một hoặc nhiều Edge. Quickstart nội bộ không yêu cầu ghép nối. Ảnh 30–33 là **một Edge chưa ghép**; không minh họa Fleet trên Center hoặc chứng minh luồng hai node.
 
 ```mermaid
@@ -431,9 +445,11 @@ sequenceDiagram
 
 ### Ghép nối và chọn phạm vi
 
-1. Kiểm tra mỗi node chạy đúng vai trò. Tại Edge, mở `Center Connection` để xem trạng thái ghép và thông tin cần cho quy trình pairing. Chỉ trao đổi pairing code qua kênh quản trị được phép; không đưa code vào ảnh hay tài liệu.
-2. Tại Center, mở `Edge Instances` và `Add Edge`. Probe địa chỉ Edge: nhập host và cổng (UI mặc định `8080`, backend mặc định `8443`). Với cổng `8080`, Center đọc `/api/v1/replication/identity` qua HTTP để khám phá `advertised_endpoint`, rồi **luôn** probe HTTPS (thường `:8443`) để lấy fingerprint SHA-256 thật. Đối chiếu fingerprint qua kênh tin cậy trước khi xác nhận; không chấp nhận fingerprint khác kỳ vọng để đi tiếp.
-3. Hoàn tất yêu cầu ghép với thông tin xác thực và mount/phạm vi được duyệt. Đối chiếu đúng node trên cả hai đầu, heartbeat, catalog tài sản và nguồn mẫu ở Center. Có heartbeat không đồng nghĩa đã nhận đủ lịch sử.
+1. Đăng nhập đúng vai trò trên từng máy. Tại Edge, kiểm tra **Signals** có giá trị mới và chất lượng tốt. Mở **Center Connection → Allow pairing**, chọn các tài sản hoặc tín hiệu cần loại khỏi phạm vi chia sẻ rồi bấm **Generate pairing code**. Mã dùng một lần, có hiệu lực 10 phút. Chỉ chuyển mã qua kênh quản trị tin cậy. Không ghi mã vào ảnh hoặc biên bản.
+2. Tại Center, mở **Edge Instances → Add Edge**. Nhập địa chỉ Edge mà Center truy cập được. Mở **Advanced Settings (TLS Port & Center URL)** để kiểm tra cổng và URL HTTPS mà Edge có thể dùng để gọi về Center. Không dùng địa chỉ loopback của máy quản trị để ghép hai máy ở xa nhau.
+3. Bấm **Test Connection**. Với cổng mặc định trên giao diện là 8080, Center khám phá địa chỉ được Edge công bố qua HTTP, sau đó kiểm tra danh tính qua HTTPS, thường ở cổng 8443. Với cổng TLS tùy chỉnh, dùng cổng thực tế được công bố. Chọn **Continue to Trust Verification**, đối chiếu dấu vân tay SHA-256 với Edge qua kênh tin cậy. Dừng lại nếu có sai khác.
+4. Xác nhận dấu vân tay, nhập mã ghép rồi chọn **Connect Edge**. Xem trước vị trí gắn nhánh và dùng **Attach & Finish**. Nếu bước gắn chưa hoàn tất, kiểm tra liên kết đã tạo trong **Edge Instances** trước khi thử lại. Lặp riêng cho từng Edge với mã của chính máy đó.
+5. Mở **Signals** tại Center. Chọn đúng Edge, so tên tài sản, thời điểm thu, chất lượng và giá trị với nguồn. Dùng **View in graph** để kiểm tra nhánh khi hai máy có tên điểm giống nhau. Kiểm tra quyền chia sẻ và chính sách lưu trước khi đối chiếu lịch sử. Xem [cách gắn hai nhà máy vào cùng một khu vực](van-hanh-edge-center.md) và [phân biệt heartbeat, Live và History](kiem-tra-lien-ket-edge-center.md).
 
 ![Center Connection trên Edge chưa ghép](images/30-edge-center-connection.png)
 

@@ -229,6 +229,27 @@ export async function listModels(): Promise<ModelListItem[]> {
   return items(await api<unknown>(BASE)).map(normListItem);
 }
 
+export type ModelQuery = { q: string; machine: string; state: string; page: number };
+export const MODEL_PAGE_SIZE = 50;
+export const initialModelQuery: ModelQuery = { q: '', machine: '', state: '', page: 0 };
+export async function getModelPage(query: ModelQuery, signal?: AbortSignal) {
+  const params = new URLSearchParams({ q: query.q, state: query.state, machine: query.machine,
+    offset: String(query.page * MODEL_PAGE_SIZE), limit: String(MODEL_PAGE_SIZE) });
+  const data = await api<{items: Raw[]; offset: number; total: number; matched: number; running: number; machines: string[]}>(
+    BASE + '?' + params, { signal });
+  return { ...data, items: data.items.map(normListItem) };
+}
+
+export async function matchingModels(query: ModelQuery, signal?: AbortSignal) {
+  const all = new Map<string, ModelListItem>();
+  for (let page = 0; ; page++) {
+    const view = await getModelPage({ ...query, page }, signal);
+    view.items.forEach(item => all.set(item.id, item));
+    if (view.offset + view.items.length >= view.matched || !view.items.length) break;
+  }
+  return [...all.values()];
+}
+
 export async function getModel(id: string): Promise<ModelDetail> {
   return normDetail(await api<Raw>(`${BASE}/${encodeURIComponent(id)}`));
 }
@@ -246,6 +267,10 @@ export async function createModel(body: ModelWrite & { state?: ModelState }, sig
 
 export async function updateModel(id: string, version: number, body: ModelWrite, signal?: AbortSignal): Promise<ModelDetail> {
   return normDetail(await api<Raw>(`${BASE}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ ...body, version }), signal }));
+}
+
+export async function archiveModel(id: string, version: number): Promise<void> {
+  await api(`${BASE}/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({ version }) });
 }
 
 export async function deleteModel(id: string, version?: number): Promise<void> {

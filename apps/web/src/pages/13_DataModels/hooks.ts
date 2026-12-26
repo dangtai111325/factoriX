@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../store/AppContext';
 import { subscribeModels, subscribeSignals, useStreamStatus } from '../../lib/liveStream';
 import { useCatalogSync } from '../../lib/catalogSync';
-import { errorText, getCatalog, getLatest, getLatestValues, isNotFound, listModels, normErrors, previewSpec, validateSpec } from './api';
+import { errorText, getCatalog, getLatest, getLatestValues, isNotFound, getModelPage, type ModelQuery, normErrors, previewSpec, validateSpec } from './api';
 import { CatalogIndex, indexCatalog } from './rules';
 import type { ApiSpec, Catalog, FieldError, LatestBody, ModelListItem, PreviewResult, ValidateResult } from './types';
 import type { SignalItem } from '../../types';
@@ -48,7 +48,9 @@ function useVisibleDocument(): boolean {
 
 // ------------------------------------------------------------------ list
 
-export function useModelList() {
+export function useModelList(query: ModelQuery) {
+  const [pageInfo, setPageInfo] = useState({ offset: 0, total: 0, matched: 0, running: 0, machines: [] as string[] });
+  const active = useRef<AbortController | null>(null);
   const [models, setModelsState] = useState<ModelListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
@@ -64,10 +66,15 @@ export function useModelList() {
   const reload = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     const seq = ++seqRef.current;
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    if (!quiet) setModelsState([]);
     try {
-      const data = await listModels();
+      const data = await getModelPage(query, controller.signal);
       if (seq === seqRef.current) {
-        setModelsState(data);
+        setModelsState(data.items);
+        setPageInfo({ offset:data.offset,total:data.total,matched:data.matched,running:data.running,machines:data.machines });
         setError(null);
         setLoaded(true);
       }
@@ -80,9 +87,10 @@ export function useModelList() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [query]);
   useEffect(() => {
     void reload();
+    return () => { seqRef.current++; active.current?.abort(); };
   }, [reload]);
   // Background refresh for counters / last sample time (bodies are live per card).
   useEffect(() => {
@@ -90,7 +98,7 @@ export function useModelList() {
     const t = window.setInterval(() => void reload(true), 15000);
     return () => window.clearInterval(t);
   }, [reload, visible]);
-  return { models, setModels, loading, loaded, error, reload };
+  return { models, setModels, loading, loaded, error, reload, pageInfo };
 }
 
 // ------------------------------------------------------------------ catalog

@@ -4,6 +4,8 @@ import { BrowserRouter } from 'react-router-dom';
 import { AuthProvider } from './features/auth';
 import { InstallationProvider } from './features/installation';
 import { App } from './App';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import './index.css';
 import { loadFirstRunHandoff } from './features/installation/firstRun';
 

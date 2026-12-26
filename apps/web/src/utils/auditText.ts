@@ -111,6 +111,40 @@ const EVENTS: Record<string, Verb> = {
   STORAGE_DESIGN_RESUMED: { verb: 'resumed recording on storage object', noun: '', tone: 'success' },
   STORAGE_DESIGN_ARCHIVED: { verb: 'archived storage object', noun: '', tone: 'warning' },
   STORAGE_DESIGN_RESTORED: { verb: 'restored storage object', noun: '', tone: 'success' },
+  // Integration management.
+  INTEGRATION_APPLICATION_CREATED: { verb: 'created', noun: 'integration application' },
+  INTEGRATION_APPLICATION_STATE: { verb: 'changed the state of', noun: 'integration application' },
+  INTEGRATION_SCOPE_UPDATED: { verb: 'updated the access scope of', noun: 'integration application' },
+  INTEGRATION_KEY_ISSUED: { verb: 'issued a key for', noun: 'integration application' },
+  INTEGRATION_KEY_ROTATED: { verb: 'rotated the key for', noun: 'integration application' },
+  INTEGRATION_KEY_REVOKED: { verb: 'revoked the key for', noun: 'integration application', tone: 'warning' },
+  INTEGRATION_PUBLICATION_CHANGED: { verb: 'changed publication settings for', noun: 'model field' },
+  INTEGRATION_EXPORT_CHANGED: { verb: 'changed export consent for', noun: 'the selected source' },
+  INTEGRATION_OUTPUT_CREATED: { verb: 'created', noun: 'integration output' },
+  INTEGRATION_OUTPUT_STATE: { verb: 'changed the state of', noun: 'integration output' },
+  INTEGRATION_OUTPUT_DUPLICATED: { verb: 'duplicated', noun: 'integration output' },
+  INTEGRATION_OUTPUT_SECRET_ROTATED: { verb: 'rotated the secret for', noun: 'integration output' },
+  INTEGRATION_OUTPUT_TEST: { verb: 'tested', noun: 'integration output' },
+  INTEGRATION_DELIVERY_REPLAY: { verb: 'requested a delivery replay for', noun: 'integration output' },
+  ALARM_RULE_CREATED: { verb: 'created', noun: 'alarm rule' },
+  ALARM_RULE_UPDATED: { verb: 'updated', noun: 'alarm rule' },
+  ALARM_ACKNOWLEDGED: { verb: 'acknowledged', noun: 'alarm incident' },
+  REPORT_DEFINITION_SAVED: { verb: 'saved a report definition', noun: '' },
+  REPORT_QUEUED: { verb: 'queued a report', noun: '' },
+  REPORT_CANCELLED: { verb: 'cancelled a report', noun: '', tone: 'warning' },
+  REPORT_DOWNLOADED: { verb: 'downloaded a report', noun: '' },
+  REPORT_SCHEDULE_CAUGHT_UP: { verb: 'caught up a report schedule', noun: '', system: true },
+  REPORT_SCHEDULE_SKIPPED: { verb: 'skipped a report schedule occurrence', noun: '', system: true, tone: 'warning' },
+  SYSTEM_DIAGNOSTICS_DOWNLOADED: { verb: 'downloaded system diagnostics', noun: '' },
+  STREAM_ACCESS_DENIED: { verb: 'denied stream access', noun: '', system: true, tone: 'warning' },
+  AUTH_PASSWORD_CHANGED: { verb: 'changed a password', noun: '' },
+  USER_CREATED: { verb: 'created', noun: 'user account' },
+  USER_DISABLED: { verb: 'disabled', noun: 'user account', tone: 'warning' },
+  USER_ENABLED: { verb: 'enabled', noun: 'user account' },
+  USER_PASSWORD_RESET: { verb: 'reset the password for', noun: 'user account' },
+  USER_ROLE_CHANGED: { verb: 'changed the role of', noun: 'user account' },
+  USER_UPDATED: { verb: 'updated', noun: 'user account' },
+  USER_UPDATE_DENIED: { verb: 'could not update a user account', noun: '', tone: 'warning' },
   // Edge / fleet replication.
   EDGE_CONNECTED_TO_CENTER: { verb: 'connected this Edge to Center', noun: '' },
   EDGE_DISCONNECTED: { verb: 'disconnected this Edge from Center', noun: '', tone: 'warning' },
@@ -142,6 +176,10 @@ const EVENTS: Record<string, Verb> = {
 
 /** Events whose sentence never names a target (the entity is the account, a job or an unnamed record). */
 const NO_TARGET = new Set([
+  'SYSTEM_DIAGNOSTICS_DOWNLOADED',
+  'STREAM_ACCESS_DENIED',
+  'AUTH_PASSWORD_CHANGED',
+  'USER_UPDATE_DENIED',
   'AUTH_LOGIN',
   'ADMIN_BOOTSTRAP',
   'AUTH_RESET_REQUESTED',
@@ -193,173 +231,8 @@ function clean(value: string): string {
   return value.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
-/**
- * Nouns an unmapped audit code can name. An event the Center adds later still reads like a
- * sentence ("archived a dashboard") instead of echoing its raw code.
- */
-const ENTITY_NOUNS: Record<string, string> = {
-  DATA_MODEL: 'data model',
-  MODEL_TEMPLATE: 'data model template',
-  MODEL: 'model',
-  OUTPUT_GROUP: 'data model',
-  STORAGE_DESIGN: 'storage object',
-  STORAGE_OBJECT: 'storage object',
-  STORAGE: 'storage',
-  RESOURCE_TYPE: 'resource type',
-  TYPE: 'resource type',
-  RESOURCE: 'resource',
-  SITE: 'site',
-  SIGNAL: 'signal',
-  CONNECTION: 'connection',
-  DASHBOARD: 'dashboard',
-  TEMPLATE: 'template',
-  FLEET: 'Edge node',
-  EDGE: 'Edge node',
-  ADMIN: 'administrator',
-  USER: 'administrator',
-  REPORT: 'report',
-  ALARM: 'alarm rule',
-  BACKFILL: 'backfill job',
-  PAIRING_CODE: 'pairing code',
-  RETENTION: 'retention policy',
-  INSTALLATION: 'installation',
-  CAPABILITY: 'permission',
-  POLICY: 'policy',
-};
-
-/** Action tokens looked for inside an unmapped code, so the entity name can be read off it. */
-const ACTION_TOKENS = new Set([
-  'CREATE',
-  'CREATED',
-  'UPDATE',
-  'UPDATED',
-  'DELETE',
-  'DELETED',
-  'ARCHIVE',
-  'ARCHIVED',
-  'RESTORE',
-  'RESTORED',
-  'MOVE',
-  'MOVED',
-  'PAUSE',
-  'PAUSED',
-  'RESUME',
-  'RESUMED',
-  'PUBLISH',
-  'PUBLISHED',
-  'UNPUBLISH',
-  'UNPUBLISHED',
-  'DUPLICATE',
-  'DUPLICATED',
-  'SAVE',
-  'SAVED',
-  'APPLY',
-  'APPLIED',
-  'ENABLE',
-  'ENABLED',
-  'DISABLE',
-  'DISABLED',
-  'REVOKE',
-  'REVOKED',
-  'ROTATE',
-  'ROTATED',
-  'ATTACH',
-  'ATTACHED',
-  'DETACH',
-  'DETACHED',
-  'ASSIGN',
-  'ASSIGNED',
-  'GRANT',
-  'GRANTED',
-  'EXPORT',
-  'EXPORTED',
-  'IMPORT',
-  'IMPORTED',
-  'START',
-  'STARTED',
-  'STOP',
-  'STOPPED',
-  'CANCEL',
-  'CANCELLED',
-  'RETRY',
-  'RESET',
-  'TEST',
-  'TESTED',
-  'RUN',
-  'SET',
-  'RENAME',
-  'RENAMED',
-  'CONNECT',
-  'CONNECTED',
-  'DISCONNECT',
-  'DISCONNECTED',
-  'LINK',
-  'UNLINK',
-  'INITIATE',
-  'INITIATED',
-  'COPY',
-  'CLONE',
-  'CLONED',
-  'VALIDATE',
-  'VALIDATED',
-  'APPROVE',
-  'APPROVED',
-  'REJECT',
-  'REJECTED',
-]);
-
-const IRREGULAR_VERBS: Record<string, string> = {
-  run: 'ran',
-  set: 'set',
-  put: 'put',
-  reset: 'reset',
-  send: 'sent',
-  build: 'built',
-  make: 'made',
-  read: 'read',
-  bind: 'bound',
-  sync: 'synced',
-  undo: 'undid',
-};
-
-/** Past tense of an action word ("archive" -> "archived", "apply" -> "applied"). */
-function pastTense(word: string): string {
-  const key = clean(word).toLowerCase();
-  if (!key) return 'changed';
-  if (IRREGULAR_VERBS[key]) return IRREGULAR_VERBS[key];
-  if (key.endsWith('e')) return `${key}d`;
-  if (/[^aeiou]y$/.test(key)) return `${key.slice(0, -1)}ied`;
-  return `${key}ed`;
-}
-
 function article(noun: string): string {
   return /^[aeiou]/i.test(noun) ? 'an' : 'a';
-}
-
-function humanNoun(code: string): string {
-  return ENTITY_NOUNS[code] ?? humanize(code);
-}
-
-/**
- * Sentence for a code the EVENTS table does not name: the action token becomes a past-tense verb and
- * the leading tokens name the object, e.g. `DASHBOARD_ARCHIVE` -> "archived a dashboard".
- */
-function describeUnknownEvent(eventType: string, target: string): string {
-  const tokens = eventType.split('_').filter(Boolean);
-  if (tokens.length === 0) return target ? `changed ${target}` : 'made a change';
-  const actionIndex = tokens.findIndex((token) => ACTION_TOKENS.has(token));
-  const withTarget = (verb: string, entity: string) =>
-    entity ? `${verb} ${entity}${target ? ` ${target}` : ''}` : target ? `${verb} ${target}` : verb;
-  if (actionIndex === -1) {
-    const verb = pastTense(tokens[0]);
-    const entity = tokens.length > 1 ? humanize(tokens.slice(1).join(' ')) : '';
-    return withTarget(verb, entity);
-  }
-  const verb = pastTense(tokens[actionIndex]);
-  const entityCode = tokens.slice(0, actionIndex).join('_');
-  const entity = entityCode ? humanNoun(entityCode) : '';
-  if (!entity) return withTarget(verb, '');
-  return target ? `${verb} ${entity} ${target}` : `${verb} ${article(entity)} ${entity}`;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -458,7 +331,8 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
   if (!spec && eventType.startsWith('SIGNAL_BULK_')) {
     const action = str(after.action || eventType.slice('SIGNAL_BULK_'.length)).toLowerCase();
     const count = countOf(after.count ?? after.updated ?? after.ids ?? after.signal_ids);
-    const verb = BULK_VERB[action] || pastTense(action);
+    const verb = BULK_VERB[action];
+    if (!verb) return { actor, action: 'performed an unrecognized action', tone };
     const amount = count > 0 ? plural(count, 'signal', 'signals') : 'several signals';
     return {
       actor,
@@ -468,8 +342,8 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
   }
 
   if (!spec) {
-    // Unknown event type: the code is still turned into a sentence, e.g. 'calibrated sensor Line 1'.
-    return { actor, action: describeUnknownEvent(eventType, target), tone };
+    // Unknown codes carry no reliable action semantics.
+    return { actor, action: 'performed an unrecognized action', tone };
   }
 
   if (eventType === 'MODEL_TEMPLATE_APPLY') {

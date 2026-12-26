@@ -440,3 +440,27 @@ async def test_full_two_node_lan_pairing_wrong_code_lockout_and_revoke(monkeypat
         assert all(t["state"] == "REVOKED" for t in center.trust)
     finally:
         set_test_requester(None)
+
+
+async def test_peer_clock_stamp_runs_on_dispatch_after_target_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FACTORIX_ALLOW_LOOPBACK_PEERS", "1")
+    body = {}
+    observed = []
+
+    def stamp():
+        observed.append("stamp")
+        body["clock"] = "sent"
+
+    async def requester(base, path, **kwargs):
+        observed.append(kwargs["json_body"]["clock"])
+        return 200, {}, "a" * 64
+
+    set_test_requester(requester)
+    try:
+        with pytest.raises(AppError):
+            await fetch_peer_json("http://127.0.0.1", "/clock", json_body=body, before_send=stamp)
+        assert not observed
+        await fetch_peer_json("https://127.0.0.1:8443", "/clock", method="POST", json_body=body, before_send=stamp)
+        assert observed == ["stamp", "sent"]
+    finally:
+        set_test_requester(None)

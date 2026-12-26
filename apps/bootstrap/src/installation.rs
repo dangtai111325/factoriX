@@ -441,6 +441,14 @@ pub fn manage(
             Ok(instance_view(&i))
         }
         "start" | "restart" | "repair" | "resume" => {
+            // Reject mismatched media before changing the journal or stopping a running app.
+            // run_setup checks again immediately before importing the images.
+            if let Some(package) = package {
+                ensure!(
+                    package.fingerprint()? == i.plan.package_sha256,
+                    "Repair and resume require the exact original release package"
+                );
+            }
             if action == "restart" {
                 lifecycle::stop(d, &i, &j)?;
             }
@@ -768,6 +776,43 @@ mod tests {
                 .unwrap()
                 .id
         }
+    }
+
+    #[test]
+    fn wrong_recovery_media_preserves_installation_and_journal() -> Result<()> {
+        let (_media, package) = verification::online_installer_tests::recovery_media()?;
+        for (action, state) in [("repair", "COMPLETE"), ("resume", "FAILED")] {
+            let mut fixture = TestInstall::new()?;
+            let manifest_file = fixture.root.join("release-manifest.json");
+            let mut manifest: Manifest = registry::read_json(&manifest_file)?;
+            manifest.version = "1.0.0".into();
+            manifest.alembic_head = "0030_outbox_dispatch".into();
+            registry::write_json(&manifest_file, &manifest)?;
+            fixture.installation.release_version = manifest.version;
+            fixture.installation.manifest_sha256 = verification::hash(&manifest_file)?;
+            let installation_file = fixture.root.join("installation.json");
+            registry::write_json(&installation_file, &fixture.installation)?;
+            fixture.journal.state = state.into();
+            fixture.save_journal()?;
+
+            let journal_file = fixture.root.join("journal.json");
+            let before = (fs::read(&installation_file)?, fs::read(&journal_file)?);
+            let (docker, mock) = fixture.docker();
+            let error = manage(
+                &docker,
+                &fixture.registry,
+                fixture.id,
+                action,
+                Some(&package),
+                None,
+                false,
+            )
+            .expect_err("new release media must not change an existing installation");
+            assert!(error.to_string().contains("exact original release package"));
+            assert_eq!(before, (fs::read(installation_file)?, fs::read(journal_file)?));
+            assert!(mock.calls.lock().unwrap().iter().all(|call| call[0] == "info"));
+        }
+        Ok(())
     }
 
     #[test]

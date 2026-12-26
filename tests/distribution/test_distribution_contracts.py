@@ -8,6 +8,7 @@ installation is created, started, stopped or removed.
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -126,6 +128,24 @@ def test_defaults_fit_the_configuration_schema() -> None:
     assert defaults["access_mode"] in properties["access_mode"]["enum"]
     assert defaults["restart_policy"] in properties["restart_policy"]["enum"]
     assert defaults["access_mode"] == "local_only", "the shipped default must stay local-only"
+
+
+def test_project_versions_and_lockfiles_agree() -> None:
+    bootstrap = ROOT / "apps/bootstrap"
+    version = tomllib.loads((bootstrap / "Cargo.toml").read_text())["package"]["version"]
+    lock = tomllib.loads((bootstrap / "Cargo.lock").read_text())
+    assert [item["version"] for item in lock["package"] if item["name"] == "factorixctl"] == [version]
+    for name in ("center", "acquisition"):
+        project = tomllib.loads((ROOT / "apps" / name / "pyproject.toml").read_text())
+        assert project["project"]["version"] == version
+    console = ast.parse((ROOT / "apps/center/src/factorix/transport/app.py").read_text(encoding="utf-8"))
+    fallback = next(node.value for node in console.body if isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "_CONSOLE_VERSION")
+    assert ast.literal_eval(fallback) == version
+    web = ROOT / "apps/web"
+    assert json.loads((web / "package.json").read_text())["version"] == version
+    npm = json.loads((web / "package-lock.json").read_text())
+    assert npm["version"] == npm["packages"][""]["version"] == version
 
 
 def test_clean_state_baseline_matches_the_shipped_migration_head() -> None:

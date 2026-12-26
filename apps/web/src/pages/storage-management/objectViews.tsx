@@ -248,9 +248,9 @@ export const TagsTable: React.FC<{ tags: { name: string; td_type?: string; lengt
     </div>
   );
 
-export const BindingsList: React.FC<{ subtable: TDSubtable }> = ({ subtable }) => {
+export const BindingsList: React.FC<{ subtable: TDSubtable; writable?: boolean }> = ({ subtable, writable }) => {
   const list = subtable.bindings || [];
-  if (list.length === 0) return <EmptyState dashed title="No binding">Nothing is recorded into this subtable yet. Edit it to bind a Signal or a Data Model field.</EmptyState>;
+  if (list.length === 0) return <EmptyState dashed title="No binding">Nothing is recorded into this subtable yet.{writable && ' Edit it to bind a Signal or a Data Model field.'}</EmptyState>;
   return (
     <div className="border border-[#E3EAF3] rounded-lg overflow-x-auto">
       <table className="fx-table">

@@ -33,6 +33,9 @@ from factorix.application.replication import (
 )
 from factorix.application.fleet.endpoint_policy import DEFAULT_READ_TIMEOUT_S
 from factorix.application.replication.delivery import MAX_BATCH_BYTES
+from factorix.application.alarms.replication import Frame as AlarmFrame, PATH as ALARM_PATH, receive as receive_alarms
+from factorix.application.replication.model_evaluations import ModelFrame, PATH as MODEL_FRAME_PATH, receive as receive_model_frame
+from factorix.application.replication.export_withdrawal import WITHDRAW_PATH, Withdrawal, block_on_center
 from factorix.application.replication.policy import get_edge_policy
 from factorix.modules.common import parse_uuid
 from factorix.platform.errors import AppError
@@ -78,6 +81,17 @@ async def replication_pair_complete(
     return res
 
 
+@router.post(WITHDRAW_PATH)
+async def replication_withdraw_export(
+    body: Withdrawal,
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session, scope="function"),
+) -> dict[str, Any]:
+    result = await block_on_center(session, peer, body)
+    await _commit_now(session)
+    return result
+
+
 @router.post("/api/v1/replication/heartbeat")
 async def replication_heartbeat(
     body: dict[str, Any],
@@ -85,6 +99,24 @@ async def replication_heartbeat(
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await handle_heartbeat(session, peer, body)
+
+
+@router.post(ALARM_PATH)
+async def replication_alarm_journal(body:AlarmFrame,peer:dict[str,Any]=Depends(_machine_peer),
+                                   session:AsyncSession=Depends(db_session,scope="function")):
+    result=await receive_alarms(session,peer,body)
+    await _commit_now(session)
+    return result
+
+
+@router.post(MODEL_FRAME_PATH)
+async def replication_model_evaluations(
+    body: ModelFrame, peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session, scope="function"),
+) -> dict[str, Any]:
+    result = await receive_model_frame(session, peer, body)
+    await _commit_now(session)
+    return result
 
 
 @router.post("/api/v1/replication/catalog/snapshot")

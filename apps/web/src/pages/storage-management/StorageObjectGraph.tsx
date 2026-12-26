@@ -1078,7 +1078,7 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
       {rawRfNodes.length === 0 && !loading && !isLayouting && (
         <div className="absolute inset-0 z-10 flex items-center justify-center p-6 pointer-events-none">
           <EmptyState title={search ? 'Nothing matches the search' : 'No user databases yet'} className="pointer-events-auto max-w-md">
-            {search ? 'Try another name or show system storage.' : 'Create a user database for Managed recording, or show system storage to inspect Operational History.'}
+            {search ? 'Try another name or show system storage.' : 'Show system storage to inspect Operational History.'}
           </EmptyState>
         </div>
       )}

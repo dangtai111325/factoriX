@@ -14,6 +14,8 @@ import threading
 
 import pytest
 
+from windows_acl_fixture import current_sid, set_owner_only
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -35,25 +37,6 @@ INITIAL_FILES = (
 pytestmark = pytest.mark.skipif(
     os.name != "nt", reason="Native Windows TUF initialization requires Windows"
 )
-
-
-def current_sid() -> str:
-    output = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True)
-    sid = output.strip().rsplit(",", 1)[-1].strip().strip('"')
-    assert sid.startswith("S-1-"), "unexpected whoami SID format"
-    return sid
-
-
-def set_owner_only(path: Path, is_dir: bool) -> None:
-    icacls = shutil.which("icacls")
-    assert icacls, "icacls is required for task-owned ACL fixture setup"
-    grant = f"*{current_sid()}:(OI)(CI)F" if is_dir else f"*{current_sid()}:F"
-    subprocess.run(
-        [icacls, str(path), "/inheritance:r", "/grant:r", grant, "/Q"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
 
 
 def private_dir(path: Path) -> Path:

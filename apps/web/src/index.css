@@ -3,15 +3,15 @@
 @tailwind utilities;
 
 :root {
-  --fx-primary: #EF1B24;
-  --fx-primary-hover: #D9141D;
+  --fx-primary: #D9141D;
+  --fx-primary-hover: #C7111A;
   --fx-primary-active: #C7111A;
   --fx-primary-tint: #FFF0F1;
   --fx-primary-tint-light: #FFF7F8;
   --fx-ink: #111B37;
   --fx-body: #334568;
-  --fx-muted: #657794;
-  --fx-placeholder: #94A3B8;
+  --fx-muted: #596B85;
+  --fx-placeholder: #5C6F8A;
   --fx-surface: #FFFFFF;
   --fx-app-bg: #F6F8FC;
   --fx-bg-soft: #F9FAFD;
@@ -36,8 +36,8 @@
   --fx-radius-card: 12px;
   --fx-radius-lg: 16px;
   --fx-shadow-card: 0 3px 16px rgba(24,44,75,0.04);
-  --fx-font-ui: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --fx-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  --fx-font-ui: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --fx-font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Consolas, monospace;
   color-scheme: light;
 }
 
@@ -259,6 +259,18 @@ html:has([aria-modal='true']) {
   color: #2A82E7;
 }
 
+/* Form captions match the connection editor. Entered values keep their own weight. */
+.fx-field-label {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.fx-field-label .fx-input {
+  font-weight: 400;
+}
+
 .fx-input {
   min-height: 36px;
   width: 100%;
@@ -266,7 +278,7 @@ html:has([aria-modal='true']) {
   color: var(--fx-ink);
   background: #ffffff;
   border: 1px solid var(--fx-border-strong);
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 13px;
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
@@ -275,6 +287,11 @@ html:has([aria-modal='true']) {
   outline: none;
   border-color: var(--fx-info);
   box-shadow: 0 0 0 3px rgba(42, 130, 231, 0.15);
+}
+
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid #1D63BD;
+  outline-offset: 2px;
 }
 
 .fx-input::placeholder {
@@ -377,3 +394,8 @@ button:disabled[class*='bg-blue-6'] {
     transition: none;
   }
 }
+
+/* Shared form control sizes. */
+.fx-input.fx-control-compact { min-height: 32px; }
+.fx-input.fx-control-large { min-height: 40px; }
+.fx-choice { accent-color: #D9141D; }

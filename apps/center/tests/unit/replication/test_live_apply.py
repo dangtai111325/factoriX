@@ -35,7 +35,7 @@ def test_legacy_cutover_does_not_compare_durable_sequence_or_clock():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["allow", "deny", "wrong-scope", "wrong-epoch", "obsolete-catalog", "denied-model-field"])
+@pytest.mark.parametrize("case", ["allow", "deny", "wrong-scope", "wrong-epoch", "obsolete-catalog", "denied-model-field", "unbound-model"])
 async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, case):
     from unittest.mock import AsyncMock
     from uuid import uuid4
@@ -54,6 +54,9 @@ async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, c
                  export_scope_json=export)
     source = dict(origin_id=source_id, center_id=mapped_id, mapped_resource_id=resource,
                   data_type="float64", unit="t/h")
+    if case == "unbound-model":
+        source["mapped_resource_id"] = None
+        sample = replace(sample, source_kind="model", value={"measurement": 1})
     resource_row = dict(center_id=resource, origin_id=resource_origin, mapped_parent_id=None)
     fetch_one = AsyncMock(side_effect=[state, None, {"current_epoch": 5 if case == "wrong-epoch" else 4}])
     fetch_all = AsyncMock(side_effect=[[source], [resource_row]])
@@ -63,6 +66,8 @@ async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, c
                 peer_trust_id=uuid4(), key_version=3)
     args = dict(peer=peer, catalog_rev=16 if case == "obsolete-catalog" else 17, policy_rev=1,
                 samples=[sample], resource_ids=[str(uuid4() if case == "wrong-scope" else resource_origin)])
+    if case == "unbound-model":
+        args["resource_ids"] = []  # ALL must still reject a delta outside snapshot scope.
     if case == "allow":
         assert await live_apply.authorize_live_samples(None, **args) == [(mapped_id, sample, "float64", "t/h")]
         mapping_sql = fetch_all.await_args_list[0].args[1]
@@ -72,6 +77,7 @@ async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, c
         with pytest.raises(AppError) as exc:
             await live_apply.authorize_live_samples(None, **args)
         assert exc.value.code == {
+            "unbound-model": "LIVE_SOURCE_NOT_AUTHORIZED",
             "deny": "LIVE_SOURCE_NOT_AUTHORIZED", "wrong-scope": "LIVE_SOURCE_NOT_AUTHORIZED",
             "wrong-epoch": "LIVE_EPOCH_CHANGED", "obsolete-catalog": "LIVE_CATALOG_POLICY_CHANGED",
             "denied-model-field": "LIVE_MODEL_FIELD_NOT_AUTHORIZED",

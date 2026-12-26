@@ -1,3 +1,4 @@
+import { useReplicationAccess } from './useReplicationAccess';
 import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
 import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
@@ -58,6 +59,7 @@ function isSyncTab(value: string | null): value is SyncTab {
 }
 
 export const SynchronizationPage: React.FC = () => {
+  const { manageFleet, manageSync } = useReplicationAccess();
   const navigate = useNavigate();
   const { profile } = useInstallation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -246,7 +248,7 @@ export const SynchronizationPage: React.FC = () => {
   const selector = bfScope ? backfillSelector(bfScope, bfSelected) : null;
   const availableKeys = new Set(bfOptions.map(sourceKey));
   const missingSelection = sourceCatalog && !sourceCatalog.error && bfSelected.some((s) => !availableKeys.has(sourceKey(s)));
-  const canSubmitBackfill = backfillReady && !loading && (!isCenter || !!bfOriginId) && selector !== null &&
+  const canSubmitBackfill = manageSync && backfillReady && !loading && (!isCenter || !!bfOriginId) && selector !== null &&
     (bfScope === 'all' || (!!sourceCatalog && !sourceCatalog.error && !missingSelection));
 
   const query = canSubmitBackfill && status && selector
@@ -378,9 +380,11 @@ export const SynchronizationPage: React.FC = () => {
           <h1 className="fx-page-title">Synchronization</h1>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
-            Run Sync Now
-          </Button>
+          {manageSync && (
+            <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
+              Run Sync Now
+            </Button>
+          )}
           <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => { clearPreview(); reloadBfCatalog((revision) => revision + 1); void load(); }} disabled={loading || busy}>
             Refresh
           </Button>
@@ -436,21 +440,23 @@ export const SynchronizationPage: React.FC = () => {
                   </div>
                   <p className="text-[12px] text-[#657794] font-mono mt-0.5">{status.center?.endpoint}</p>
                 </div>
-                <div className="flex gap-2">
-                  <Button variant="primary" size="sm" onClick={() => void handlePushCatalog()} disabled={busy || status.effective_paused || status.paused}>
-                    Push Catalog Snapshot
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    aria-label={status.local_paused ? 'Resume' : 'Pause'}
-                    icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                    onClick={() => void handleEdgePauseToggle()}
-                    disabled={busy}
-                  >
-                    {status.local_paused ? 'Resume' : 'Pause'}
-                  </Button>
-                </div>
+                {manageSync && (
+                  <div className="flex gap-2">
+                    <Button variant="primary" size="sm" onClick={() => void handlePushCatalog()} disabled={busy || status.effective_paused || status.paused}>
+                      Push Catalog Snapshot
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      aria-label={status.local_paused ? 'Resume' : 'Pause'}
+                      icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                      onClick={() => void handleEdgePauseToggle()}
+                      disabled={busy}
+                    >
+                      {status.local_paused ? 'Resume' : 'Pause'}
+                    </Button>
+                  </div>
+                )}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E3EAF3] text-[12px]">
                 <div><span className="text-[#657794]">Scope mode:</span> <strong>{status.export_scope?.mode || 'ALL'}</strong></div>
@@ -493,7 +499,7 @@ export const SynchronizationPage: React.FC = () => {
                       <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Default Mode</label>
                       <select
                         aria-label="Default policy mode"
-                        disabled={busy || loading}
+                        disabled={!manageFleet || busy || loading}
                         value={draftMode}
                         onChange={(e) => { policyDirty.current = true; setDraftMode(e.target.value as PolicyMode); }}
                         className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
@@ -503,12 +509,14 @@ export const SynchronizationPage: React.FC = () => {
                         <option value="FULL_HISTORY">FULL_HISTORY</option>
                       </select>
                     </div>
-                    <Button variant="primary" size="sm" icon={<Save className="w-3.5 h-3.5" />} onClick={() => void handleSavePolicy()} disabled={busy || loading || (draftMode === policy.default_mode && JSON.stringify(draftRules) === JSON.stringify(policy.rules || []))}>
-                      Save Policy
-                    </Button>
+                    {manageFleet && (
+                      <Button variant="primary" size="sm" icon={<Save className="w-3.5 h-3.5" />} onClick={() => void handleSavePolicy()} disabled={busy || loading || (draftMode === policy.default_mode && JSON.stringify(draftRules) === JSON.stringify(policy.rules || []))}>
+                        Save Policy
+                      </Button>
+                    )}
                   </div>
 
-                  <PolicyOverrides key={selectedEdgeId} fleetId={selectedEdgeId} origin={policy.origin_installation_id}
+                  <PolicyOverrides readOnly={!manageFleet} key={selectedEdgeId} fleetId={selectedEdgeId} origin={policy.origin_installation_id}
                     rules={draftRules} setRules={(rules) => { policyDirty.current = true; setDraftRules(rules); }} busy={busy || loading} />
                 </div>
               ) : loading ? (
@@ -615,171 +623,173 @@ export const SynchronizationPage: React.FC = () => {
         </div>
       ) : tab === 'backfill' ? (
         <div className="space-y-4">
-          <Card className="p-5 space-y-4">
-            <h2 className="text-[15px] font-bold text-[#111B37]">New Backfill Job</h2>
-            <form onSubmit={(e) => void handleCreateBackfill(e)} className="space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {isCenter && (
+          {manageSync && (
+            <Card className="p-5 space-y-4">
+              <h2 className="text-[15px] font-bold text-[#111B37]">New Backfill Job</h2>
+              <form onSubmit={(e) => void handleCreateBackfill(e)} className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {isCenter && (
+                    <div>
+                      <label htmlFor="bf-origin" className="block text-[12px] font-semibold text-[#465772] mb-1">Origin Edge</label>
+                      <select id="bf-origin" value={bfOriginId} onChange={(e) => { setNotice(null); resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
+                        {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
+                        {(status?.edges || []).map((ed) => (
+                          <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{queueOrigin(status, ed.origin_installation_id)}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
-                    <label htmlFor="bf-origin" className="block text-[12px] font-semibold text-[#465772] mb-1">Origin Edge</label>
-                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { setNotice(null); resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
-                      {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
-                      {(status?.edges || []).map((ed) => (
-                        <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{queueOrigin(status, ed.origin_installation_id)}</option>
+                    <label htmlFor="bf-mode" className="block text-[12px] font-semibold text-[#465772] mb-1">History representation</label>
+                    <select
+                      id="bf-mode"
+                      value={bfHistoryMode}
+                      onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfHistoryMode(e.target.value as BackfillMode); }}
+                      className="fx-input w-full"
+                      disabled={busy}
+                    >
+                      <option value="signal_operational">Signal operational history</option>
+                      <option value="signal_recorded">Signal managed history</option>
+                      <option value="model_snapshot">Data Model snapshots</option>
+                      <option value="model_recorded">Recorded Model Fields</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="bf-scope" className="block text-[12px] font-semibold text-[#465772] mb-1">Source scope</label>
+                    <select id="bf-scope" value={bfScope} className="fx-input w-full" disabled={busy || (isCenter && !bfOriginId)}
+                      onChange={(e) => { resetBackfillSources(); setBfScope(e.target.value as SourceScope); }}>
+                      <option value="" disabled>Choose source scope</option>
+                      {(['all', ...sourceKinds[bfHistoryMode]] as const).map((scope) => (
+                        <option key={scope} value={scope}>{sourceLabels[scope]}</option>
                       ))}
                     </select>
                   </div>
-                )}
-                <div>
-                  <label htmlFor="bf-mode" className="block text-[12px] font-semibold text-[#465772] mb-1">History representation</label>
-                  <select
-                    id="bf-mode"
-                    value={bfHistoryMode}
-                    onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfHistoryMode(e.target.value as BackfillMode); }}
-                    className="fx-input w-full"
-                    disabled={busy}
-                  >
-                    <option value="signal_operational">Signal operational history</option>
-                    <option value="signal_recorded">Signal managed history</option>
-                    <option value="model_snapshot">Data Model snapshots</option>
-                    <option value="model_recorded">Recorded Model Fields</option>
-                  </select>
                 </div>
-                <div>
-                  <label htmlFor="bf-scope" className="block text-[12px] font-semibold text-[#465772] mb-1">Source scope</label>
-                  <select id="bf-scope" value={bfScope} className="fx-input w-full" disabled={busy || (isCenter && !bfOriginId)}
-                    onChange={(e) => { resetBackfillSources(); setBfScope(e.target.value as SourceScope); }}>
-                    <option value="" disabled>Choose source scope</option>
-                    {(['all', ...sourceKinds[bfHistoryMode]] as const).map((scope) => (
-                      <option key={scope} value={scope}>{sourceLabels[scope]}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              {bfScope && bfScope !== 'all' && (!isCenter || bfOriginId) && (
-                <fieldset className="min-w-0 space-y-2 rounded-lg border border-[#E3EAF3] p-3" disabled={busy}>
-                  <legend className="px-1 text-[13px] font-semibold text-[#111B37]">Select {sourceLabels[bfScope].toLowerCase()}</legend>
-                  <p className="text-[12px] text-[#465772]">
-                    {bfScope === 'resource' ? 'A resource includes only its directly attached signals.' :
-                      bfScope === 'field' && isCenter ? 'The Edge catalog lists model fields. Only fields with a managed recording binding can be replayed.' :
-                      'Choose one or more sources.'}
-                  </p>
-                  {missingSelection && (
-                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      <p role="alert">Selected sources are no longer available. Clear the selection and choose again.</p>
-                      <Button type="button" variant="secondary" size="sm" onClick={() => { clearPreview(); setBfSelected([]); }}>Clear selection</Button>
-                    </div>
-                  )}
-                  {!sourceCatalog ? <p role="status" className="text-[12px]">Loading sources…</p> : sourceCatalog.error ? (
-                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      <p role="alert">{sourceCatalog.error}</p>
-                      <Button type="button" variant="secondary" size="sm" onClick={() => reloadBfCatalog((revision) => revision + 1)}>Retry</Button>
-                    </div>
-                  ) : !bfOptions.length ? <p role="status" className="text-[12px]">No sources found in this catalog.</p> : (
-                    <>
-                      <div className="flex flex-wrap items-end justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <label htmlFor="bf-search" className="block text-[12px] font-semibold text-[#465772] mb-1">Search sources</label>
-                          <input id="bf-search" type="search" className="fx-input w-full" value={bfSearch}
-                            onChange={(e) => setBfSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
-                        </div>
-                        <span role="status" className="text-[12px] text-[#465772]">{bfSelected.length} selected</span>
+                {bfScope && bfScope !== 'all' && (!isCenter || bfOriginId) && (
+                  <fieldset className="min-w-0 space-y-2 rounded-lg border border-[#E3EAF3] p-3" disabled={busy}>
+                    <legend className="px-1 text-[13px] font-semibold text-[#111B37]">Select {sourceLabels[bfScope].toLowerCase()}</legend>
+                    <p className="text-[12px] text-[#465772]">
+                      {bfScope === 'resource' ? 'A resource includes only its directly attached signals.' :
+                        bfScope === 'field' && isCenter ? 'The Edge catalog lists model fields. Only fields with a managed recording binding can be replayed.' :
+                        'Choose one or more sources.'}
+                    </p>
+                    {missingSelection && (
+                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <p role="alert">Selected sources are no longer available. Clear the selection and choose again.</p>
+                        <Button type="button" variant="secondary" size="sm" onClick={() => { clearPreview(); setBfSelected([]); }}>Clear selection</Button>
                       </div>
-                      {options.length ? (
-                        <ul className="max-h-48 overflow-auto" aria-label="Available sources">
-                          {options.map((option) => {
-                            const key = sourceKey(option);
-                            return (
-                              <li key={key}>
-                                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] text-[#111B37] hover:bg-[#F8FAFC] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#0B2545]">
-                                  <input type="checkbox" checked={selectedKeys.has(key)} onChange={(e) => {
-                                    const checked = e.target.checked;
-                                    clearPreview();
-                                    setBfSelected((selected) => checked ? [...selected, option] : selected.filter((item) => sourceKey(item) !== key));
-                                  }} />
-                                  <span className="min-w-0 break-words">{option.label}</span>
-                                </label>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      ) : <p role="status" className="text-[12px]">No sources match your search.</p>}
-                    </>
-                  )}
-                </fieldset>
-              )}
+                    )}
+                    {!sourceCatalog ? <p role="status" className="text-[12px]">Loading sources…</p> : sourceCatalog.error ? (
+                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <p role="alert">{sourceCatalog.error}</p>
+                        <Button type="button" variant="secondary" size="sm" onClick={() => reloadBfCatalog((revision) => revision + 1)}>Retry</Button>
+                      </div>
+                    ) : !bfOptions.length ? <p role="status" className="text-[12px]">No sources found in this catalog.</p> : (
+                      <>
+                        <div className="flex flex-wrap items-end justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <label htmlFor="bf-search" className="block text-[12px] font-semibold text-[#465772] mb-1">Search sources</label>
+                            <input id="bf-search" type="search" className="fx-input w-full" value={bfSearch}
+                              onChange={(e) => setBfSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+                          </div>
+                          <span role="status" className="text-[12px] text-[#465772]">{bfSelected.length} selected</span>
+                        </div>
+                        {options.length ? (
+                          <ul className="max-h-48 overflow-auto" aria-label="Available sources">
+                            {options.map((option) => {
+                              const key = sourceKey(option);
+                              return (
+                                <li key={key}>
+                                  <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] text-[#111B37] hover:bg-[#F8FAFC] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#0B2545]">
+                                    <input type="checkbox" checked={selectedKeys.has(key)} onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      clearPreview();
+                                      setBfSelected((selected) => checked ? [...selected, option] : selected.filter((item) => sourceKey(item) !== key));
+                                    }} />
+                                    <span className="min-w-0 break-words">{option.label}</span>
+                                  </label>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : <p role="status" className="text-[12px]">No sources match your search.</p>}
+                      </>
+                    )}
+                  </fieldset>
+                )}
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                <div>
-                  <label htmlFor="bf-from" className="block text-[12px] font-semibold text-[#465772] mb-1">From (local time)</label>
-                  <input
-                    id="bf-from"
-                    type="datetime-local"
-                    required
-                    disabled={busy}
-                    value={bfFromDate}
-                    onChange={(e) => { clearPreview(); setBfFromDate(e.target.value); }}
-                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="bf-to" className="block text-[12px] font-semibold text-[#465772] mb-1">To (local time)</label>
-                  <input
-                    id="bf-to"
-                    type="datetime-local"
-                    required
-                    disabled={busy}
-                    value={bfToDate}
-                    onChange={(e) => { clearPreview(); setBfToDate(e.target.value); }}
-                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  {previewing ? (
-                    <Button type="button" variant="secondary" size="sm" onClick={clearPreview}>Cancel preview</Button>
-                  ) : (
-                    <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy || !canSubmitBackfill}>
-                      Preview
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label htmlFor="bf-from" className="block text-[12px] font-semibold text-[#465772] mb-1">From (local time)</label>
+                    <input
+                      id="bf-from"
+                      type="datetime-local"
+                      required
+                      disabled={busy}
+                      value={bfFromDate}
+                      onChange={(e) => { clearPreview(); setBfFromDate(e.target.value); }}
+                      className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="bf-to" className="block text-[12px] font-semibold text-[#465772] mb-1">To (local time)</label>
+                    <input
+                      id="bf-to"
+                      type="datetime-local"
+                      required
+                      disabled={busy}
+                      value={bfToDate}
+                      onChange={(e) => { clearPreview(); setBfToDate(e.target.value); }}
+                      className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    {previewing ? (
+                      <Button type="button" variant="secondary" size="sm" onClick={clearPreview}>Cancel preview</Button>
+                    ) : (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy || !canSubmitBackfill}>
+                        Preview
+                      </Button>
+                    )}
+                    <Button type="submit" variant="primary" size="sm" disabled={busy || !canSubmitBackfill}>
+                      Start Backfill
                     </Button>
-                  )}
-                  <Button type="submit" variant="primary" size="sm" disabled={busy || !canSubmitBackfill}>
-                    Start Backfill
-                  </Button>
+                  </div>
                 </div>
-              </div>
-            </form>
+              </form>
 
-            {bfPreview && (
-              <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
-                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. Unknown means no scoped evidence is available; it is not zero or confirmation of complete coverage.</p>}
-                <div>
-                  <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
-                  <div className="font-mono text-[#111B37]">
-                    {bfPreview.local_retained_range.from ? new Date(bfPreview.local_retained_range.from).toLocaleString() : '—'}
-                    {' → '}
-                    {bfPreview.local_retained_range.to ? new Date(bfPreview.local_retained_range.to).toLocaleString() : '—'}
+              {bfPreview && (
+                <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
+                  {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. Unknown means no scoped evidence is available; it is not zero or confirmation of complete coverage.</p>}
+                  <div>
+                    <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
+                    <div className="font-mono text-[#111B37]">
+                      {bfPreview.local_retained_range.from ? new Date(bfPreview.local_retained_range.from).toLocaleString() : '—'}
+                      {' → '}
+                      {bfPreview.local_retained_range.to ? new Date(bfPreview.local_retained_range.to).toLocaleString() : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase text-[#657794]">Already Replicated Range</div>
+                    <div className="font-mono text-[#111B37]">
+                      {bfPreview.already_replicated_range.from ? new Date(bfPreview.already_replicated_range.from).toLocaleString() : '—'}
+                      {' → '}
+                      {bfPreview.already_replicated_range.to ? new Date(bfPreview.already_replicated_range.to).toLocaleString() : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
+                    <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? 'Unknown'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
+                    <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? 'Unknown'}</div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] font-bold uppercase text-[#657794]">Already Replicated Range</div>
-                  <div className="font-mono text-[#111B37]">
-                    {bfPreview.already_replicated_range.from ? new Date(bfPreview.already_replicated_range.from).toLocaleString() : '—'}
-                    {' → '}
-                    {bfPreview.already_replicated_range.to ? new Date(bfPreview.already_replicated_range.to).toLocaleString() : '—'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
-                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? 'Unknown'}</div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
-                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? 'Unknown'}</div>
-                </div>
-              </div>
-            )}
-          </Card>
+              )}
+            </Card>
+          )}
 
           <Card className="overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#E3EAF3]">
@@ -813,7 +823,7 @@ export const SynchronizationPage: React.FC = () => {
                       <td className="px-4 py-2.5"><Badge variant={j.status === 'COMPLETE' ? 'good' : j.status === 'FAILED' ? 'error' : 'info'}>{j.status}</Badge></td>
                       <td className="px-4 py-2.5 font-mono">{j.produced_count} / {j.known_count ?? '—'}</td>
                       <td className="px-4 py-2.5 text-right">
-                        {canCancelBackfill(j.status) ? (
+                        {manageSync && canCancelBackfill(j.status) ? (
                           <Button variant="secondary" size="sm" onClick={() => void handleCancelBackfill(j.id)} disabled={busy || loading || !backfillReady}>Cancel</Button>
                         ) : '—'}
                       </td>
@@ -843,6 +853,7 @@ type HealthState = {
 const EMPTY_HEALTH: HealthState = { status: null, gaps: [], quarantine: [] };
 
 const ReplicationHealthPanel: React.FC = () => {
+  const { manageSync } = useReplicationAccess();
   const [health, setHealth] = useState<HealthState>(EMPTY_HEALTH);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -990,9 +1001,11 @@ const ReplicationHealthPanel: React.FC = () => {
                   <td className="px-4 py-2.5 font-mono truncate max-w-[200px]">{q.event_key}</td>
                   <td className="px-4 py-2.5 text-red-700">{q.error_code || 'QUARANTINED'}{q.error_message ? `: ${q.error_message}` : ''}</td>
                   <td className="px-4 py-2.5 text-right">
-                    <Button variant="secondary" size="sm" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={() => void handleRetryQuarantine(q.id)} disabled={busyId === q.id}>
-                      Retry
-                    </Button>
+                    {manageSync && (
+                      <Button variant="secondary" size="sm" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={() => void handleRetryQuarantine(q.id)} disabled={busyId === q.id}>
+                        Retry
+                      </Button>
+                    )}
                   </td>
                 </tr>
               ))}

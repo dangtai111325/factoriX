@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_alembic_head": "0030_outbox_dispatch",
+  "baseline_alembic_head": "0040_output_policy",
   "postgres": {
     "before_first_run": {"exact": {"alembic_version": 1, "archive_retention_state": 1}, "nonempty_system_tables": [], "required_predicates": ["archive_retention_state.enabled_at IS NOT NULL"]},
     "after_first_run_before_login": {

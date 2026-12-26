@@ -15,6 +15,7 @@ import { KpiWidget } from './KpiWidget';
 import { GaugeWidget } from './GaugeWidget';
 import { ProgressWidget } from './ProgressWidget';
 import { StatusWidget } from './StatusWidget';
+import { AlarmSummaryWidget } from './AlarmSummaryWidget';
 import { LatestTableWidget } from './LatestTableWidget';
 import { HistoryTableWidget } from './HistoryTableWidget';
 import { EquipmentWidget } from './EquipmentWidget';
@@ -50,6 +51,7 @@ export const WIDGET_RENDERERS: Record<string, ComponentType<WidgetRendererProps>
   gauge: GaugeWidget,
   progress: ProgressWidget,
   status: StatusWidget,
+  alarm_summary: AlarmSummaryWidget,
   timeseries: lazyChart('TimeseriesWidget', () => import('./TimeseriesWidget').then((m) => m.TimeseriesWidget)),
   state_timeline: lazyChart('StateTimelineWidget', () => import('./StateTimelineWidget').then((m) => m.StateTimelineWidget)),
   bar: lazyChart('BarWidget', () => import('./BarWidget').then((m) => m.BarWidget)),

@@ -38,16 +38,16 @@ export const LabeledEdge: React.FC<EdgeProps> = ({
 }) => {
   const [isHovered, setIsHovered] = useState(false);
 
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-  });
-
   const relationCode = String(data?.relation_code || 'CONNECTED_TO');
+  // Use the same horizontal control points for each column. Ordered endpoints
+  // then stay ordered along the curve. The last segment keeps the badge clear.
+  const structured = relationCode === 'CONTAINS' && targetX - sourceX >= 160;
+  const end = targetX - 94;
+  const middle = (sourceX + end) / 2;
+  const [edgePath, labelX, labelY] = structured
+    ? [`M${sourceX} ${sourceY} C${middle} ${sourceY} ${middle} ${targetY} ${end} ${targetY} L${targetX} ${targetY}`,
+      targetX - 48, targetY] as const
+    : getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   const verb = relationVerb(relationCode);
   const sourceLabel = String(data?.sourceLabel || 'Source');
   const targetLabel = String(data?.targetLabel || 'Target');

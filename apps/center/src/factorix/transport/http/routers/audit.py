@@ -1,8 +1,7 @@
-"""Audit events. Moved verbatim from ``factorix.transport.app`` (R2-E B2, move-only)."""
-
+"""Tenant-scoped audit search with bounded, redacted response summaries."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -11,62 +10,115 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules.common import fetch_all, parse_uuid
 from factorix.platform.errors import AppError
-
 from factorix.transport.http.routing import RouteTable
-
 from factorix.transport.http.deps import _ids, admin, db_session
 
 router = RouteTable()
 
+# Expose only structured, non-secret fields. Free text, URLs, payloads and nested
+# objects are deliberately excluded even for historical rows written before redaction.
+_NUMERIC = frozenset({"revision", "version", "schema_revision", "count", "duration_ms", "attempts"})
+_BOOLEAN = frozenset({"enabled", "disabled", "sessions_revoked", "read_only"})
+_CODES = {
+    "role": {"ADMINISTRATOR", "ENGINEER", "OPERATOR", "VIEWER", "AUDITOR"},
+    "state": {"ACTIVE", "PAUSED", "REVOKED", "DRAFT", "QUEUED", "GENERATING", "COMPLETED", "PARTIAL", "FAILED", "CANCELLED"},
+    "status": {"ACTIVE", "PAUSED", "REVOKED", "ENABLED", "DISABLED", "SUCCESS", "FAILED", "PARTIAL"},
+}
+
+def audit_summary(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if key in _NUMERIC and type(item) is int and 0 <= item <= 2**53:
+            result[key] = item
+        elif key in _BOOLEAN and type(item) is bool:
+            result[key] = item
+        elif key in _CODES and isinstance(item, str) and item.upper() in _CODES[key]:
+            result[key] = item.upper()
+    return result or None
+
+# Only explicit event names establish an outcome. Other events remain unknown.
+_RESULT_SQL = """CASE
+    WHEN event_type ~ '(^|_)(FAILED|FAILURE|ERROR|DENIED|REJECTED)(_|$)' THEN 'FAILED'
+    WHEN event_type ~ '(^|_)(CREATED|UPDATED|DELETED|ENABLED|DISABLED|SUCCESS|COMPLETED|ACKNOWLEDGED)(_|$)' THEN 'SUCCESS'
+    ELSE 'UNKNOWN' END"""
+
+def _timestamp(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone required")
+        return parsed.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise AppError(422, "TIME_RANGE", "Use an ISO timestamp with a timezone.") from exc
 
 @router.get("/api/v1/audit-events")
 async def audit_events(
-    limit: int = 50,
-    severity: str | None = None,
-    entity_type: str | None = None,
-    entity_id: UUID | None = None,
-    cursor: str | None = None,
-    principal: dict[str, Any] = Depends(admin),
+    limit: int = 50, severity: str | None = None, entity_type: str | None = None,
+    entity_id: UUID | None = None, actor_id: UUID | None = None, event_type: str | None = None,
+    outcome: str | None = None, from_time: str | None = None, to_time: str | None = None,
+    cursor: str | None = None, principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     limit = min(max(limit, 1), 500)
     clauses = ["tenant_id = :tenant_id"]
     params: dict[str, Any] = {"tenant_id": tenant_id, "limit": limit + 1}
-    if severity:
-        clauses.append("severity = :severity")
-        params["severity"] = severity.upper()
-    if entity_type:
-        clauses.append("entity_type = :entity_type")
-        params["entity_type"] = entity_type
-    if entity_id:
-        clauses.append("entity_id = :entity_id")
-        params["entity_id"] = parse_uuid(entity_id)
+    for key, value in (("severity", severity.upper() if severity else None), ("entity_type", entity_type),
+                       ("entity_id", parse_uuid(entity_id) if entity_id else None),
+                       ("actor_id", parse_uuid(actor_id) if actor_id else None), ("event_type", event_type)):
+        if value is not None:
+            clauses.append(f"{key} = :{key}")
+            params[key] = value
+    if outcome:
+        if outcome not in {"SUCCESS", "FAILED", "UNKNOWN"}:
+            raise AppError(422, "OUTCOME", "Invalid audit outcome.")
+        clauses.append(f"({_RESULT_SQL}) = :outcome")
+        params["outcome"] = outcome
+    start = _timestamp(from_time) if from_time else None
+    end = _timestamp(to_time) if to_time else None
+    if start and end and start >= end:
+        raise AppError(422, "TIME_RANGE", "The end must follow the start.")
+    if start:
+        clauses.append("occurred_at >= :start")
+        params["start"] = start
+    if end:
+        clauses.append("occurred_at < :end")
+        params["end"] = end
     if cursor:
-        try:
-            cursor_dt = datetime.fromisoformat(cursor.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise AppError(422, "CURSOR", "Invalid cursor.") from exc
-        clauses.append("occurred_at < :cursor_dt")
-        params["cursor_dt"] = cursor_dt
-
-    where_sql = " AND ".join(clauses)
-    rows = await fetch_all(
-        session,
-        f"""
-        SELECT id, event_type, actor_id, entity_type, entity_id,
-               before_json, after_json, correlation_id, occurred_at, severity
-        FROM audit_events
-        WHERE {where_sql}
-        ORDER BY occurred_at DESC
-        LIMIT :limit
-        """,
-        params,
-    )
+        parts = cursor.split("|")
+        if len(parts) > 2:
+            raise AppError(422, "CURSOR", "Invalid cursor.")
+        at = _timestamp(parts[0])
+        if len(parts) == 2:
+            try:
+                row_id = UUID(parts[1])
+            except ValueError as exc:
+                raise AppError(422, "CURSOR", "Invalid cursor.") from exc
+            clauses.append("(occurred_at, id) < (:cursor_at, :cursor_id)")
+            params["cursor_id"] = row_id
+        else:
+            clauses.append("occurred_at < :cursor_at")
+        params["cursor_at"] = at
+    rows = await fetch_all(session, f"""
+        SELECT id, event_type, actor_id, entity_type, entity_id, before_json, after_json,
+               correlation_id, occurred_at, severity, ({_RESULT_SQL}) AS outcome
+        FROM audit_events WHERE {" AND ".join(clauses)}
+        ORDER BY occurred_at DESC, id DESC LIMIT :limit
+    """, params)
     has_more = len(rows) > limit
     items = rows[:limit]
     next_cursor = None
     if has_more and items:
         last = items[-1]
-        next_cursor = last["occurred_at"].isoformat() if hasattr(last["occurred_at"], "isoformat") else str(last["occurred_at"])
+        at = last["occurred_at"]
+        next_cursor = (at.isoformat() if hasattr(at, "isoformat") else str(at)) + "|" + str(last["id"])
+    for row in items:
+        try:
+            row["correlation_id"] = str(UUID(str(row["correlation_id"])))
+        except (ValueError, TypeError, KeyError):
+            row["correlation_id"] = None
+        row["before_json"] = audit_summary(row.get("before_json"))
+        row["after_json"] = audit_summary(row.get("after_json"))
     return {"items": items, "next_cursor": next_cursor, "has_more": has_more}

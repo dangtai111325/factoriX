@@ -76,6 +76,8 @@ def _latest_message(row: dict[str, Any]) -> dict[str, Any]:
         "received_time": row.get("received_time"),
         "source_time": row.get("source_time"),
     }
+    if row.get("_trace_event"):
+        msg["trace_event"] = row["_trace_event"]
     for key in (
         "evaluated_at",
         "stale_after_ms",
@@ -159,7 +161,7 @@ async def _stream_subscribe_signals(
         channel.signals.update(str(item) for item in valid)
         # Initial snapshot so the page shows current values immediately, then pushes follow.
         for start in range(0, len(valid), 200):
-            for row in await telemetry.latest_states(session, tenant_id, valid[start : start + 200]):
+            for row in await telemetry.latest_states(session, tenant_id, valid[start : start + 200], include_trace=True):
                 channel.offer(_latest_message(row))
     accepted = {str(item) for item in valid}
     rejected = [str(item) for item in message.get("signal_ids") or [] if str(item) not in accepted][:200]

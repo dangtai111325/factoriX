@@ -1507,12 +1507,13 @@ async def test_compact_latest_rechecks_racing_insert_or_update_and_notifies_once
                     last_value_changed_at=bad["event_time"], last_good_event_time=winner["event_time"],
                     retained_good='{"v":0}')
     # First write is rejected by the version guard and leaves the conflicting row locked.
-    conn.fetch = AsyncMock(side_effect=[[first] if initially_present else [], [], [winner], [accepted]])
+    conn.fetch = AsyncMock(side_effect=[[first] if initially_present else [], [], [winner], [accepted], []])
     states, _ = await store.commit_batch_metadata(
         tenant_id=tid, latest_rows=[bad], prior_rows={sid: [stale]}, connection_sample_times={},
         stream_events=[{"kind": "latest", "signal_id": str(sid)}], shadow_pg_rows=[], now=_now(),
     )
-    _, first_try, _, retry = conn.fetch.await_args_list
+    _, first_try, _, retry, alarm_sources = conn.fetch.await_args_list
+    assert "alarm_rules" in alarm_sources.args[0]
     assert "latest_signal_state.observation_id::text" in first_try.args[0]
     assert json.loads(first_try.args[-2])[str(sid)] == (str(first["observation_id"]) if initially_present else None)
     assert json.loads(retry.args[-2])[str(sid)] == str(winner["observation_id"])

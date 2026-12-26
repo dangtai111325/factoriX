@@ -569,6 +569,7 @@ async def load_replica_latest_states(
     signal_ids: list[UUID],
     *,
     now: datetime | None = None,
+    include_trace: bool = False,
 ) -> list[dict[str, Any]]:
     """Return latest replicated state for mirrored Edge signals without overwriting raw quality on WAN outage."""
     if not signal_ids:
@@ -581,7 +582,7 @@ async def load_replica_latest_states(
                fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rl.value_type, rl.value_json, rl.unit AS latest_unit, rl.source_quality,
                rl.event_time, rl.source_time, rl.edge_received_time, rl.center_received_at, rl.center_applied_at,
-               rl.origin_epoch
+               rl.origin_epoch, rs.origin_id, fi.origin_tenant_id, rl.source_evidence_json
         FROM replica_signals rs
         JOIN fleet_installations fi
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
@@ -639,8 +640,12 @@ async def load_replica_latest_states(
             reason_code = eval_res.reason_code
             lag_ms = eval_res.delivery_lag_ms
 
+        from factorix.application import browser_trace, live_trace
+        trace_event = live_trace.replica_event(r.get("origin_tenant_id"), r.get("origin_id"),
+            r.get("origin_epoch"), r.get("edge_received_time"), r.get("source_evidence_json")) if include_trace and browser_trace.wants(tenant_id, sid) else None
         out.append(
             {
+                **({"_trace_event": trace_event} if trace_event else {}),
                 "tenant_id": tenant_id,
                 "signal_id": sid,
                 "resource_id": r.get("resource_id"),
@@ -2544,17 +2549,6 @@ async def augment_local_resource_neighbors(
 # ---------------------------------------------------------------------------
 
 
-def _rewrite_uuid_refs(node: Any, id_map: dict[str, str]) -> Any:
-    if isinstance(node, dict):
-        return {k: _rewrite_uuid_refs(v, id_map) for k, v in node.items()}
-    if isinstance(node, list):
-        return [_rewrite_uuid_refs(v, id_map) for v in node]
-    if isinstance(node, str):
-        low = node.strip().lower()
-        return id_map.get(low, node)
-    return node
-
-
 async def duplicate_edge_dashboard_to_center(
     session: AsyncSession,
     *,
@@ -2567,6 +2561,7 @@ async def duplicate_edge_dashboard_to_center(
 ) -> dict[str, Any]:
     """Copy a mirrored Edge dashboard into a Center-owned editable dashboard rewriting internal UUIDs."""
     from factorix.application.dashboards import store as dashboard_store
+    from factorix.application.dashboards.remote import rewrite_uuid_refs
     from factorix.application.dashboards.documents import default_document, upgrade_document, validate_structure
 
     row = await _safe_one(
@@ -2596,7 +2591,7 @@ async def duplicate_edge_dashboard_to_center(
     id_map = {str(m["origin_id"]).lower(): str(m["center_id"]).lower() for m in map_rows}
 
     raw_doc = _json_val(row.get("document_json"), {})
-    rewritten = _rewrite_uuid_refs(raw_doc if isinstance(raw_doc, dict) else default_document(), id_map)
+    rewritten = rewrite_uuid_refs(raw_doc if isinstance(raw_doc, dict) else default_document(), id_map)
     document, _issues = validate_structure(rewritten)
     if document is None:
         upgraded, _notes = upgrade_document(rewritten)

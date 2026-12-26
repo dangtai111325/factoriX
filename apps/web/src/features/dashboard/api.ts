@@ -252,7 +252,12 @@ function sourceRefOf(v: unknown): SourceRef | null {
   if (!v || typeof v !== 'object') return null;
   const s = v as Raw;
   if (s.kind === 'signal' && s.signal_id) return { kind: 'signal', signal_id: str(s.signal_id) };
-  if (s.kind === 'model_field' && s.model_id && s.field_path) return { kind: 'model_field', model_id: str(s.model_id), field_path: str(s.field_path) };
+  if (s.kind === 'model_field' && s.model_id && s.field_path) {
+    const source = { kind: 'model_field' as const, model_id: str(s.model_id), field_path: str(s.field_path) };
+    if (s.point_id == null && s.field_id == null) return source;
+    if (typeof s.point_id !== 'string' || typeof s.field_id !== 'string') return null;
+    return { ...source, point_id: s.point_id, field_id: s.field_id };
+  }
   return null;
 }
 

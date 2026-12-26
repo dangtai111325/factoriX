@@ -1,7 +1,7 @@
 import type { EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import React from 'react';
 import { Handle, Position, NodeProps } from '@xyflow/react';
-import { Radio, Server, Braces, Activity, Cable } from 'lucide-react';
+import { ChevronDown, ChevronRight, Radio, Server, Braces, Activity, Cable } from 'lucide-react';
 import { ResourceTypeIcon, resourceTypeLabel } from '../../components/common/ResourceTypeIcon';
 
 export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) => {
@@ -25,7 +25,7 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
           data.onDoubleClick();
         }
       }}
-      className={`rounded-xl bg-white border p-3 shadow-sm select-none transition-all min-w-[180px] max-w-[220px] ${
+      className={`rounded-xl bg-white border p-3 shadow-sm select-none transition-all w-[220px] ${
         selected
           ? 'ring-2 ring-[#0B2545] border-[#0B2545] shadow-md'
           : isCenter
@@ -58,6 +58,16 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
       <div className="text-[14px] leading-snug font-bold text-[#0B2545] truncate" title={name}>
         {name}
       </div>
+      {Number(data.signalCount) > 0 && (
+        <button type="button" aria-expanded={Boolean(data.signalsOpen)}
+          aria-label={`${data.signalsOpen ? 'Hide' : 'Show'} signals for ${name}`}
+          className="nodrag mt-1 flex items-center gap-1 text-xs font-semibold text-fx-primary hover:underline"
+          onDoubleClick={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); if (typeof data.onToggleSignals === 'function') data.onToggleSignals(); }}>
+          {data.signalsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          Signals ({Number(data.signalCount)})
+        </button>
+      )}
       <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-[#134074]" />
     </div>
   );
@@ -97,7 +107,7 @@ export const SignalNodeComponent: React.FC<NodeProps> = ({ data, selected }) => 
         </div>
         <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
       </div>
-      <div className="text-[11px] font-mono font-extrabold text-[#0B2545] pl-4">{value}</div>
+      <div className="text-[13px] tabular-nums font-semibold text-[#0B2545] pl-4">{value}</div>
       <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-[#134074]" />
     </div>
   );
@@ -115,7 +125,7 @@ export const ConnectionNodeComponent: React.FC<NodeProps> = ({ data, selected })
 
   return (
     <div
-      className={`rounded-full bg-white border px-3 py-1.5 shadow-sm select-none transition-all flex items-center gap-2 min-w-[140px] ${
+      className={`rounded-full bg-white border px-3 py-1.5 shadow-sm select-none transition-all flex items-center gap-2 w-[220px] ${
         selected
           ? 'ring-2 ring-[#134074] border-[#134074] shadow-md'
           : mirrored
@@ -151,7 +161,7 @@ export const EdgeInfraNodeComponent: React.FC<NodeProps> = ({ data, selected }) 
 
   return (
     <div
-      className={`rounded-xl bg-[#F8FAFC] border px-3 py-2 shadow-sm select-none transition-all flex items-center gap-2 min-w-[140px] ${
+      className={`rounded-xl bg-[#F8FAFC] border px-3 py-2 shadow-sm select-none transition-all flex items-center gap-2 w-[220px] ${
         selected
           ? 'ring-2 ring-[#0B2545] border-[#0B2545] shadow-md'
           : 'border-[#CBD5E1] hover:border-[#0B2545]'
@@ -172,7 +182,7 @@ export const ModelNodeComponent: React.FC<NodeProps> = ({ data, selected }) => {
 
   return (
     <div
-      className={`rounded-xl bg-white border p-2.5 shadow-sm select-none transition-all min-w-[150px] ${
+      className={`rounded-xl bg-white border p-2.5 shadow-sm select-none transition-all w-[220px] ${
         selected
           ? 'ring-2 ring-[#7C3AED] border-[#7C3AED] shadow-md'
           : mirrored
@@ -224,7 +234,7 @@ export const TelemetryGroupNodeComponent: React.FC<NodeProps> = ({ data, selecte
 
   return (
     <div
-      className={`rounded-2xl bg-emerald-50/95 border-2 px-3 py-2.5 shadow-sm select-none transition-all cursor-pointer min-w-[190px] max-w-[240px] ${
+      className={`rounded-2xl bg-emerald-50/95 border-2 px-3 py-2.5 shadow-sm select-none transition-all cursor-pointer w-[220px] ${
         selected ? 'ring-2 ring-emerald-500 border-emerald-600 shadow-md' : 'border-emerald-300 hover:border-emerald-500 hover:shadow-md'
       }`}
     >

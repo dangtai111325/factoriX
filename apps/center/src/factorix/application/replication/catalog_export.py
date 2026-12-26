@@ -97,7 +97,7 @@ def _requires_snapshot(scope: dict[str, Any], changes: list[dict[str, Any]]) -> 
     # The connection of a signal lives in a derived COLLECTED_VIA relation. Neither
     # entity delta is sufficient to create or retire a binding on its own.
     return _restricted(scope) or any(
-        change["entity_kind"] in {"catalog_snapshot", "signal", "connection"} for change in changes
+        change["entity_kind"] in {"catalog_snapshot", "signal", "connection", "model"} for change in changes
     )
 
 
@@ -108,6 +108,7 @@ async def build_catalog_snapshot(
     origin_installation_id: UUID,
     export_scope: dict[str, Any] | None = None,
     chunk_size: int = 250,
+    peer_trust_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Assemble consistent allowlist-only snapshot chunks without credentials, drafts, or denied items."""
     scope = export_scope or {"mode": "ALL", "resource_ids": [], "denied_resource_ids": [], "denied_signal_ids": [], "denied_field_paths": []}
@@ -261,6 +262,15 @@ async def build_catalog_snapshot(
         if str(s["resource_id"]) in allowed_res and str(s["id"]) not in denied_signals
     ]
 
+    if peer_trust_id is not None:
+        from .external_export import mark_exportable_sources
+
+        await mark_exportable_sources(session, tenant_id, origin_installation_id, peer_trust_id, catalog_revision, safe_signals, safe_resources)
+
+        from .model_result_consent import annotate
+
+        await annotate(session,tenant_id,origin_installation_id,peer_trust_id,catalog_revision,safe_signals,safe_resources)
+
     # Models: redact private/constant spec internals; keep only schema fields minus denied field paths
     models = await fetch_all(
         session,
@@ -309,6 +319,12 @@ async def build_catalog_snapshot(
                 "revision": int(m.get("version") or 1),
             }
         )
+
+    if peer_trust_id is not None and safe_models:
+        from .model_export import mark_model_fields
+
+        await mark_model_fields(session,tenant_id,origin_installation_id,peer_trust_id,catalog_revision,
+                                safe_models,safe_signals,safe_resources)
 
     # Safe cross-entity relations (origin-attributed, allowlist scoped): signal -> connection and
     # signal -> model. Stable relation origin IDs let snapshots/deltas refresh the same mapped rows.
@@ -687,6 +703,7 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
         tenant_id=as_uuid(trust["tenant_id"]),
         origin_installation_id=as_uuid(profile["installation_id"]),
         export_scope=dict(trust.get("export_scope_json") or {}),
+        peer_trust_id=as_uuid(trust["id"]),
     )
     last_resp: dict[str, Any] = {}
     for chunk in snapshot["chunks"]:

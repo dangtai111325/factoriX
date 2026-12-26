@@ -25,11 +25,11 @@ export const Badge: React.FC<BadgeProps> = ({
   className = '',
 }) => {
   const variantStyles: Record<BadgeVariant, { bg: string; text: string; dotColor: string }> = {
-    good: { bg: 'bg-[#E8FBF0]', text: 'text-[#0A9855]', dotColor: 'bg-[#0A9855]' },
-    warning: { bg: 'bg-[#FFF3DA]', text: 'text-[#B96B00]', dotColor: 'bg-[#B96B00]' },
-    error: { bg: 'bg-[#FFE5E7]', text: 'text-[#DB2028]', dotColor: 'bg-[#DB2028]' },
-    info: { bg: 'bg-[#EEF5FF]', text: 'text-[#2A82E7]', dotColor: 'bg-[#2A82E7]' },
-    neutral: { bg: 'bg-[#F1F5FA]', text: 'text-[#657794]', dotColor: 'bg-[#94A3B8]' },
+    good: { bg: 'bg-[#E8FBF0]', text: 'text-[#17623C]', dotColor: 'bg-[#0A9855]' },
+    warning: { bg: 'bg-[#FFF3DA]', text: 'text-[#865000]', dotColor: 'bg-[#B96B00]' },
+    error: { bg: 'bg-[#FFE5E7]', text: 'text-[#A61119]', dotColor: 'bg-[#DB2028]' },
+    info: { bg: 'bg-[#EEF5FF]', text: 'text-[#1D63BD]', dotColor: 'bg-[#2A82E7]' },
+    neutral: { bg: 'bg-[#F1F5FA]', text: 'text-fx-muted', dotColor: 'bg-[#94A3B8]' },
     modbus: { bg: 'bg-[#EEF5FF]', text: 'text-[#1D63BD]', dotColor: 'bg-[#1D63BD]' },
     opcua: { bg: 'bg-[#F5F0FF]', text: 'text-[#7B3AE0]', dotColor: 'bg-[#7B3AE0]' },
     mqtt: { bg: 'bg-[#EBFBF7]', text: 'text-[#149580]', dotColor: 'bg-[#149580]' },

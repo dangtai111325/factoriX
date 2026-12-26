@@ -149,7 +149,7 @@ export function fontScale(size: { width: number; height: number }, theme: ThemeT
   return fs * box;
 }
 
-export const MONO = "'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace";
+export const MONO = "'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Consolas, monospace";
 export const TABULAR: React.CSSProperties = { fontVariantNumeric: 'tabular-nums' };
 
 // ------------------------------------------------------------------------------------------ state

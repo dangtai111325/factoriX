@@ -1,7 +1,9 @@
+import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
+import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Search } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -26,6 +28,7 @@ function linkBadgeVariant(status: string): 'good' | 'warning' | 'error' | 'neutr
 }
 
 export const EdgeInstancesPage: React.FC = () => {
+  const { manageFleet } = useReplicationAccess();
   const navigate = useNavigate();
   const { capabilities } = useInstallation();
 
@@ -37,6 +40,7 @@ export const EdgeInstancesPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [linkFilter, setLinkFilter] = useState('ALL');
   const [syncFilter, setSyncFilter] = useState('ALL');
+  const view = useCatalogLayout('edges');
   const [offset, setOffset] = useState(0);
   const limit = 50;
 
@@ -87,14 +91,16 @@ export const EdgeInstancesPage: React.FC = () => {
         <div>
           <h1 className="fx-page-title">Edge Instances</h1>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>
-            Generate Center pairing code
-          </Button>
-          <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
-            Add Edge
-          </Button>
-        </div>
+        {manageFleet && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>
+              Generate Center pairing code
+            </Button>
+            <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
+              Add Edge
+            </Button>
+          </div>
+        )}
       </div>
 
       {refreshStatus}
@@ -171,6 +177,7 @@ export const EdgeInstancesPage: React.FC = () => {
           <option value="INITIAL_SYNC">Initial sync</option>
           <option value="PAUSED">Paused</option>
         </select>
+        <CatalogLayoutToggle label="Edge instance view" {...view} />
         <Button variant="secondary" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={loading}>
           Refresh
         </Button>
@@ -181,16 +188,38 @@ export const EdgeInstancesPage: React.FC = () => {
         {items.length === 0 && !loading ? (
           <div className="p-10 text-center space-y-3">
             <div className="text-[15px] font-bold text-[#111B37]">No Edge installations match</div>
-            <p className="text-[13px] text-[#657794]">Add your first Edge node over LAN or reset your active filters.</p>
+            <p className="text-[13px] text-[#657794]">{manageFleet ? 'Add your first Edge node over LAN or reset your active filters.' : 'Check your active filters or contact an administrator.'}</p>
             <div className="flex justify-center gap-2">
               {(search || linkFilter !== 'ALL' || syncFilter !== 'ALL') && (
                 <Button variant="secondary" onClick={() => { setSearch(''); setLinkFilter('ALL'); setSyncFilter('ALL'); }}>
                   Clear filters
                 </Button>
               )}
-              <Button variant="primary" onClick={() => setAddOpen(true)}>Add Edge</Button>
+              {manageFleet && <Button variant="primary" onClick={() => setAddOpen(true)}>Add Edge</Button>}
             </div>
           </div>
+        ) : view.layout === 'grid' ? (
+          <ul aria-label="Edge instances" className="grid grid-cols-1 gap-4 p-3 md:grid-cols-2 2xl:grid-cols-3">
+            {items.map(edge => (
+              <li key={edge.id} className="min-w-0">
+                <Link to={`/edge/instances/${encodeURIComponent(edge.id)}`}
+                  className="block h-full rounded-xl border border-fx-border bg-white p-4 text-[12px] text-fx-body shadow-sm hover:border-slate-400 focus-visible:outline-fx-ink">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[14px] font-semibold text-fx-ink" title={edge.label}>{edge.label}</span>
+                    <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[11px] text-fx-muted" title={edge.peer_endpoint}>{edge.peer_endpoint}</p>
+                  <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 [&>dt]:text-fx-muted [&>dd]:break-words [&>dd]:text-right">
+                    <dt>Installation</dt><dd className="font-mono">{edge.origin_installation_id.slice(0, 8)}…</dd>
+                    <dt>Mount</dt><dd>{edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}</dd>
+                    <dt>Runtime</dt><dd>{edge.runtime_health}</dd>
+                    <dt>Sync / Catalog</dt><dd>{edge.sync_state} · R{edge.catalog_revision}</dd>
+                    <dt>Last seen</dt><dd>{edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleTimeString() : '—'}</dd>
+                  </dl>
+                </Link>
+              </li>
+            ))}
+          </ul>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
@@ -213,7 +242,8 @@ export const EdgeInstancesPage: React.FC = () => {
                     className="hover:bg-[#F8FAFC] cursor-pointer transition-colors"
                   >
                     <td className="px-4 py-3">
-                      <div className="font-semibold text-[#111B37]">{edge.label}</div>
+                      <Link className="font-semibold text-[#111B37]" onClick={event => event.stopPropagation()}
+                        to={`/edge/instances/${encodeURIComponent(edge.id)}`}>{edge.label}</Link>
                       <div className="text-[11px] font-mono text-[#94A3B8]">{edge.origin_installation_id.slice(0, 8)}…</div>
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#334568]">
@@ -252,7 +282,7 @@ export const EdgeInstancesPage: React.FC = () => {
         </div>
       )}
 
-      <AddEdgeDialog open={addOpen} onClose={() => setAddOpen(false)} onPaired={load} />
+      <AddEdgeDialog open={manageFleet && addOpen} onClose={() => setAddOpen(false)} onPaired={load} />
 
       {inviteOpen && invite && (
         <ModalPortal>

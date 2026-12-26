@@ -698,7 +698,7 @@
   },
   {
     "id": "session-csrf",
-    "title": "Signing in and every write that follows: session cookie plus CSRF header",
+    "title": "Console login and protected writes through the cookie session",
     "domains": [
       "auth-session",
       "web-console",

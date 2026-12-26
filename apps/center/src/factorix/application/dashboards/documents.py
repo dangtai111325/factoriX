@@ -268,6 +268,8 @@ class SignalSource(_Strict):
 
 class ModelFieldSource(_Strict):
     kind: Literal["model_field"]
+    point_id: Uuid | None = None
+    field_id: Uuid | None = None
     model_id: Uuid
     field_path: str = Field(min_length=1, max_length=512)
 
@@ -414,8 +416,10 @@ def normalize_source(raw: Any) -> tuple[dict[str, Any] | None, str | None, str]:
         first = exc.errors(include_url=False)[0]
         where = ".".join(str(p) for p in first.get("loc") or ())
         return None, "INVALID_REF", f"Invalid {kind} source{f' ({where})' if where else ''}: {first.get('msg')}"
-    out = parsed.model_dump(mode="json")
+    out = parsed.model_dump(mode="json", exclude_none=True)
     if kind == "model_field":
+        if ("point_id" in out) != ("field_id" in out):
+            return None, "INVALID_REF", "Expected both serving point and origin field identities."
         path = normalize_field_path(out["field_path"])
         if not path:
             return None, "INVALID_REF", "The field path is empty."

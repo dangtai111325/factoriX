@@ -276,6 +276,12 @@ async def authorize_live_samples(
             raise AppError(409, "LIVE_SNAPSHOT_COVERAGE", "Snapshot root scope differs from the authorized scope.")
         expected: dict[str, set[str]] = {"signal": set(), "model": set()}
         for (kind, source), row in sources.items():
+            # Catalog metadata can describe an unbound model. Edge Live requires
+            # a resource path for both the checkpoint and every emitted value.
+            # Keep its metadata, but never require or authorize its telemetry.
+            if row["mapped_resource_id"] is None:
+                capabilities.append({"id": str(row["center_id"]), "mode": "LOCAL_ONLY", "streams": []})
+                continue
             chain = resource_path(row["mapped_resource_id"])
             mode, history = resolve_effective_mode(
                 source_kind=kind, source_id=str(source), resource_id=chain[0] if chain else None,
@@ -291,7 +297,7 @@ async def authorize_live_samples(
     authorized: list[tuple[UUID, LiveSample, str, str | None]] = []
     for sample in samples:
         row = sources.get((sample.source_kind, UUID(sample.source_id)))
-        if row is None:
+        if row is None or row["mapped_resource_id"] is None:
             raise AppError(403, "LIVE_SOURCE_NOT_AUTHORIZED", "Live source is not in the authorized catalog.")
         chain = resource_path(row["mapped_resource_id"])
         source_id = str(row["origin_id"])

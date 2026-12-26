@@ -11,12 +11,13 @@ type Props = {
   rules: SyncPolicyRule[];
   setRules: (rules: SyncPolicyRule[]) => void;
   busy: boolean;
+  readOnly: boolean;
 };
 
 const signalModes = { signal_operational: 'Operational history', signal_recorded: 'Managed history' };
 const modelModes = { model_recorded: 'Recorded model fields', model_snapshot: 'Model snapshots' };
 
-export function PolicyOverrides({ fleetId, origin, rules, setRules, busy }: Props) {
+export function PolicyOverrides({ fleetId, origin, rules, setRules, busy, readOnly }: Props) {
   const [catalog, setCatalog] = useState<ReturnType<typeof mirrorOptions>>();
   const [error, setError] = useState('');
   const [kind, setKind] = useState<RuleKind>('signal');
@@ -52,7 +53,7 @@ export function PolicyOverrides({ fleetId, origin, rules, setRules, busy }: Prop
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-3 border-t border-[#E3EAF3] pt-3 text-[13px]">
       <legend className="font-semibold">Source overrides ({rules.length})</legend>
-      {error ? <p role="alert">{error} Refresh to reload sources.</p> : !catalog ? <p role="status">Loading sources…</p> : (
+      {readOnly ? null : error ? <p role="alert">{error} Refresh to reload sources.</p> : !catalog ? <p role="status">Loading sources…</p> : (
         <>
           <div className="flex flex-wrap items-end gap-3">
             <label>Source type
@@ -114,10 +115,12 @@ export function PolicyOverrides({ fleetId, origin, rules, setRules, busy }: Prop
               <div title={r.selector_id}>{label || [r.selector_kind, r.selector_id, r.field_path].filter(Boolean).join(' / ')}</div>
               <strong>{r.mode}</strong> {r.history_modes?.join(' · ')}
             </div>
-            <button type="button" className="flex items-center gap-1 text-red-700 hover:underline"
-              onClick={() => setRules(rules.filter((_, j) => j !== i))}>
-              <Trash2 className="w-4 h-4" /> Remove
-            </button>
+            {!readOnly && (
+              <button type="button" className="flex items-center gap-1 text-red-700 hover:underline"
+                onClick={() => setRules(rules.filter((_, j) => j !== i))}>
+                <Trash2 className="w-4 h-4" /> Remove
+              </button>
+            )}
           </div>
         );
       })}

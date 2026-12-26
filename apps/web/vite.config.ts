@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  // Font responses must be served from this origin under the appliance CSP.
+  build: { assetsInlineLimit: path => path.endsWith('.woff2') ? false : undefined },
   server: {
     port: 3000,
     host: '127.0.0.1',

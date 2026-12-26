@@ -1,6 +1,6 @@
 # FactoriX — Tài liệu kỹ thuật
 
-**Đọc theo phiên bản:** [bộ cài Demo Preview đang công bố](../README.md#tải-bộ-cài--v100-demo-preview) khác với HEAD đã sửa Overview. [Hợp đồng đo dung lượng, phạm vi và thời điểm](../harness/knowledge/domains/health-overview.md#storage-measurements) mô tả source hiện hành.
+Bản phát hành nằm ở [trang tải bộ cài](../README.md#tải-bộ-cài--demo-preview). Luôn đối chiếu phiên bản, commit và schema trước khi dùng tài liệu của nhánh phát triển. Xem [cách đo dung lượng và thời điểm](../harness/knowledge/domains/health-overview.md#storage-measurements).
 
 Đây là **tài liệu kỹ thuật duy nhất** của repository. Nó gộp kiến trúc đích, 19 Architecture Decision Record (ADR),
 20 hợp đồng (giữa các tiến trình, và giữa gói phân phối với môi trường cài đặt, bao gồm bộ cài offline và release tooling), runbook vận hành, mô hình storage, chiến lược kiểm thử và phán quyết 31 phát hiện review.
@@ -1758,6 +1758,7 @@ null = auto, display), `show_quality` (boolean, true, display).
 
 | type | category | bindings / roles | history | type-specific options (key = default) |
 |---|---|---|---|---|
+| `alarm_summary` | status | 0 | none | `title_align`=left (left center, common) |
 | `kpi` | value | 1, number/any | optional | `value_mode`=latest (latest min max avg sum count delta first) · `prefix`="" · `suffix`="" · `show_unit`=true · `compact`=false · `sparkline`=false · `color_mode`=value (value background none) · `font_size`=lg (sm md lg xl) · `icon`=none (none activity gauge thermometer zap droplet fan cpu factory building layers box globe flame sun shield truck) · `null_text`="—" · `thresholds`=[] |
 | `gauge` | value | 1, number | none | `variant`=radial (radial semicircle horizontal vertical) · `min`=0 · `max`=100 · `target`=null · `show_value`=true · `show_ticks`=true · `thresholds`=[] |
 | `progress` | value | roles actual (req) + target (opt), number | none | `target_value`=100 (used without a target binding) · `min`=0 · `direction`=horizontal (horizontal vertical) · `show_percent`=true · `show_values`=true · `thresholds`=[] (on percent) |
@@ -1814,7 +1815,7 @@ The oldest timestamp measures reading age across those signals. It includes time
 Missing timestamps are counted separately. The widget reads the current catalog, so an inaccessible binding cannot
 supply a cached origin. Numeric readings include their unit when `show_unit` is enabled.
 
-Sizes (lg grid units, row height 40 px): kpi 3×3 (min 2×2) · gauge 3×4 (2×3) · progress 3×2 (2×2) ·
+Sizes (lg grid units, row height 40 px): alarm_summary 3×3 (min 2×2) · kpi 3×3 (min 2×2) · gauge 3×4 (2×3) · progress 3×2 (2×2) ·
 status 3×2 (2×2) · timeseries 6×6 (3×4) · state_timeline 6×4 (3×3) · bar 4×5 (3×3) · pie 4×5 (3×4) ·
 histogram 4×5 (3×3) · scatter 4×5 (3×4) · latest_table 4×6 (3×3) · history_table 6×6 (3×4) ·
 equipment 3×4 (2×3) · text 4×2 (1×1) · image 3×3 (1×1) · divider 12×1 (1×1) · link 2×1 (1×1) ·
@@ -5131,6 +5132,24 @@ Quy tắc của quy trình:
 | LAN HTTPS từ Windows 11 tới Windows 10 (lịch sử `.demo.8`) | HTTPS xác minh chứng chỉ PASS; cổng dữ liệu 5432/5672/6041 không truy cập được qua LAN. |
 | Kiểm thử source (lịch sử `.demo.8`) | Các suite `tests/distribution`, `tests/release`, `tests/installation` đã được commit; Rust 59 PASS, Python 82 PASS/5 SKIP trong lượt container lịch sử; kiểm tra cấu hình Compose mới chạy riêng trên VPS và PASS. Harness 6/6 kiểm tra bắt buộc tại mốc bàn giao. |
 | Giới hạn | EXE chưa ký; TDengine có `LicenseRef-TAOSData-Commercial`, xem thông báo trong gói. Không có OTA apply/rollback hay mã hóa database do installer quản lý; xóa dữ liệu không phải secure erase. Chỉ nghiệm thu dữ liệu demo. |
+
+## Hợp đồng tích hợp và báo cáo của nhánh 1.1.0
+
+Xem [hướng dẫn thao tác và ví dụ](../wiki/tich-hop-du-lieu.md). Các ADR cũ mô tả mốc thiết kế trước khi bổ sung API tích hợp. Bản phát hành cần có bằng chứng kiểm thử đúng commit và gói cài.
+
+### Danh tính và quyền
+
+- Web Console dùng phiên và CSRF dưới `/api/v1`. Máy khách bên ngoài dùng Bearer dưới `/api/integration/v1`. Hợp đồng máy đọc được tại `/api/integration/v1/openapi.json`. Không tái sử dụng khóa máy ngang hàng hoặc phiên Web Console.
+- Ở Center, quyền hiệu dụng là giao của phạm vi đồng bộ, nguồn còn truy cập được, sự đồng ý chuyển tiếp của Edge và quyền ứng dụng theo đối tượng. Định danh theo origin, tenant, epoch và ID nguồn. Khi thiếu chứng cứ hiện hành, ngừng cấp giá trị. Không suy quyền từ tên hay đường dẫn.
+- Quản trị viên Edge có thể gửi 1–100 ID tín hiệu duy nhất qua `POST /api/v1/integrations/external-exports/signals/batch`. Mọi điểm phải cùng máy nhận, epoch, policy và trạng thái trước thay đổi. Một xung đột hủy cả giao dịch. Một lần duyệt tạo một phiên bản danh mục. Thông báo thu hồi chỉ thực hiện sau commit và có thể từ chối truy cập ngay. Nếu chưa nhận ACK phải chờ đối soát với Center. Danh mục xác thực là đường phục hồi bền vững.
+- Khóa ứng dụng có thể đổi và thu hồi. Hạn mức HTTP gắn với ứng dụng trên tiến trình phục vụ, tách riêng Latest, catalog và history. Giới hạn khi vận hành nhiều tiến trình cần được đánh giá ở mức toàn hệ thống. WS gửi snapshot trước delta. Chế độ Live có thể gộp nhiều thay đổi của một điểm.
+- MQTT và HTTPS dùng đích được khai báo, TLS kiểm tra tên máy, DNS giới hạn theo cấu hình và hàng đợi thử lại. Chữ ký webhook bao phủ timestamp và nguyên văn body. Thời gian chờ đọc hoặc ghi trên socket đã bắt tay vẫn có thể thử lại. Lỗi xác thực chứng chỉ phải bị chặn.
+
+### Tái lập kết quả
+
+Nguồn phát sinh sở hữu thao tác ACK và vòng đời sự cố. Center hiển thị chuyển trạng thái đã được cho phép. Khi xuất báo cáo, giữ riêng phiên bản mẫu, phạm vi đã thu hẹp, khoảng thời gian, phiên bản kết quả, nguồn và dấu kiểm quyền. Danh sách quyền trên nhật ký được cố định lúc xếp hàng. Quyền mới không được mở rộng nội dung một tác vụ đang chờ. Thiếu căn cứ kiểm tra phải từ chối tải.
+
+GET `/reports`, `/reports/{run_id}` và `/reports/{run_id}/download?format=pdf` của API tích hợp chỉ đọc. Cần cấp đúng bản kết quả, `reports.read`, quyền với từng nguồn và `reports.download` để tải. Không cấp ra ngoài kết quả có nhật ký cảnh báo hoặc metric tổng hợp khi chưa chứng minh được tất cả thành phần. Tệp PDF/CSV được lưu riêng với mã băm, không có đường dẫn tĩnh công khai. Kiểm tra lại quyền ở lần tải, kể cả sau khi mẫu đã thay đổi.
 
 ## Current online installer and OTA contract
 

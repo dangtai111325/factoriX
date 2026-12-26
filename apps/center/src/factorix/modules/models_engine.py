@@ -30,7 +30,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -813,6 +813,10 @@ async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> No
         "ats": [row["sampled_at"] for row in state_rows],
         "errors": [row["errors_json"] for row in state_rows],
         "counts": [row["error_count"] for row in state_rows],
+        "evaluations": [row.get("evaluation_id") for row in state_rows],
+        "revisions": [row.get("model_revision") for row in state_rows],
+        "epochs": [row.get("evaluation_epoch") for row in state_rows],
+        "outcomes": [json.dumps(row.get("field_outcomes")) for row in state_rows],
     }
     params = {
         "ids": [row["group_id"] for row in rows],
@@ -825,21 +829,44 @@ async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> No
     await execute(
         session,
         """
-        INSERT INTO model_state (group_id, tenant_id, body_text, sampled_at, errors_json, error_count, updated_at)
-        SELECT t.group_id, t.tenant_id, t.body, t.at, CAST(t.errors AS jsonb), t.n, t.at
-        FROM unnest(CAST(:ids AS uuid[]), CAST(:tenants AS uuid[]), CAST(:bodies AS text[]),
-                    CAST(:ats AS timestamptz[]), CAST(:errors AS text[]), CAST(:counts AS integer[]))
-             AS t(group_id, tenant_id, body, at, errors, n)
-        JOIN output_groups og ON og.id = t.group_id
+        INSERT INTO model_state (group_id, tenant_id, body_text, sampled_at, errors_json, error_count, updated_at,
+                                 evaluation_id,schema_revision,evaluation_epoch,field_outcomes)
+        SELECT t.group_id,t.tenant_id,t.body,t.at,CAST(t.errors AS jsonb),t.n,t.at,t.evaluation,t.revision,
+               t.epoch,CAST(t.outcomes AS jsonb)
+        FROM unnest(CAST(:ids AS uuid[]),CAST(:tenants AS uuid[]),CAST(:bodies AS text[]),CAST(:ats AS timestamptz[]),
+                    CAST(:errors AS text[]),CAST(:counts AS integer[]),CAST(:evaluations AS uuid[]),
+                    CAST(:revisions AS integer[]),CAST(:epochs AS bigint[]),CAST(:outcomes AS text[]))
+             AS t(group_id,tenant_id,body,at,errors,n,evaluation,revision,epoch,outcomes)
+        JOIN output_groups og ON og.id=t.group_id AND og.tenant_id=t.tenant_id
         ON CONFLICT (group_id) DO UPDATE SET
-            body_text = EXCLUDED.body_text,
-            sampled_at = EXCLUDED.sampled_at,
-            errors_json = EXCLUDED.errors_json,
-            error_count = EXCLUDED.error_count,
-            updated_at = EXCLUDED.updated_at
+            body_text = EXCLUDED.body_text, sampled_at = EXCLUDED.sampled_at, errors_json = EXCLUDED.errors_json,
+            error_count = EXCLUDED.error_count, updated_at = EXCLUDED.updated_at, evaluation_id = EXCLUDED.evaluation_id,
+            schema_revision = EXCLUDED.schema_revision, evaluation_epoch = EXCLUDED.evaluation_epoch,
+            field_outcomes = EXCLUDED.field_outcomes
         """,
         state_params,
     )
+
+    # Keep evidence only for actual evaluator rows. TDengine writes are not transactional with
+    # PostgreSQL: a receipt exists only after the evaluation transaction commits.
+    verified = [r for r in rows if r.get("evaluation_id") and r.get("model_revision") is not None
+                and r.get("evaluation_epoch") and isinstance(r.get("field_outcomes"), dict)]
+    if verified:
+        await execute(session, """
+            INSERT INTO integration_model_receipts
+                (tenant_id,model_id,sampled_at,evaluation_id,schema_revision,evaluation_epoch,body_digest,field_outcomes)
+            SELECT t.tid,t.mid,t.at,t.eid,t.rev,t.epoch,sha256(convert_to(t.body,'UTF8')),CAST(t.outcomes AS jsonb)
+              FROM unnest(CAST(:tids AS uuid[]),CAST(:mids AS uuid[]),CAST(:ats AS timestamptz[]),
+                          CAST(:eids AS uuid[]),CAST(:revs AS integer[]),CAST(:epochs AS bigint[]),
+                          CAST(:bodies AS text[]),CAST(:outcomes AS text[])) AS t(tid,mid,at,eid,rev,epoch,body,outcomes)
+              JOIN output_groups g ON g.tenant_id=t.tid AND g.id=t.mid
+            ON CONFLICT(tenant_id,model_id,sampled_at) DO NOTHING
+        """, {
+            "tids":[r["tenant_id"] for r in verified], "mids":[r["group_id"] for r in verified],
+            "ats":[r["sampled_at"] for r in verified], "eids":[r["evaluation_id"] for r in verified],
+            "revs":[r["model_revision"] for r in verified], "epochs":[r["evaluation_epoch"] for r in verified],
+            "bodies":[r["body"] for r in verified], "outcomes":[json.dumps(r["field_outcomes"]) for r in verified],
+        })
 
     from factorix.modules.history_repository import _active_epoch_for, get_model_snapshot_provider
     from factorix.modules.providers import ModelSnapshotRecord
@@ -863,7 +890,7 @@ async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> No
                         body=str(r.get("body") or ""),
                         errors=errs_list,
                         error_count=int(r.get("error_count") or len(errs_list)),
-                        data_epoch=epoch,
+                        data_epoch=r.get("evaluation_epoch") or epoch,
                     )
                 )
             await snap_provider.append_snapshots_batch(tid, records)
@@ -888,6 +915,14 @@ async def prune_snapshots(session: AsyncSession, group_ids: list[Any], keep: int
     if not ids:
         return
     from factorix.modules.history_repository import get_model_snapshot_provider
+
+    await execute(session, """
+        DELETE FROM integration_model_receipts r USING (
+            SELECT gid, (SELECT sampled_at FROM integration_model_receipts
+                          WHERE model_id=gid ORDER BY sampled_at DESC OFFSET :keep LIMIT 1) AS cutoff
+            FROM unnest(CAST(:ids AS uuid[])) AS groups(gid)
+        ) expired WHERE r.model_id=expired.gid AND r.sampled_at<=expired.cutoff
+    """, {"ids": ids, "keep": max(1, int(keep))})
 
     snap_provider = get_model_snapshot_provider() if isinstance(session, AsyncSession) else None
     if snap_provider is not None:
@@ -1136,6 +1171,10 @@ class ModelEngine:
                 signal_ids |= model.compiled.signal_ids
                 if model.compiled.strict is not None:
                     strict_ids |= model.compiled.signal_ids
+            from factorix.modules.history_repository import _active_epoch_for
+            from factorix.application.data_api.model_contracts import field_outcomes
+
+            evaluation_epoch = await _active_epoch_for(session, tenant)
             catalog = await self._catalog(session, tenant_id, signal_ids)
             await storage_model_recorder.ensure_targets(session, tenant)
             samples, qualities = (
@@ -1161,6 +1200,11 @@ class ModelEngine:
                     log.exception("Data model %s (%s) could not be evaluated", model.name, model.id)
                     continue
                 errors = result.errors
+                field_quality = storage_model_recorder.field_quality_map(model.compiled, result, model_qualities)
+                source_times = storage_model_recorder.field_source_times(
+                    model.compiled,samples,strict_readings=strict_readings if model.compiled.strict is not None else None,
+                    strict_body=result.body if model.compiled.strict is not None else None,
+                )
                 rows.append(
                     {
                         "group_id": UUID(model.id),
@@ -1168,10 +1212,10 @@ class ModelEngine:
                         "body": result.text,
                         "sampled_at": now,
                         "errors_json": json.dumps(errors, ensure_ascii=False),
-                        "error_count": len(errors),
+                        "error_count": len(errors), "evaluation_id": uuid4(), "model_revision": model.version,
+                        "evaluation_epoch": evaluation_epoch, "field_outcomes": field_outcomes(field_quality, errors, source_times),
                     }
                 )
-                field_quality = storage_model_recorder.field_quality_map(model.compiled, result, model_qualities)
                 payload = body_message(model.id, result.text, now, errors, field_quality=field_quality)
                 queue_stream_event(session, "model_body", tenant_id, payload, group_id=model.id)
                 if storage_model_recorder.has_targets(tenant_id, model.id):
@@ -1183,12 +1227,7 @@ class ModelEngine:
                             body=result.body,
                             field_quality=field_quality,
                             # R2-20: a mapping field's own sample time (guide D2 field provenance)
-                            field_source_ts=storage_model_recorder.field_source_times(
-                                model.compiled,
-                                samples,
-                                strict_readings=strict_readings if model.compiled.strict is not None else None,
-                                strict_body=result.body if model.compiled.strict is not None else None,
-                            ),
+                            field_source_ts=source_times,
                         )
                     )
                 model.samples_since_prune += 1

@@ -1,3 +1,7 @@
+import { collectorAccess } from '../../features/collector/collectorAccess';
+import { InspectAction } from '../../features/dataSources/InspectAction';
+import { traceDom } from '../../lib/browserTrace';
+import { clampSignalPage } from './signalPagination';
 import { catalogSearch } from '../../lib/catalogSearch';
 import { exportSelection, indexResources, matchesSignal, signalCsv, sortSignals, type SortKey } from './signalCatalog';
 import React, { useEffect, useState, useMemo } from 'react';
@@ -23,7 +27,9 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../features/auth';
+import { changeFactory, factoryBranch, factoryCatalog, previousCatalog, rememberCatalog, type CatalogReturn } from './catalogView';
+import { useLocation, useSearchParams, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { SignalItem, ResourceNode } from '../../types';
 import { Button } from '../../components/common/Button';
@@ -150,7 +156,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
           className={`mt-0.5 text-[10px] font-mono px-1.5 py-0.2 rounded font-semibold shrink-0 ${
             isSelected && !branch
               ? 'bg-white/20 text-white'
-              : 'bg-slate-100 text-slate-500'
+              : 'bg-slate-100 text-fx-muted'
           }`}
           title={`Rollup signals in this subtree: ${rollupCount}`}
         >
@@ -237,10 +243,21 @@ function classifyType(typeStr: string | undefined): 'number' | 'integer' | 'bool
 export const SignalsCatalogPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { signals, resources, connections, refresh, loadState, currentPlant, availablePlants, setCurrentPlant } = useApp();
+  const { signals: allSignals, resources: allResources, connections: allConnections, refresh, loadState, availablePlants } = useApp();
+  const { state } = useAuth();
+  const location = useLocation();
+  const session = state.status === 'authenticated' ? state.user : null;
+  const previous = previousCatalog(session, location.key);
   const { capabilities, profile } = useInstallation();
+  // Factory selection belongs to this catalog route, never to the installation provider.
+  const factoryId = profile?.role === 'CENTER' ? searchParams.get('factoryId') || '' : '';
+  const { resources, members } = useMemo(() => factoryBranch(allResources, factoryId), [allResources, factoryId]);
+  const { signals, connections } = useMemo(
+    () => factoryCatalog(allSignals, allConnections, members), [allSignals, allConnections, members],
+  );
   const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
-  const isReadOnlyCenter = !capabilities.can_collect_ot;
+  const access = collectorAccess(session?.permissions, capabilities);
+  const canConfigure = access.canConfigure;
   const [bulkAddressOpen, setBulkAddressOpen] = useState(false);
   const [bulkPropertiesOpen, setBulkPropertiesOpen] = useState(false);
 
@@ -256,10 +273,10 @@ export const SignalsCatalogPage: React.FC = () => {
   const initialSignalId = searchParams.get('signalId') || null;
 
   // Local Filter States
-  const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'number' | 'integer' | 'boolean' | 'text'>('all');
-  const [qualityFilter, setQualityFilter] = useState<'all' | 'good' | 'uncertain' | 'bad' | 'stale' | 'paused' | 'no_data' | 'disabled'>('all');
-  const [selectedFilter, setSelectedFilter] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState(previous?.search ?? '');
+  const [typeFilter, setTypeFilter] = useState<CatalogReturn['kind']>(previous?.kind ?? 'all');
+  const [qualityFilter, setQualityFilter] = useState<CatalogReturn['quality']>(previous?.quality ?? 'all');
+  const [selectedFilter, setSelectedFilter] = useState(previous?.tree ?? 'all');
   const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
 
   // Inspector & Edit Dialog State
@@ -285,13 +302,13 @@ export const SignalsCatalogPage: React.FC = () => {
   // Bulk Selection
   // Bulk selection with Shift+click ranges over the visible (filtered) order; see below.
   const selectableSignalIds = useMemo(
-    () => (isReadOnlyCenter ? [] : signals.filter((s) => !s.readOnly).map((s) => s.id)),
-    [signals, isReadOnlyCenter],
+    () => (!canConfigure ? [] : signals.filter((s) => !s.readOnly).map((s) => s.id)),
+    [signals, canConfigure],
   );
   const [trendSignals, setTrendSignals] = useState<SignalItem[]>([]);
   // R1-39: sortable table columns (null = source order, the default).
-  const [sortKey, setSortKey] = useState<SortKey | null>(null);
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sortKey, setSortKey] = useState<SortKey | null>(previous?.sortKey ?? null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(previous?.sortDir ?? 'asc');
   const [timeframe, setTimeframe] = useState<'15m' | '1h' | '6h'>('15m');
 
   // Toast / Feedback (shared toast: pauses on hover / focus, keyboard reachable).
@@ -412,11 +429,21 @@ export const SignalsCatalogPage: React.FC = () => {
   }, [filteredSignals, sortKey, sortDir, resourceIndex]);
 
   // Bound rendering in both views. Filtering, export and trend selection still see the full catalog.
-  const [fleetPage, setFleetPage] = useState(0);
+  const [fleetPage, setFleetPage] = useState(previous?.page ?? 0);
   const fleetPageSize = 100;
   const fleetPages = Math.max(1, Math.ceil(sortedSignals.length / fleetPageSize));
-  const fleetCurrentPage = Math.min(fleetPage, fleetPages - 1);
-  useEffect(() => setFleetPage(0), [searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter, sortKey, sortDir, viewMode, currentPlant]);
+  const fleetCurrentPage = clampSignalPage(fleetPage, fleetPages);
+  // Reset the page on a filter change, not on mount, Back or a live refresh.
+  const filterKey = JSON.stringify([searchTerm, typeFilter, qualityFilter, selectedFilter,
+    resourceFilter, connectionFilter, sortKey, sortDir, viewMode, factoryId]);
+  const previousFilter = React.useRef(filterKey);
+  useEffect(() => {
+    if (previousFilter.current !== filterKey) setFleetPage(0);
+    previousFilter.current = filterKey;
+  }, [filterKey]);
+  useEffect(() => {
+    if (loadState === 'ready') setFleetPage(page => clampSignalPage(page, fleetPages));
+  }, [fleetPages, loadState]);
   const pageStart = fleetCurrentPage * fleetPageSize;
   const displayedSignals = useMemo(
     () => sortedSignals.slice(pageStart, pageStart + fleetPageSize),
@@ -438,12 +465,12 @@ export const SignalsCatalogPage: React.FC = () => {
   // clears the current page and leaves other selections alone. Mirrored read-only
   // signals are never selectable (mutations belong to the origin Edge installation).
   const filteredEditableIds = useMemo(
-    () => sortedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
-    [sortedSignals, isReadOnlyCenter],
+    () => sortedSignals.filter((s) => !s.readOnly && canConfigure).map((s) => s.id),
+    [sortedSignals, canConfigure],
   );
   const selectableVisibleIds = useMemo(
-    () => displayedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
-    [displayedSignals, isReadOnlyCenter],
+    () => displayedSignals.filter((s) => !s.readOnly && canConfigure).map((s) => s.id),
+    [displayedSignals, canConfigure],
   );
   const selection = useRangeSelection(selectableVisibleIds, selectableSignalIds);
   const selectedIds = useMemo(() => Array.from(selection.selected), [selection.selected]);
@@ -461,7 +488,7 @@ export const SignalsCatalogPage: React.FC = () => {
 
   const handleToggleSelect = (id: string, shift = false) => {
     const target = signals.find((signal) => signal.id === id);
-    if (isReadOnlyCenter || !target || target.readOnly) return;
+    if (!canConfigure || !target || target.readOnly) return;
     selection.toggle(id, shift);
   };
 
@@ -608,13 +635,15 @@ export const SignalsCatalogPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  if (!access.canRead) return <p role="alert">Signal access is required.</p>;
+
   return (
     <div className="space-y-4">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-[20px] font-bold text-[#111B37]">Signals</h1>
-          <p className="text-[13px] text-[#657794]">
+          <p className="text-[13px] text-fx-muted">
             {loadState !== 'ready' && signals.length === 0
               ? 'Loading…'
               : filteredSignals.length === signals.length
@@ -625,10 +654,12 @@ export const SignalsCatalogPage: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           {profile?.role === 'CENTER' && (
-            <select aria-label="Factory scope" value={currentPlant.id} className="rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
-              const scope = availablePlants.find(plant => plant.id === event.target.value);
-              if (scope) { setCurrentPlant(scope); setSelectedFilter('all'); const params = new URLSearchParams(searchParams); params.delete('resourceId'); params.delete('connectionId'); params.delete('signalId'); setSearchParams(params); }
+            <select aria-label="Factory scope" value={factoryId} className="rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
+              setSelectedFilter('all');
+              setSearchParams(changeFactory(searchParams, event.target.value));
             }}>
+              {factoryId && !availablePlants.some(plant => plant.id === factoryId) &&
+                <option value={factoryId} disabled>Factory unavailable</option>}
               {availablePlants.map(plant => <option key={plant.id || 'all'} value={plant.id}>{plant.name}</option>)}
             </select>
           )}
@@ -639,7 +670,7 @@ export const SignalsCatalogPage: React.FC = () => {
               className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold rounded-md transition ${
                 viewMode === 'table'
                   ? 'bg-white text-[#111B37] shadow-xs'
-                  : 'text-[#657794] hover:text-[#111B37]'
+                  : 'text-fx-muted hover:text-[#111B37]'
               }`}
             >
               <TableIcon className="w-3.5 h-3.5" />
@@ -650,7 +681,7 @@ export const SignalsCatalogPage: React.FC = () => {
               className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold rounded-md transition ${
                 viewMode === 'live'
                   ? 'bg-white text-[#111B37] shadow-xs'
-                  : 'text-[#657794] hover:text-[#111B37]'
+                  : 'text-fx-muted hover:text-[#111B37]'
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
@@ -662,7 +693,7 @@ export const SignalsCatalogPage: React.FC = () => {
             Refresh
           </Button>
 
-          {!isReadOnlyCenter && (
+          {canConfigure && (
             <Button
               variant="primary"
               size="sm"
@@ -718,7 +749,7 @@ export const SignalsCatalogPage: React.FC = () => {
                 className={`text-[11px] font-bold transition px-1.5 py-0.5 rounded ${
                   selectedFilter === 'all'
                     ? 'bg-[#0B2545] text-white'
-                    : 'text-slate-500 hover:text-slate-800 bg-slate-100'
+                    : 'text-fx-muted hover:text-slate-800 bg-slate-100'
                 }`}
               >
                 {loadState !== 'ready' && signals.length === 0 ? 'All' : `All (${signals.length})`}
@@ -778,7 +809,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     ? `Signals bound directly to ${resources.find((r) => r.id === selectedFilter.replace('data:', ''))?.name || ''}`
                     : resources.find((r) => r.id === selectedFilter)?.name || selectedFilter}
                 </span>
-                <span className="text-[#64748B] font-mono">({filteredSignals.length} signals)</span>
+                <span className="text-[#64748B] tabular-nums">({filteredSignals.length} signals)</span>
               </div>
               <button
                 type="button"
@@ -802,7 +833,7 @@ export const SignalsCatalogPage: React.FC = () => {
                   placeholder="Search signal, asset, Edge or connection…"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-9 pr-3 py-1.5 border border-slate-300 rounded text-[12px] focus:outline-none focus:border-blue-500 font-mono"
+                  className="w-full pl-9 pr-3 py-1.5 border border-slate-300 rounded text-[12px] focus:outline-none focus:border-blue-500"
                 />
               </div>
 
@@ -855,7 +886,7 @@ export const SignalsCatalogPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-[12px]">
               {/* Data Type Pills */}
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[#657794] mr-1 text-[11px] font-semibold uppercase">Type:</span>
+                <span className="text-fx-muted mr-1 text-[11px] font-semibold uppercase">Type:</span>
                 {(['all', 'number', 'integer', 'boolean', 'text'] as const).map((t) => (
                   <button
                     key={t}
@@ -863,7 +894,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     className={`px-2 py-0.5 rounded text-[11px] font-medium capitalize transition ${
                       typeFilter === t
                         ? 'bg-blue-50 text-blue-700 border border-blue-200 font-bold'
-                        : 'text-[#657794] hover:text-[#111B37]'
+                        : 'text-fx-muted hover:text-[#111B37]'
                     }`}
                   >
                     {t}
@@ -873,7 +904,7 @@ export const SignalsCatalogPage: React.FC = () => {
 
               {/* Quality Pills */}
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[#657794] mr-1 text-[11px] font-semibold uppercase">Quality:</span>
+                <span className="text-fx-muted mr-1 text-[11px] font-semibold uppercase">Quality:</span>
                 {(['all', 'good', 'uncertain', 'bad', 'stale', 'paused', 'no_data', 'disabled'] as const).map((q) => (
                   <button
                     key={q}
@@ -881,7 +912,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     className={`px-2 py-0.5 rounded text-[11px] font-medium capitalize transition ${
                       qualityFilter === q
                         ? 'bg-slate-800 text-white font-bold'
-                        : 'text-[#657794] hover:text-[#111B37]'
+                        : 'text-fx-muted hover:text-[#111B37]'
                     }`}
                   >
                     {q === 'no_data' ? 'no data' : q}
@@ -914,11 +945,11 @@ export const SignalsCatalogPage: React.FC = () => {
           )}
 
           {/* Bulk actions for the selected signals */}
-          {!isReadOnlyCenter && selectedIds.length > 0 && (
+          {canConfigure && selectedIds.length > 0 && (
             <div role="toolbar" aria-label="Selected signals" className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/70 text-[12px] text-[#0B2545]">
               <span className="font-bold">
                 {selectedIds.length} selected
-                {hiddenSelected > 0 && <span className="font-normal text-[#657794]"> ({hiddenSelected} outside this page)</span>}
+                {hiddenSelected > 0 && <span className="font-normal text-fx-muted"> ({hiddenSelected} outside this page)</span>}
               </span>
               {visibleSelectionState !== 'all' && selectableVisibleIds.length > 0 && (
                 <Button variant="ghost" size="sm" onClick={() => selection.setMany(selectableVisibleIds, true)}>
@@ -936,7 +967,7 @@ export const SignalsCatalogPage: React.FC = () => {
               <Button variant="outline" size="sm" onClick={() => openBulk('disable')}>
                 Disable…
               </Button>
-              {capabilities.can_permanent_delete && <Button variant="danger" size="sm" onClick={() => openBulk('delete')}>
+              {access.canDelete && <Button variant="danger" size="sm" onClick={() => openBulk('delete')}>
                 <Trash2 className="w-3.5 h-3.5" /> Delete…
               </Button>}
               <Button variant="outline" size="sm" onClick={() => setBulkPropertiesOpen(true)}>
@@ -992,7 +1023,7 @@ export const SignalsCatalogPage: React.FC = () => {
                           <div className="text-[13px] font-bold font-mono text-[#0B2545] truncate max-w-[150px]">
                             {sig.key || sig.tag || sig.name}
                           </div>
-                          <div className="text-[11px] text-[#657794] font-mono truncate max-w-[150px]">
+                          <div className="text-[12px] text-fx-muted truncate max-w-[150px]">
                             {res?.name || sig.resourcePath || '—'}
                           </div>
                           {sig.originLabel && (
@@ -1036,9 +1067,9 @@ export const SignalsCatalogPage: React.FC = () => {
 
                       <div className="mt-2.5">
                         <div
-                          className={`text-[22px] font-black font-mono tabular-nums truncate ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
+                          className={`text-[22px] font-bold tabular-nums truncate ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                         >
-                          <SignalReading text={formattedVal} unit={sig.unit} />
+                          <SignalReading text={formattedVal} unit={sig.unit} traceEvent={sig.traceEvent} />
                         </div>
                         <DelayNote sig={sig} />
                       </div>
@@ -1046,7 +1077,7 @@ export const SignalsCatalogPage: React.FC = () => {
                       <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
                         <StatusBadge status={sig.quality || 'NO_DATA'} />
                         <span
-                          className="text-[#657794] font-mono text-[10px] text-right"
+                          className="text-fx-muted tabular-nums text-[12px] text-right"
                           title={`Last read ${formatTimestamp(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)} · Last change ${formatTimestamp(sig.lastValueChangedAt)}`}
                         >
                           read {timeAgo(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
@@ -1066,19 +1097,19 @@ export const SignalsCatalogPage: React.FC = () => {
               {loadState !== 'ready' ? (
                 <LoadStateNotice subject="the signals" />
               ) : filteredSignals.length === 0 ? (
-                <div className="p-12 text-center text-[#657794]">
+                <div className="p-12 text-center text-fx-muted">
                   <Search className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                   <p className="text-[13px] font-semibold text-[#111B37]">{signals.length ? 'No signals found' : 'No signals yet'}</p>
-                  <p className="text-[12px] text-[#657794] mt-1">
+                  <p className="text-[12px] text-fx-muted mt-1">
                     {signals.length ? 'Try adjusting your hierarchy filter or search term.' : 'Use "Add data" to map source fields of a connection to signals.'}
                   </p>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1040px] text-left text-[12px]">
-                    <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-[#657794] font-semibold uppercase text-[10px] tracking-wider">
+                    <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-fx-muted font-semibold uppercase text-[10px] tracking-wider">
                       <tr>
-                        {!isReadOnlyCenter && (
+                        {canConfigure && (
                           <th className="py-2.5 px-3 w-8">
                             <input
                               type="checkbox"
@@ -1105,7 +1136,7 @@ export const SignalsCatalogPage: React.FC = () => {
                       {displayedSignals.map((sig) => {
                         const res = resourceIndex.byId.get(sig.resourceId);
                         const isChecked = selection.isSelected(sig.id);
-                        const selectDisabled = Boolean(sig.readOnly) || isReadOnlyCenter;
+                        const selectDisabled = Boolean(sig.readOnly) || !canConfigure;
                         const formattedVal = formatCurrentSignalValue(sig.value, sig.quality, sig.enabled !== false);
 
                         return (
@@ -1123,7 +1154,7 @@ export const SignalsCatalogPage: React.FC = () => {
                               isChecked ? 'bg-blue-50/30' : ''
                             }`}
                           >
-                            {!isReadOnlyCenter && (
+                            {canConfigure && (
                               <td
                                 className="py-2.5 px-3 w-8"
                                 onClick={(e) => {
@@ -1175,23 +1206,23 @@ export const SignalsCatalogPage: React.FC = () => {
                                 )}
                               </div>
                               {sig.displayName && sig.displayName !== (sig.key || sig.tag) && (
-                                <div className="text-[10px] text-[#657794] truncate max-w-[160px]" title={sig.displayName}>
+                                <div className="text-[10px] text-fx-muted truncate max-w-[160px]" title={sig.displayName}>
                                   {sig.displayName}
                                 </div>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 text-[#657794] font-mono text-[11px] max-w-[220px] truncate" title={res?.name || sig.resourcePath}>
+                            <td className="py-2.5 px-3 text-fx-muted text-[12px] max-w-[220px] truncate" title={res?.name || sig.resourcePath}>
                               {res?.name || sig.resourcePath || '—'}
                             </td>
                             <td
-                              className={`py-2.5 px-3 font-mono font-black text-xs tabular-nums ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
+                              className={`py-2.5 px-3 font-bold text-[13px] tabular-nums ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                             >
-                              <SignalReading text={formattedVal} unit={sig.unit} />
+                              <SignalReading text={formattedVal} unit={sig.unit} traceEvent={sig.traceEvent} />
                               <DelayNote sig={sig} />
                             </td>
                             <td className="py-2.5 px-3">
                               {classifyType(sig.data_type || sig.dataType) === 'text' || classifyType(sig.data_type || sig.dataType) === 'boolean' ? (
-                                <span className="text-slate-300 text-[11px]">—</span>
+                                <span className="text-fx-muted text-[11px]">—</span>
                               ) : (
                                 <SignalSparkline signalId={sig.id} quality={sig.quality || 'NO_DATA'} />
                               )}
@@ -1200,13 +1231,13 @@ export const SignalsCatalogPage: React.FC = () => {
                               <StatusBadge status={sig.quality || 'NO_DATA'} />
                             </td>
                             <td
-                              className="py-2.5 px-3 text-right text-[#657794] font-mono text-[11px] whitespace-nowrap"
+                              className="py-2.5 px-3 text-right text-fx-muted tabular-nums text-[12px] whitespace-nowrap"
                               title={formatTimestamp(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
                             >
                               {timeAgo(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
                             </td>
                             <td
-                              className="py-2.5 px-3 text-right text-[#657794] font-mono text-[11px] whitespace-nowrap"
+                              className="py-2.5 px-3 text-right text-fx-muted tabular-nums text-[12px] whitespace-nowrap"
                               title={formatTimestamp(sig.lastValueChangedAt)}
                             >
                               {sig.lastValueChangedAt ? timeAgo(sig.lastValueChangedAt) : '—'}
@@ -1231,12 +1262,18 @@ export const SignalsCatalogPage: React.FC = () => {
         connectionName={selectedSignal?.sourceConnectionName || connections.find((c) => c.id === selectedSignal?.sourceConnectionId)?.name}
         edgeName={selectedSignal?.originLabel || selectedSignal?.edgeName}
         onClose={() => setSelectedSignal(null)}
-        onOpenHistorian={(sig) => navigate(historianLinkForSignal(sig.id))}
-        onEdit={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : (sig) => setEditTarget(sig)}
-        onToggleEnabled={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
+        onOpenHistorian={(sig) => {
+          if (session) rememberCatalog(session, {
+            key: location.key, search: searchTerm, kind: typeFilter, quality: qualityFilter, tree: selectedFilter,
+            sortKey, sortDir, page: fleetCurrentPage,
+          });
+          navigate(historianLinkForSignal(sig.id));
+        }}
+        onEdit={!canConfigure || selectedSignal?.readOnly ? undefined : (sig) => setEditTarget(sig)}
+        onToggleEnabled={!canConfigure || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
         togglePending={setEnabled.pending}
         onDelete={
-          isReadOnlyCenter || selectedSignal?.readOnly || !capabilities.can_permanent_delete
+          !canConfigure || selectedSignal?.readOnly || !access.canDelete
             ? undefined
             : (sig) => {
                 setDialogError(null);
@@ -1247,7 +1284,7 @@ export const SignalsCatalogPage: React.FC = () => {
       />
 
       {/* Signal Edit / Reassign Dialog */}
-      {editTarget && (
+      {canConfigure && editTarget && (
         <SignalEditDialog
           signal={editTarget}
           isOpen={Boolean(editTarget)}
@@ -1261,7 +1298,7 @@ export const SignalsCatalogPage: React.FC = () => {
       )}
 
       <BulkPropertiesDialog
-        isOpen={bulkPropertiesOpen}
+        isOpen={canConfigure && bulkPropertiesOpen}
         signals={signals.filter((s) => selectedIds.includes(s.id))}
         onClose={() => setBulkPropertiesOpen(false)}
         onApplied={(updated, unchanged) => {
@@ -1272,7 +1309,7 @@ export const SignalsCatalogPage: React.FC = () => {
       />
 
       <BulkAddressDialog
-        isOpen={bulkAddressOpen}
+        isOpen={canConfigure && bulkAddressOpen}
         signals={signals.filter((s) => selectedIds.includes(s.id))}
         resources={resources}
         onClose={() => setBulkAddressOpen(false)}
@@ -1284,7 +1321,7 @@ export const SignalsCatalogPage: React.FC = () => {
       />
 
       <ConfirmDialog
-        isOpen={Boolean(disableTarget)}
+        isOpen={canConfigure && Boolean(disableTarget)}
         title={`Disable signal "${disableTarget?.key || disableTarget?.name || ''}"?`}
         message="Collection of this signal stops until you enable it again. Its history stays in storage."
         confirmText="Disable signal"
@@ -1297,6 +1334,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onConfirm={handleDisable}
         onCancel={() => setDisableTarget(null)}
       >
+        {impactTarget && <InspectAction signalId={impactTarget.id}/>}
         <ModelUsageList
           state={usage}
           onRetry={retryUsage}
@@ -1312,7 +1350,7 @@ export const SignalsCatalogPage: React.FC = () => {
       </ConfirmDialog>
 
       <ConfirmDialog
-        isOpen={Boolean(deleteTarget)}
+        isOpen={access.canDelete && Boolean(deleteTarget)}
         title={`Delete signal "${deleteTarget?.key || deleteTarget?.name || ''}"?`}
         message="Permanently deletes the signal only if it has no retained dependencies. Stored history is preserved."
         confirmText="Delete signal"
@@ -1325,6 +1363,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
       >
+        {impactTarget && <InspectAction signalId={impactTarget.id}/>}
         <ModelUsageList
           state={usage}
           onRetry={retryUsage}
@@ -1336,7 +1375,7 @@ export const SignalsCatalogPage: React.FC = () => {
       </ConfirmDialog>
 
       <ConfirmDialog
-        isOpen={Boolean(bulkAction)}
+        isOpen={canConfigure && Boolean(bulkAction) && (bulkAction !== 'delete' || access.canDelete)}
         title={`${bulkAction === 'enable' ? 'Enable' : bulkAction === 'disable' ? 'Disable' : 'Delete'} ${selectedIds.length} signal${selectedIds.length === 1 ? '' : 's'}?`}
         message={
           bulkAction === 'enable'
@@ -1402,12 +1441,20 @@ const SortHeader: React.FC<{
 
 /** "Delayed 34 s": the value is current at the source but late in the pipeline (kept visible). */
 // Keep the full precision provided by the source in both the live grid and table.
-const SignalReading: React.FC<{ text: string; unit?: string | null }> = ({ text, unit }) => (
-  <span title={unit && text !== '—' ? `${text} ${unit}` : text}>
+const SignalReading: React.FC<{ text: string; unit?: string | null; traceEvent?: string }> = ({ text, unit, traceEvent }) => {
+  const ref = React.useRef<HTMLSpanElement>(null);
+  React.useLayoutEffect(() => {
+    if (!traceEvent || !ref.current) return;
+    const rect = ref.current.getBoundingClientRect();
+    const visible = document.visibilityState === 'visible' && rect.width > 0 && rect.height > 0 &&
+      rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+    traceDom(traceEvent, visible);
+  }, [traceEvent, text, unit]);
+  return <span ref={ref} title={unit && text !== '—' ? `${text} ${unit}` : text}>
     {text}
     {unit && text !== '—' && <span className="ml-1 text-[0.85em] font-medium">{unit}</span>}
-  </span>
-);
+  </span>;
+};
 
 const DelayNote: React.FC<{ sig: SignalItem }> = ({ sig }) => {
   const label = delayLabel(sig.freshness, sig.lastAcquiredAt || sig.receivedTime, sig.deliveryLagMs);

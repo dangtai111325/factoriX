@@ -183,26 +183,7 @@ async def commission_job(job_id: str, principal: dict[str, Any] = Depends(admin)
     if row is None:
         raise AppError(404, "NOT_FOUND", "Commissioning job not found.")
 
-    # 30-second reaper
-    if row["status"] in {"PENDING", "RUNNING"}:
-        started = row.get("started_at")
-        if started:
-            from factorix.modules.common import utcnow
-            elapsed = (utcnow() - started).total_seconds()
-            if elapsed > 30:
-                await execute(
-                    session,
-                    """
-                    UPDATE commissioning_jobs
-                    SET status = 'FAILED', error_code = 'TIMEOUT', diagnostic = 'Commissioning job timed out after 30 seconds.', completed_at = :now
-                    WHERE id = :id
-                    """,
-                    {"now": utcnow(), "id": row["id"]},
-                )
-                row["status"] = "FAILED"
-                row["error_code"] = "TIMEOUT"
-                row["diagnostic"] = "Commissioning job timed out after 30 seconds."
-
+    # Timeout transitions belong to the audited background reaper. Polling must be read-only.
     status = "COMPLETED" if row["status"] == "PASSED" else row["status"]
     raw_samples = row.get("samples_json") or {}
     public_samples = {key: value for key, value in raw_samples.items() if key != "meta"} if isinstance(raw_samples, dict) else {}

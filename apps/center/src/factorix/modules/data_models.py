@@ -58,6 +58,10 @@ class StateChangeIn(BaseModel):
     version: int | None = None
 
 
+class ArchiveIn(BaseModel):
+    version: int = Field(strict=True, gt=0)
+
+
 class SpecIn(BaseModel):
     spec: dict[str, Any]
     model_id: str | None = None
@@ -468,6 +472,73 @@ async def list_models(session: AsyncSession, tenant_id: UUID, *, q: str | None =
     return out
 
 
+async def model_page(session: AsyncSession, tenant_id: UUID, *, q: str = "", state: str = "",
+                     machine: str = "", offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    """Page the local model catalog. Use its reference index for filtering, never read a model body."""
+    if not 1 <= limit <= 200 or offset < 0:
+        raise AppError(422, "INVALID_PAGE", "Invalid model page.")
+    params = {"tenant": tenant_id}
+    rows = await fetch_all(session, """
+        SELECT g.id,g.display_name,g.description,g.state,g.version,g.sample_ms,g.created_at,g.updated_at,
+               s.sampled_at,s.error_count
+          FROM output_groups g LEFT JOIN model_state s ON s.group_id=g.id
+         WHERE g.tenant_id=:tenant AND g.status<>'ARCHIVED'
+         ORDER BY lower(g.display_name),g.id
+    """, params)
+    refs = await fetch_all(session, """
+        SELECT r.model_id,r.ref_kind,r.ref_id FROM model_refs r JOIN output_groups g ON g.id=r.model_id
+         WHERE r.tenant_id=:tenant AND g.tenant_id=:tenant AND g.status<>'ARCHIVED'
+    """, params)
+    machines = {}
+    counts = {}
+    if refs:
+        catalog = await E.load_catalog(session,tenant_id,{row["ref_id"] for row in refs if row["ref_kind"]=="signal"})
+        for row in refs:
+            mid = row["model_id"]
+            counts[mid] = counts.get(mid,0) + 1
+            rid = str(row["ref_id"])
+            if row["ref_kind"] == "signal":
+                signal = catalog.signal(rid)
+                if signal is None:
+                    continue
+                rid = signal.resource_id
+            resource = catalog.nearest_of_type(rid,"machine") or catalog.resource(rid)
+            if resource:
+                machines.setdefault(mid,{})[resource.id] = resource.name
+    needle = q.strip().casefold()
+    state = state.strip().upper()
+    machine = machine.strip().casefold()
+    matching = []
+    for row in rows:
+        labels = machines.get(row["id"],{})
+        if state and row["state"] != state:
+            continue
+        if machine and not any(machine == s.casefold() for s in (*labels.keys(), *labels.values())):
+            continue
+        if needle and not any(needle in s.casefold() for s in (row["display_name"],row["description"] or "",*labels.values())):
+            continue
+        matching.append(row)
+    offset = min(offset, ((len(matching)-1)//limit)*limit) if matching else 0
+    page = matching[offset:offset+limit]
+    # Leaf counts include non-indexed container/legacy spec forms; inspect only this page's specs.
+    specs = await fetch_all(session,"SELECT id,spec_json FROM output_groups WHERE tenant_id=:tenant AND id=ANY(CAST(:ids AS uuid[]))",
+                            {**params,"ids":[r["id"] for r in page]}) if page else []
+    fields = {row["id"]:B.field_count(_spec_of(row)) for row in specs}
+    items = []
+    for row in page:
+        mid = row["id"]
+        labels = sorted(machines.get(mid,{}).items(),key=lambda kv:(kv[1].casefold(),kv[0]))
+        items.append({"id":str(mid),"name":row["display_name"],"description":row["description"] or "",
+                      "sample_ms":row["sample_ms"],"state":row["state"],"version":row["version"],
+                      "field_count":fields.get(mid,0),"ref_count":counts.get(mid,0),
+                      "machine_ids":[key for key,_ in labels],"machines":[name for _,name in labels],
+                      "created_at":iso_ms(row["created_at"]),"updated_at":iso_ms(row["updated_at"]),
+                      "last_sampled_at":iso_ms(row["sampled_at"]),"error_count":row["error_count"] or 0})
+    return {"items":items,"offset":offset,"limit":limit,"total":len(rows),"matched":len(matching),
+            "running":sum(r["state"]=="RUNNING" for r in matching),
+            "machines":sorted({name for owners in machines.values() for name in owners.values()},key=str.casefold)}
+
+
 async def get_model(session: AsyncSession, tenant_id: UUID, model_id: UUID, *, catalog: R.Catalog | None = None) -> dict[str, Any]:
     row = await _model_row(session, tenant_id, model_id)
     stored = _spec_of(row)
@@ -663,7 +734,8 @@ def _version_conflict(current: int) -> AppError:
     )
 
 
-async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, body: DataModelPatch, correlation_id: str) -> dict[str, Any]:
+async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, body: DataModelPatch, correlation_id: str,
+                      *, permissions: frozenset[str] = frozenset()) -> dict[str, Any]:
     current = await _model_row(session, tenant_id, model_id, lock=True)
     if int(current["version"]) != body.version:
         raise _version_conflict(int(current["version"]))
@@ -680,6 +752,9 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
         issues.extend(await _strict_issues(session, tenant_id, stored))
         if B.has_errors(issues):
             raise _spec_error(issues)
+        if stored != _spec_of(current):
+            from factorix.modules.data_model_impact import require_compatible_consumers
+            await require_compatible_consumers(session, tenant_id, model_id, stored, permissions)
     try:
         updated = await execute_rowcount(
             session,
@@ -752,11 +827,9 @@ async def _archive(session: AsyncSession, tenant_id: UUID, actor: UUID | None, r
     )
 
 
-async def _model_delete_blockers(session: AsyncSession, tenant_id: UUID, model_id: UUID) -> list[str]:
-    params = {"tenant_id":tenant_id,"id":model_id,"needle":f"%{model_id}%"}
+async def _model_reference_blockers(session: AsyncSession, tenant_id: UUID, model_id: UUID) -> list[str]:
+    params = {"tenant_id": tenant_id, "id": model_id, "needle": f"%{model_id}%"}
     checks = (
-        ("Retained snapshots", "SELECT 1 FROM model_snapshots WHERE tenant_id=:tenant_id AND group_id=:id"),
-        ("Output deliveries", "SELECT 1 FROM output_deliveries WHERE tenant_id=:tenant_id AND group_id=:id"),
         ("Recording bindings", "SELECT 1 FROM storage_bindings WHERE tenant_id=:tenant_id AND model_id=:id"),
         ("Storage field bindings", "SELECT 1 FROM storage_field_bindings WHERE tenant_id=:tenant_id AND model_id=:id"),
         ("Storage dependencies", "SELECT 1 FROM storage_dependencies WHERE tenant_id=:tenant_id AND target_id=:id"),
@@ -767,7 +840,89 @@ async def _model_delete_blockers(session: AsyncSession, tenant_id: UUID, model_i
         ("Pending capture", "SELECT 1 FROM replication_capture_intents WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='model' AND state='PENDING'"),
         ("Pending replication", "SELECT 1 FROM replication_outbox WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='model' AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','REPAIR','GAP')"),
     )
-    return [label for label,sql in checks if await fetch_one(session,sql+" LIMIT 1",params)]
+    return [label for label, sql in checks if await fetch_one(session, sql + " LIMIT 1", params)]
+
+
+async def _model_delete_blockers(session: AsyncSession, tenant_id: UUID, model_id: UUID) -> list[str]:
+    params = {"tenant_id": tenant_id, "id": model_id}
+    checks = (
+        ("Retained snapshots", "SELECT 1 FROM model_snapshots WHERE tenant_id=:tenant_id AND group_id=:id"),
+        ("Output deliveries", "SELECT 1 FROM output_deliveries WHERE tenant_id=:tenant_id AND group_id=:id"),
+    )
+    blockers = [label for label, sql in checks if await fetch_one(session, sql + " LIMIT 1", params)]
+    return blockers + await _model_reference_blockers(session, tenant_id, model_id)
+
+
+async def archive_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID,
+                        body: ArchiveIn, correlation_id: str) -> dict[str, Any]:
+    current = await _model_row(session, tenant_id, model_id, lock=True)
+    if int(current["version"]) != body.version:
+        raise _version_conflict(int(current["version"]))
+    if current["status"] != "ACTIVE" or current["state"] != "PAUSED":
+        raise AppError(409, "MODEL_NOT_PAUSED", "Pause the model before archiving it.")
+
+    blockers = await _model_reference_blockers(session, tenant_id, model_id)
+    # Field consumers can reference a point rather than its model. Keep retired identities
+    # in scope as well, since a saved route or rule may still name an earlier generation.
+    consumers = await fetch_all(session, """
+        WITH fields AS (
+            SELECT point_id FROM integration_model_fields
+            WHERE tenant_id=:tenant AND model_id=:model AND NOT replica
+        )
+        SELECT 'Unfinished output deliveries' AS label WHERE EXISTS (
+            SELECT FROM output_deliveries WHERE tenant_id=:tenant AND group_id=:model AND status<>'SENT'
+        )
+        UNION ALL SELECT 'Field publications' WHERE EXISTS (
+            SELECT FROM integration_model_publications WHERE tenant_id=:tenant AND model_id=:model
+        )
+        UNION ALL SELECT 'External exports' WHERE EXISTS (
+            SELECT FROM edge_external_export_grants WHERE tenant_id=:tenant AND source_kind='model_field'
+                AND source_id IN (SELECT point_id FROM fields)
+        )
+        UNION ALL SELECT 'Model result consents' WHERE EXISTS (
+            SELECT FROM edge_model_result_consents WHERE tenant_id=:tenant AND model_id=:model
+        )
+        UNION ALL SELECT 'Integration outputs' WHERE EXISTS (
+            SELECT FROM integration_outputs o WHERE o.tenant_id=:tenant AND o.state<>'REVOKED'
+                AND o.point_ids && ARRAY(SELECT point_id FROM fields)
+        )
+        UNION ALL SELECT 'Pending integration deliveries' WHERE EXISTS (
+            SELECT FROM integration_deliveries d JOIN integration_outputs o
+                ON o.tenant_id=d.tenant_id AND o.id=d.output_id
+            WHERE d.tenant_id=:tenant AND d.status IN ('PENDING','SENDING')
+                AND o.point_ids && ARRAY(SELECT point_id FROM fields)
+        )
+        UNION ALL SELECT 'Application grants' WHERE EXISTS (
+            SELECT FROM integration_applications a JOIN installation_profile i
+                ON i.singleton_id=1 AND i.installation_id=a.installation_id
+            CROSS JOIN LATERAL jsonb_array_elements(a.scope_json->'grants') g
+            WHERE a.tenant_id=:tenant AND a.enabled AND g->>'origin_id'=i.installation_id::text
+                AND g->>'source_kind' IN ('model','model_field') AND g->>'source_id'=CAST(:model AS text)
+        )
+        UNION ALL SELECT 'Alarm rules' WHERE EXISTS (
+            SELECT FROM alarm_rules WHERE tenant_id=:tenant AND source_kind='model_field'
+                AND source_id IN (SELECT point_id FROM fields)
+        )
+        UNION ALL SELECT 'Report templates' WHERE EXISTS (
+            SELECT FROM report_templates t WHERE t.tenant_id=:tenant AND (
+                t.spec::text ILIKE :needle OR EXISTS (
+                    SELECT FROM fields WHERE strpos(lower(CAST(t.spec AS text)), CAST(point_id AS text)) > 0
+                )
+            )
+        )
+        UNION ALL SELECT 'Saved historian views' WHERE EXISTS (
+            SELECT FROM saved_queries WHERE tenant_id=:tenant AND query_spec_json::text ILIKE :needle
+        )
+        UNION ALL SELECT 'Replication backfills' WHERE EXISTS (
+            SELECT FROM replication_backfill_jobs WHERE tenant_id=:tenant
+                AND status IN ('QUEUED','RUNNING','PAUSED') AND selector_json::text ILIKE :needle
+        )
+    """, {"tenant": tenant_id, "model": model_id, "needle": f"%{model_id}%"})
+    blockers.extend(row["label"] for row in consumers)
+    if blockers:
+        raise AppError(409, "ARCHIVE_BLOCKED", "Resolve model dependencies before archiving: " + ", ".join(blockers))
+    await _archive(session, tenant_id, actor, current, correlation_id)
+    return {"id": str(model_id), "status": "ARCHIVED"}
 
 
 async def delete_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, correlation_id: str, *, version: int | None = None) -> dict[str, Any]:
@@ -1262,7 +1417,7 @@ async def models_using_resource(session: AsyncSession, tenant_id: UUID, resource
 
 
 async def archive_models(session: AsyncSession, tenant_id: UUID, actor: UUID | None, models: list[dict[str, Any]], correlation_id: str, *, reason: str | None = None) -> list[dict[str, Any]]:
-    """Archive (soft delete) the given models, as DELETE /data-models/{id} does."""
+    """Archive the given models as part of a parent resource or signal change."""
     out: list[dict[str, Any]] = []
     for model in sorted(models, key=lambda m: str(m["id"])):
         row = await fetch_one(

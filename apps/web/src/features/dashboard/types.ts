@@ -58,7 +58,7 @@ export interface DashboardVariable {
 
 export type SourceRef =
   | { kind: 'signal'; signal_id: string }
-  | { kind: 'model_field'; model_id: string; field_path: string }
+  | { kind: 'model_field'; model_id: string; field_path: string; point_id?: string; field_id?: string }
   | { kind: 'signal_key'; variable: string; key: string }
   | { kind: 'role'; role: string };
 

@@ -44,6 +44,7 @@ def main() -> int:
         ssl_certfile=args.ssl_certfile,
         ssl_keyfile=args.ssl_keyfile,
         lifespan="on",
+        proxy_headers=False,  # Trust the appliance listener, never a client-supplied HTTPS scheme.
     ))
 
 

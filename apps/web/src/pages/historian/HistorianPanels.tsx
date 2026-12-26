@@ -738,12 +738,15 @@ export const ViewsDialog: React.FC<{
   error: string | null;
   onClose: () => void;
   onOpen: (v: SavedView) => void;
-  onDelete: (v: SavedView) => void;
+  onDelete?: (v: SavedView) => void;
   onReload: () => void;
   currentId?: string | null;
 }> = ({ open, views, loading, error, onClose, onOpen, onDelete, onReload, currentId }) => {
   const [q, setQ] = useState('');
   const [confirm, setConfirm] = useState<string | null>(null);
+  useEffect(() => {
+    if (!onDelete) setConfirm(null);
+  }, [onDelete]);
   const list = (views || []).filter((v) => !q || `${v.name} ${v.description || ''}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <Dialog
@@ -767,7 +770,7 @@ export const ViewsDialog: React.FC<{
         </div>
         {error && <Banner tone="error">{error}</Banner>}
         {views && list.length === 0 ? (
-          <p className="py-8 text-center text-[13px] text-[#657794]">{views.length ? 'No view matches.' : 'No saved views yet. Use “Save view” to keep the current selection.'}</p>
+          <p className="py-8 text-center text-[13px] text-[#657794]">{views.length ? 'No view matches.' : onDelete ? 'No saved views yet. Use “Save view” to keep the current selection.' : 'No saved views yet.'}</p>
         ) : (
           <ul className="divide-y divide-[#F1F5FA] border border-[#E3EAF3] rounded-lg">
             {list.map((v) => {
@@ -783,7 +786,7 @@ export const ViewsDialog: React.FC<{
                       {[`${n} series`, range, v.query_spec?.mode, v.description].filter(Boolean).join(' · ')} · updated {formatDateTime(Date.parse(v.updated_at))}
                     </div>
                   </button>
-                  {confirm === v.id ? (
+                  {onDelete && confirm === v.id ? (
                     <span className="flex items-center gap-1.5">
                       <Button size="sm" variant="danger" onClick={() => { setConfirm(null); onDelete(v); }}>
                         Delete
@@ -797,9 +800,11 @@ export const ViewsDialog: React.FC<{
                       <Button size="sm" variant="outline" onClick={() => onOpen(v)}>
                         Open
                       </Button>
-                      <button type="button" aria-label={`Delete view ${v.name}`} title="Delete view" className="p-1.5 rounded text-[#657794] hover:bg-red-50 hover:text-red-700" onClick={() => setConfirm(v.id)}>
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {onDelete && (
+                        <button type="button" aria-label={`Delete view ${v.name}`} title="Delete view" className="p-1.5 rounded text-[#657794] hover:bg-red-50 hover:text-red-700" onClick={() => setConfirm(v.id)}>
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </>
                   )}
                 </li>

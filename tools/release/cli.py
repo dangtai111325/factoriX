@@ -103,7 +103,8 @@ def build(args, root: Path) -> dict:
                 raise ValueError("Rebuilds cannot enable OTA")
             bundle = work / f"FactoriX-{version}"
             info = {"created_at": started, "channel": "internal-demo", "source_commit": commit, "platform": args.platform,
-                    "packaging": profile, "images": instances, "image_archive": sizes}
+                    "packaging": profile, "version": version, "alembic_head": meta["alembic_head"],
+                    "images": instances, "image_archive": sizes}
             if profile == "online":
                 info["dependency_pins"] = dependency_pins
                 if ota_channel:

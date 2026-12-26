@@ -987,13 +987,15 @@ def _export_installer_aliases(source: Path, verified: Any, destination: Path) ->
     launchers = {"windows": "Setup-Windows.exe", "linux": "bash setup-linux.sh"}
     metadata = {
         "version": version, "source_commit": commit,
+        "alembic_head": verified.manifest["alembic_head"],
+        "manifest_sha256": verified.manifest_sha256,
         "ota": verified.manifest.get("capabilities", {}).get("ota") is True,
         "artifacts": {target: {"file": name, "sha256": sha, "bytes": verified.zip_length,
                                "launcher": launchers[target]} for target, name in names.items()},
     }
     updates = (
         "Open Administration → Software Updates to check for signed application updates. "
-        "Review the changes before selecting Update. Data collection may pause briefly."
+        "Only compatible releases with the same database schema can be applied. Review the changes before selecting Update. Data collection may pause briefly."
         if metadata["ota"] else "This installer does not enable software updates."
     )
     readme = f"""# FactoriX IIoT Platform {version} — Demo Preview

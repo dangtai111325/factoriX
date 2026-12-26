@@ -20,7 +20,7 @@ The identity of this installation and the machines that belong to it: roles, cap
 ## Where the data lives
 
 - Installation and fleet state live in PostgreSQL; certificates live on disk.
-- Edge liveness is derived from heartbeat reports, not from a last-seen column written by the edge itself.
+- Edge liveness is derived from heartbeat reports. Heartbeat time is recorded at dispatch and the running appliance version is reported on each beat. If no version evidence is available, use Unknown rather than a guessed release.
 
 ## How to verify
 

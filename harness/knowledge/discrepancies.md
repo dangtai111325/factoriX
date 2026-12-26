@@ -14,7 +14,7 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 | D6 | low | OPEN | Health service docstring cites the deleted `modules.edge_sync` |
 | D7 | medium | GAP | The only frontend test is not executed by any script or CI job |
 | D8 | medium | GAP | Global search endpoint has no test and is outside the golden route lock |
-| D9 | low | OPEN | Coming Soon page keeps unreachable dashboard/historian entries |
+| D9 | low | RESOLVED | Only the two Data Analyst routes expose a preview |
 | D10 | low | OPEN | `ROUTE_TITLES` has an `/admin` key that matches no route |
 | D11 | low | GAP | Legacy PostgreSQL retention routes are mounted without any test |
 | D12 | low | DOC_FIXED | Test README names a compose service `sim`; the service is `simulators` |
@@ -76,11 +76,9 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 - Impact: the endpoint can change shape or disappear without a failing test.
 - Owner: code/tests (add it to the golden route lock).
 
-## D9 — unreachable Coming Soon entries
+## D9 — Data Analyst previews
 
-- Verified: `apps/web/src/pages/FutureModules/ComingSoonPage.tsx` keeps `COMING_SOON_MODULES['/dashboards']` (line 28) and `['/historian']` (line 44) plus `SUBFEATURE_INFO` keys for `/dashboards/{library,builder,widgets}` and `/historian/{explorer,policies,retention}` (lines 127-132). `apps/web/src/App.tsx` mounts the real pages (`138-140`, `148-153`) and redirects every other `/historian/*` path (`164-172`); unmatched paths fall to `NotFoundPage` (`203`). `/dashboards` and `/historian` are shipped features (`features.json` ids `dashboard-studio`, `historian-explorer`).
-- Impact: dead product copy that still claims two shipped modules are "coming soon" if anyone revives the keys.
-- Owner: docs/code (trim keys only).
+Only Analysis Workspace and Advanced Trends in Data Analyst are marked Coming soon. They keep their original analytics URLs. Dashboard and Historian are live features, as are the access-controlled pages for reports, alarms and administration. Keep preview links in `apps/web/src/pages/FutureModules/analysisNavigation.ts` synchronized with the sidebar, breadcrumbs and router.
 
 ## D10 — orphan route-title key
 
@@ -107,7 +105,7 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 
 These were suspected while reading and are recorded here so they are not re-investigated:
 
-- Migration head: current source head is `0030_outbox_dispatch` (down revision `0029_signal_raw_policy`). README, apps/README, infrastructure/README and clean-state allowlist were synchronized. Historical `0024` references in old review records are historical only.
+- Historical migration head at the review snapshot was `0030_outbox_dispatch` (down revision `0029_signal_raw_policy`). README, apps/README, infrastructure/README and clean-state allowlist were synchronized. Historical `0024` references in old review records are historical only.
 - `apps/README.md:25` says `modules/` holds "31 mô-đun"; the directory holds 31 modules plus `__init__.py`.
 - `apps/README.md:58` "5 protocol" count matches `apps/web/src/lib/protocols.ts` (mqtt, modbus, opcua, http, websocket).
 - Route table: `/api/v1/edge-sync/*` is documented as permanently retired and is pinned as such by two tests (`test_route_table.py:68`, `test_removed_features.py:26`).
@@ -117,3 +115,9 @@ These were suspected while reading and are recorded here so they are not re-inve
 ## Guide coverage boundary
 
 The user manual covers workflows and the primary Console controls; a read-only Edge walkthrough does not verify backend writes, conditional Center views, every nested dialog/keyboard state or individual device behavior. Classify those as source-documented or unverified, not GUI acceptance. See the [control reference](../../wiki/thao-tac-web-console.md) and the [verification runbook](../runbooks/verification.md).
+
+## 1.1.0 verification boundaries
+
+- The [source catalog tests](domains/operator-sources.md) cover identity and pagination with two origins of 450 points each. For throughput, latency and resource limits, record the topology, interval, hardware and elapsed window in the [acceptance runbook](../runbooks/edge-center-acceptance.md).
+- [Formula inspection](domains/operator-sources.md) can expose only the input evidence retained for the committed evaluation. Legacy records can lack that evidence.
+- [Output metrics](domains/integration-outputs.md) measure delivery up to the acknowledged transport boundary. End-consumer processing needs recipient-side observations.

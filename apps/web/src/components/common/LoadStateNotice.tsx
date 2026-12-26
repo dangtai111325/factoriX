@@ -20,7 +20,7 @@ export const LoadStateNotice: React.FC<LoadStateNoticeProps> = ({ subject, class
   if (loadState === 'ready') return null;
   if (loadState === 'loading') {
     return (
-      <div role="status" aria-live="polite" className={`flex flex-col items-center justify-center gap-3 py-16 text-[13px] text-[#657794] ${className}`}>
+      <div role="status" aria-live="polite" className={`flex flex-col items-center justify-center gap-3 py-16 text-[13px] text-fx-muted ${className}`}>
         <RefreshCw className="w-5 h-5 animate-spin text-[#94A3B8]" aria-hidden="true" />
         <span>Loading {subject}…</span>
       </div>
@@ -33,7 +33,7 @@ export const LoadStateNotice: React.FC<LoadStateNoticeProps> = ({ subject, class
       </span>
       <div>
         <p className="text-[14px] font-bold text-[#111B37]">Could not load {subject}</p>
-        <p className="text-[12px] text-[#657794] mt-1 max-w-md">
+        <p className="text-[12px] text-fx-muted mt-1 max-w-md">
           The server did not answer{loadError ? ` (${loadError})` : ''}. Your data is not lost. Check the connection to the appliance and try again.
         </p>
       </div>

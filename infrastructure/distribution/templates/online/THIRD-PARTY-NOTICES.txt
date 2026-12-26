@@ -35,3 +35,10 @@ asyncmy 0.3.0: Apache-2.0 (https://pypi.org/project/asyncmy/0.3.0/).
 python-tds 1.17.1: MIT (https://pypi.org/project/python-tds/1.17.1/).
 pyOpenSSL 26.5.1: Apache-2.0 (https://pypi.org/project/pyOpenSSL/26.5.1/).
 sqlglot 30.40.0: MIT (https://pypi.org/project/sqlglot/30.40.0/).
+
+Report rendering dependencies bundled in the application image:
+ReportLab 5.2.0: BSD (https://pypi.org/project/reportlab/5.2.0/).
+Pillow 13.0.0: MIT-CMU (https://pypi.org/project/pillow/13.0.0/).
+charset-normalizer 3.5.3: MIT (https://pypi.org/project/charset-normalizer/3.5.3/).
+DejaVu Sans: Bitstream Vera and DejaVu notices are included with the font at
+apps/center/src/factorix/application/reports/fonts/LICENSE-DejaVu.txt in the image.

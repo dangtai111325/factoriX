@@ -3,6 +3,9 @@ import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { ChevronDown, Database, Layers, LayoutGrid, List, Plus, RefreshCw, Table, Rows3 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
+import { useAuth } from '../../features/auth';
+import { useInstallation } from '../../features/installation';
+import { canWriteStorage } from './access';
 import { StorageEngineSwitcher, StorageEngine } from './StorageEngineSwitcher';
 import { RecordingOverview } from './RecordingOverview';
 import { StorageHealthStrip } from './StorageHealthStrip';
@@ -217,6 +220,9 @@ const DraftsDialog: React.FC<{
 // ------------------------------------------------------------------ page
 
 export const StorageManagementPage: React.FC = () => {
+  const { state } = useAuth();
+  const { capabilities } = useInstallation();
+  const writable = canWriteStorage(state.user?.permissions) && capabilities.can_manage_local_storage;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -252,7 +258,7 @@ export const StorageManagementPage: React.FC = () => {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const loadController = useRef<AbortController>();
 
-  const [localDrafts, setLocalDrafts] = useState<LocalDraft[]>(() => readLocalDrafts());
+  const [localDrafts, setLocalDrafts] = useState<LocalDraft[]>([]);
   const [serverDrafts, setServerDrafts] = useState<StorageDraftItem[]>([]);
   const [draftsOpen, setDraftsOpen] = useState(false);
 
@@ -312,11 +318,12 @@ export const StorageManagementPage: React.FC = () => {
   }, [activeTab]);
 
   const loadDrafts = useCallback(() => {
+    if (!writable) return;
     setLocalDrafts(readLocalDrafts());
     listStorageDrafts()
       .then((r) => setServerDrafts(Array.isArray(r?.items) ? r.items : []))
       .catch(() => setServerDrafts([]));
-  }, []);
+  }, [writable]);
 
   const refreshTDengine = () => {
     setRefreshVersion((v) => v + 1);
@@ -335,7 +342,14 @@ export const StorageManagementPage: React.FC = () => {
     setRefreshVersion((v) => v + 1);
     if (engine === 'tdengine') void loadTDengineData();
   });
-  useEffect(() => loadDrafts(), [loadDrafts]);
+  useEffect(() => {
+    if (writable) loadDrafts();
+    else {
+      setDraftsOpen(false);
+      setLocalDrafts([]);
+      setServerDrafts([]);
+    }
+  }, [writable, loadDrafts]);
 
   useEffect(() => {
     if (!selectedObjectId) {
@@ -378,7 +392,7 @@ export const StorageManagementPage: React.FC = () => {
       <ActionToast toast={toast} onDismiss={dismissToast} />
       <PageHeader
         title="Storage Management"
-        subtitle={engine === 'postgresql' ? 'Read-only' : undefined}
+        subtitle={engine === 'postgresql' || !writable ? 'Read-only' : undefined}
         actions={
           <>
             <StorageEngineSwitcher activeEngine={engine} onChange={setEngine} />
@@ -387,7 +401,7 @@ export const StorageManagementPage: React.FC = () => {
                 <Button variant="outline" size="md" icon={<RefreshCw className={`w-3.5 h-3.5 ${loading || catalogLoading ? 'animate-spin' : ''}`} />} onClick={refreshTDengine} disabled={loading || catalogLoading}>
                   Refresh
                 </Button>
-                <NewMenu items={newItems} onPick={(to) => navigate(to, { state: { from } })} />
+                {writable && <NewMenu items={newItems} onPick={(to) => navigate(to, { state: { from } })} />}
               </>
             )}
           </>
@@ -409,7 +423,7 @@ export const StorageManagementPage: React.FC = () => {
               recordingPaused={stats?.recording_paused ?? null}
               recordingError={stats?.recording_error ?? null}
               loading={stats == null}
-              draftCount={draftCount}
+              draftCount={writable ? draftCount : undefined}
               activeType={activeTab === 'objects' ? typeFilter : undefined}
               onFilterType={setTypeFilter}
               onOpenDrafts={() => {
@@ -446,6 +460,7 @@ export const StorageManagementPage: React.FC = () => {
             />
           ) : activeTab === 'objects' ? (
             <StorageObjectsTable
+              writable={writable}
               selectedObjectId={selectedObjectId}
               onSelectObject={setSelectedObjectId}
               onRefresh={refreshTDengine}
@@ -467,13 +482,13 @@ export const StorageManagementPage: React.FC = () => {
             <EmptyState
               icon={<Database className="w-6 h-6" />}
               title="No storage objects yet"
-              action={
+              action={writable && (
                 <Button variant="primary" size="md" icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/historian/storage/create?kind=database', { state: { from } })}>
                   Create database
                 </Button>
-              }
+              )}
             >
-              Start with a TDengine database, then a supertable (columns + tags) and its subtables.
+              {writable ? 'Start with a TDengine database, then a supertable (columns + tags) and its subtables.' : 'No TDengine databases are available.'}
             </EmptyState>
           ) : (
             <StorageObjectGraph
@@ -489,6 +504,7 @@ export const StorageManagementPage: React.FC = () => {
 
           {selectedObjectId && (
             <StorageObjectDrawer
+              writable={writable}
               objectId={selectedObjectId}
               object={selectedObjectData}
               error={drawerError}
@@ -512,7 +528,7 @@ export const StorageManagementPage: React.FC = () => {
       />
 
       <DraftsDialog
-        open={draftsOpen}
+        open={writable && draftsOpen}
         onClose={() => setDraftsOpen(false)}
         local={localDrafts}
         server={serverDrafts}

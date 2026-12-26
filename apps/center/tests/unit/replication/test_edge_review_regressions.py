@@ -929,6 +929,7 @@ async def test_r22_edge_local_pause_survives_center_heartbeat(monkeypatch: pytes
     assert await fleet_svc.send_edge_heartbeat_once(SimpleNamespace(commit=AsyncMock()))
     payload = request.await_args.kwargs["json_body"]
     assert payload["local_paused"] is True and payload["effective_paused"] is True
+    assert payload["software_version"] == fleet_svc.SOFTWARE_VERSION
     sql, params = execute.await_args.args[1:]
     assert "local_paused" not in sql
     assert params["cp"] is False and params["ep"] is True

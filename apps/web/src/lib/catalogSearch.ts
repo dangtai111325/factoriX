@@ -1,6 +1,6 @@
 /** Match a full installation label as one phrase. Otherwise "01" in SL-401 could select Edge 02. */
 export function catalogSearch(query: string, sources: readonly { originLabel?: string }[]) {
-  const normalize = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ');
+  const normalize = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'d').trim().toLowerCase().replace(/\s+/g, ' ');
   const phrase = ' ' + normalize(query) + ' ';
   if (phrase.trim() === '') return () => true;
   let origin = '';
@@ -11,7 +11,7 @@ export function catalogSearch(query: string, sources: readonly { originLabel?: s
   const terms = (origin ? phrase.replace(' ' + origin + ' ', ' ') : phrase).split(' ').filter(Boolean);
   return (label: string | undefined, text: string) => {
     if (origin && normalize(label || '') !== origin) return false;
-    const haystack = ((label || '') + ' ' + text).toLowerCase();
+    const haystack = normalize((label || '') + ' ' + text);
     return terms.every(term => haystack.includes(term));
   };
 }

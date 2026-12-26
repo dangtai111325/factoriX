@@ -1,4 +1,4 @@
-"""Isolated exact-ZIP acceptance for the FactoriX offline installer.
+"""Isolated exact-ZIP acceptance for the FactoriX installer.
 
 ``accept(zip_path, scratch, manifest)`` qualifies the exact ZIP bytes that were
 built, on the platform running this module (Linux or Windows), without touching
@@ -717,6 +717,8 @@ class Acceptance:
                 packaged = json.loads((self.package_root / "release/manifest.json").read_text(encoding="utf-8"))
                 if packaged != self.manifest:
                     raise ValueError("release/manifest.json differs from the manifest supplied to acceptance")
+                info = json.loads((self.package_root / "release/build-info.json").read_text(encoding="utf-8"))
+                self._check_build_info(info)
                 return {
                     "summary": f"version {packaged.get('version')} · commit {packaged.get('source_commit')}",
                     "version": packaged.get("version"),
@@ -726,7 +728,7 @@ class Acceptance:
                     "package_profile": self.package_profile,
                     "capabilities": packaged.get("capabilities"),
                     "images": sorted((packaged.get("images") or {}).keys()),
-                    "build_info": json.loads((self.package_root / "release/build-info.json").read_text(encoding="utf-8")),
+                    "build_info": info,
                 }
 
             runner.check("PKG-03", manifest_match, "Packaged manifest equals the supplied manifest")
@@ -769,7 +771,11 @@ class Acceptance:
                 for rel, expected in listed.items():
                     if _digest(self.package_root / rel) != expected:
                         raise ValueError(f"Package checksum mismatch: {rel}")
-                return {"summary": f"Verified {len(listed)} packaged files", "files": len(listed)}
+                return {
+                    "summary": f"Verified {len(listed)} packaged files",
+                    "files": len(listed),
+                    "package_fingerprint": _digest(self.package_root / CHECKSUMS),
+                }
 
             runner.check("PKG-05", checksums, "Every packaged file matches the checksum manifest")
             runner.require("PKG-05")
@@ -827,6 +833,29 @@ class Acceptance:
 
             runner.check("PKG-08", dual_digests, "Dual image digests are present for all four images")
             runner.require("PKG-08")
+
+    def _check_build_info(self, info: dict[str, Any]) -> None:
+        for field in ("version", "source_commit", "alembic_head"):
+            if info.get(field) != self.manifest[field]:
+                raise ValueError(f"Build information {field} differs from the manifest")
+        if info.get("platform") != "linux/amd64" or info.get("packaging") != self.package_profile:
+            raise ValueError("Build information platform or profile differs from the package")
+        images = self.manifest["images"]
+        app = info["images"]["app"]
+        if app["alias"] != images["app"]["alias"] or app["image_id"] not in (
+            images["app"]["image_id"], images["app"].get("manifest_digest")
+        ):
+            raise ValueError("Build information describes a different application image")
+        if self.package_profile == "online":
+            pins = {name: image for name, image in images.items() if name != "app"}
+            if info.get("dependency_pins") != pins:
+                raise ValueError("Build information dependency pins differ from the manifest")
+            if self.manifest["capabilities"]["ota"]:
+                from .ota_profile import ROOT_SHA256
+
+                channel = info.get("ota_channel")
+                if channel not in ROOT_SHA256 or info.get("ota_root_sha256") != ROOT_SHA256[channel]:
+                    raise ValueError("Build information OTA channel or public root differs from the pin")
 
     # -- docker / sentinel -------------------------------------------------
 
@@ -1027,6 +1056,12 @@ class Acceptance:
             cwd=self.package_root,
         )
 
+    def _assert_launcher_identity(self, payload: dict[str, Any]) -> None:
+        if payload.get("version") != self.manifest["version"] or payload.get("package_profile") != self.package_profile:
+            raise RuntimeError("Launcher reports a different package version or profile")
+        if payload.get("package_sha256") != self.runner.by_id["PKG-05"]["evidence"]["package_fingerprint"]:
+            raise RuntimeError("Launcher fingerprint differs from the accepted package checksums")
+
     def preflight_phase(self) -> None:
         runner = self.runner
         assert self.package_root is not None
@@ -1046,6 +1081,7 @@ class Acceptance:
                         raise RuntimeError("preflight reports blockers: " + ("; ".join(failures) or "blocked"))
                     if result["returncode"] != 0:
                         raise RuntimeError("preflight failed: " + _detail(result))
+                    self._assert_launcher_identity(payload)
                     return {
                         "summary": f"preflight PASS · package {payload.get('package_sha256', '')[:16]}…",
                         "checks": payload.get("checks"),
@@ -1067,6 +1103,7 @@ class Acceptance:
                             raise RuntimeError("preflight reports blockers")
                         if result["returncode"] != 0:
                             raise RuntimeError("preflight failed: " + _detail(result))
+                        self._assert_launcher_identity(payload)
                         return {
                             "summary": f"preflight PASS · version {payload.get('version')}",
                             "checks": payload.get("checks"),
@@ -1146,6 +1183,8 @@ class Acceptance:
             raise RuntimeError("plan preview failed: " + _detail(result))
         payload = _json_from(result["stdout"])
         plan = payload.get("plan") or {}
+        if plan.get("package_sha256") != self.runner.by_id["PKG-05"]["evidence"]["package_fingerprint"]:
+            raise RuntimeError("Plan references a different package fingerprint")
         if plan.get("http_port") != http_port or plan.get("https_port") != https_port:
             raise RuntimeError("Plan preview did not use the requested isolated ports")
         return payload, plan
@@ -1285,9 +1324,18 @@ class Acceptance:
                 raise RuntimeError(f"{service} belongs to another instance")
             if labels.get("com.factorix.release-version") != self.manifest.get("version"):
                 raise RuntimeError(f"{service} reports a different release version")
+            image = self.manifest["images"][service]
+            actual = item.get("Image")
+            if not isinstance(actual, str) or actual not in (image["image_id"], image["manifest_digest"]):
+                raise RuntimeError(f"{service} container image differs from the packaged release")
+            if service == "app":
+                if labels.get("org.opencontainers.image.revision") != self.manifest["source_commit"]:
+                    raise RuntimeError("Application container source revision differs from the packaged release")
+                if labels.get("org.opencontainers.image.version") != self.manifest["version"]:
+                    raise RuntimeError("Application container image version differs from the packaged release")
             inspected[service] = {
                 "id": item.get("Id"),
-                "image": item.get("Image"),
+                "image": actual,
                 "state": (item.get("State") or {}).get("Status"),
             }
         return {"summary": "Four owned containers run the packaged release", "containers": inspected}
@@ -1795,7 +1843,10 @@ finally:
         profile = client.get("/api/v1/installation")
         if profile["status"] != 200:
             raise RuntimeError(f"Authenticated profile returned HTTP {profile['status']}")
-        return profile["json"] or {}
+        payload = profile["json"] or {}
+        if payload.get("release_version") != self.manifest["version"]:
+            raise RuntimeError("Authenticated installation reports a different release version")
+        return payload
 
     # -- EDGE --------------------------------------------------------------
 
@@ -1961,12 +2012,11 @@ finally:
                         raise RuntimeError(f"Image alias {image.get('alias')} has different bytes (engine {image_id})")
                     observed[service] = image_id
                     sizes[service] = int(size or 0)
-                app = self._container(instance, "app")
-                labels = (app.get("Config") or {}).get("Labels") or {}
-                if labels.get("com.factorix.release-version") != self.manifest.get("version"):
-                    raise RuntimeError("Running app label does not match the packaged version")
+                runtime = self._assert_containers(instance)
                 return {
-                    "summary": f"All four runtime image identities and app label match version {self.manifest.get('version')}",
+                    "summary": f"All four runtime images and app labels match version {self.manifest.get('version')}",
+                    "source_commit": self.manifest["source_commit"],
+                    "containers": runtime["containers"],
                     "images": observed,
                     "image_sizes": sizes,
                     "dual_digests": {
@@ -2139,8 +2189,7 @@ finally:
                     edge, "repair", "--package", root, "--instance", edge["instance_id"], "--json", timeout=3600 if RUNNER == "windows" else 1800
                 )
                 self._wait_ready(edge, timeout=300)
-                if set(self._compose_containers(edge["project"])) != set(SERVICES):
-                    raise RuntimeError("Repair did not restore all four service containers")
+                self._assert_containers(edge)
                 edge["removed"] = False
                 return {"summary": f"Repair restored the stack from the exact ZIP ({root})", "repair": result}
 
@@ -2213,6 +2262,7 @@ finally:
                 center["http"] = Http(center["url"])
                 if center["project"] == edge["project"]:
                     raise RuntimeError("CENTER reused the EDGE Docker project")
+                self._assert_containers(center)
                 return {
                     "summary": f"CENTER {center['instance_id']} {center['state']} at {center['url']}",
                     "instance": center["instance_id"],

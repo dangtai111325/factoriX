@@ -11,12 +11,24 @@ to the new modules (``factorix._shims``).
 
 from __future__ import annotations
 
+import os
+
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+
 # Every name importable from this module before the split (original imports + moved code), see _app_compat.
 from factorix.transport._app_compat import *  # noqa: F401,F403
 from factorix.transport.http.routers import (
     probes as _probes_routes,
     auth as _auth_routes,
     installation as _installation_routes,
+    integrations as _integration_routes,
+    integrations_consent as _integration_consent_routes,
+    integration_outputs as _integration_output_routes,
+    integration_metrics as _integration_metrics_routes,
+    system_health as _system_health_routes,
+    alarms as _alarm_routes,
+    reports as _report_routes,
     fleet as _fleet_routes,
     sync as _sync_routes,
     replication as _replication_routes,
@@ -36,6 +48,9 @@ from factorix.transport.http.routers import (
     edge_legacy as _edge_legacy_routes,
     software_updates as _software_updates_routes,
 )
+from factorix.application.health.system import release_label
+from factorix.transport.http.data_api_v1 import public_api
+from factorix.transport.http.integration_metrics import IntegrationMetrics
 from factorix.transport.ws import stream as _stream_routes
 
 
@@ -87,6 +102,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # but only the process holding the advisory lock may schedule writers.
     notify_task = asyncio.create_task(_pg_notify_bridge_loop(is_leader=is_leader), name="pg-notify-bridge")
     bg_tasks: list[asyncio.Task[Any]] = [stream_heartbeat_task, notify_task]
+    from factorix.application.integration_metrics import run_metrics
+
+    bg_tasks.append(asyncio.create_task(run_metrics(leader=is_leader), name="integration-metrics"))
     if is_leader:
         bg_tasks.append(asyncio.create_task(_background_health_loop(), name="health-loop"))
         from factorix.transport.background.health_loop import start_replication_workers
@@ -101,6 +119,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         listen(note_models)
         bg_tasks.extend(start_replication_workers())
+        from factorix.application.fleet.transfer import run_transfers
+        bg_tasks.append(asyncio.create_task(run_transfers(),name="optional-peer-transfers"))
+        from factorix.application.reports.worker import run_reports
+        from factorix.application.alarms.worker import run_alarms
+
+        bg_tasks.append(asyncio.create_task(run_reports(), name="reports"))
+        bg_tasks.append(asyncio.create_task(run_alarms(), name="owner-alarms"))
+        from factorix.application.integration_outputs.worker import run_outputs
+
+        bg_tasks.append(asyncio.create_task(run_outputs(), name="integration-outputs"))
         # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
         models_engine.ENGINE.start()
         # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
@@ -129,7 +157,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await td_client.close()
 
 
-app = FastAPI(title="FactoriX IIoT Center", version="1.0.0", openapi_url="/api/openapi.json", lifespan=lifespan)
+_CONSOLE_VERSION = "1.1.0"
+app = FastAPI(
+    title="FactoriX IIoT Center",
+    version=release_label("FACTORIX_RELEASE_VERSION", os.getenv("FACTORIX_RELEASE_VERSION")) or _CONSOLE_VERSION,
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
+app.add_middleware(IntegrationMetrics)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.web_origin],
@@ -144,23 +179,39 @@ _auth_routes.app = app
 
 @app.middleware("http")
 async def request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
-    request.state.correlation_id = request.headers.get("x-correlation-id") or uuid.uuid4().hex
+    integration = request.url.path.startswith(("/api/v1/integrations/", "/api/integration/"))
+    supplied = None if integration else request.headers.get("x-correlation-id")
+    request.state.correlation_id = supplied or uuid.uuid4().hex
     started = time.monotonic()
     response = await call_next(request)
     elapsed = time.monotonic() - started
     if elapsed > SLOW_REQUEST_S:
         # Responsiveness evidence (R3 P1): edge sync calls share this single event loop with the UI.
-        logger.warning("Slow request %s %s: %.2f s (status %s)", request.method, request.url.path, elapsed, response.status_code)
+        path = getattr(request.scope.get("route"), "path", "<unmatched>")
+        logger.warning("Slow request %s %s: %.2f s (status %s)", request.method, path, elapsed, response.status_code)
+    if integration:
+        response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Correlation-Id"] = request.state.correlation_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     # img-src data: — Dashboard image widgets embed their (validated PNG/JPEG/WebP/GIF) image as a data URL
     # and the grid's resize handle is an inline SVG; without it the browser blocks every such image.
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'self'"
+        "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+        "font-src 'self'; frame-ancestors 'none'; base-uri 'self'"
     )
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Pydantic validation details can include the entire submitted credential object.
+    if request.url.path.startswith(("/api/v1/integrations/", "/api/v1/system/diagnostics")):
+        return json_error(
+            422, "INVALID_REQUEST", "Invalid integration request.",
+            correlation_id=correlation_id(request),
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(AppError)
@@ -223,7 +274,9 @@ def _mount_spa() -> None:
                         media_type += "; charset=utf-8"
                     headers.update({"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
                     return Response(content=body, media_type=media_type, headers=headers)
-            return FileResponse(candidate, headers=headers or None)
+            # Minimal appliance images may lack the system MIME database for WOFF2.
+            media_type = "font/woff2" if candidate.suffix.lower() == ".woff2" else None
+            return FileResponse(candidate, headers=headers or None, media_type=media_type)
         return FileResponse(index, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
@@ -231,6 +284,14 @@ def _mount_spa() -> None:
 _probes_routes.router.register(app)
 _auth_routes.router.register(app)
 _installation_routes.router.register(app)
+_integration_routes.router.register(app)
+_integration_consent_routes.router.register(app)
+_integration_output_routes.router.register(app)
+_integration_metrics_routes.router.register(app)
+_system_health_routes.router.register(app)
+_alarm_routes.router.register(app)
+_report_routes.router.register(app)
+app.mount("/api/integration/v1", public_api, name="integration_v1")
 _fleet_routes.router.register(app)
 _sync_routes.router.register(app)
 _replication_routes.router.register(app)

@@ -689,9 +689,10 @@ async def test_catalog_delta_refreshes_existing_rows_and_mixed_relations(monkeyp
     assert "version = EXCLUDED.version" in connection_sql
     signal_sql = next(sql for sql, _ in sql_by_prefix if "INSERT INTO replica_signals" in sql)
     assert "history_capable = EXCLUDED.history_capable" in signal_sql
-    model_sql = next(sql for sql, _ in sql_by_prefix if "INSERT INTO replica_models" in sql)
+    model_sql, model_params = next((sql, p) for sql, p in sql_by_prefix if "INSERT INTO replica_models" in sql)
     assert "schema_version = EXCLUDED.schema_version" in model_sql
-    assert "mapped_resource_id = COALESCE" in model_sql
+    assert "mapped_resource_id = EXCLUDED.mapped_resource_id" in model_sql
+    assert model_params["rcid"] == identity[("resource", str(res_id))]
 
     relation_insert = next(
         (sql, params) for sql, params in sql_by_prefix if "INSERT INTO replica_relations" in sql
@@ -729,7 +730,8 @@ async def test_stream_subscription_accepts_active_mirrors_and_drops_revoked_on_r
 
     snapshot_calls: list[list[str]] = []
 
-    async def fake_latest_states(_s: Any, _tid: Any, ids: list[Any]) -> list[dict[str, Any]]:
+    async def fake_latest_states(_s: Any, _tid: Any, ids: list[Any], *, include_trace: bool) -> list[dict[str, Any]]:
+        assert include_trace is True
         snapshot_calls.append([str(item) for item in ids])
         return [
             {

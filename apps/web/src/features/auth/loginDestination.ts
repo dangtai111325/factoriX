@@ -7,3 +7,17 @@ export function loginDestination(from: unknown): string {
   if (/^\/(?:login|register|forgot-password|reset-password|setup)(?:\/|$)/i.test(path)) return fallback
   return from
 }
+
+export const AUDIT_HOME = '/administration/audit'
+
+// Audit-only sessions must not mount the operational catalog, stream or search.
+// Administrators also read audit events, but retain the normal console.
+export function auditOnly(permissions: readonly string[] | undefined) {
+  return permissions?.includes('audit.read') === true && !permissions.includes('metadata.read')
+}
+
+export function sessionDestination(permissions: readonly string[] | undefined, from?: unknown) {
+  const requested = loginDestination(from)
+  if (!auditOnly(permissions)) return requested
+  return requested.split(/[?#]/, 1)[0] === AUDIT_HOME ? requested : AUDIT_HOME
+}

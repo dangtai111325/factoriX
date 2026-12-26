@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from factorix.domain import rules as R
 from factorix.modules import data_models as DM
@@ -287,3 +288,18 @@ async def test_model_delete_blocks_retained_history(store: Store, monkeypatch: p
     assert exc.value.code == "DELETE_BLOCKED"
     assert model["id"] in store.models
     assert not any("DELETE FROM output_groups" in sql for sql in store.statements)
+
+
+
+def test_model_archive_requires_administrator_and_positive_integer_version():
+    from factorix.platform import permissions
+
+    route = "/api/v1/data-models/{model_id}/archive"
+    permission = permissions.permission_for_route("POST", route)
+    assert permission == permissions.ADMIN_SYSTEM
+    assert [role for role in permissions.ROLE_CATALOG if permissions.has_permission(role, permission)] == [
+        permissions.ADMINISTRATOR
+    ]
+    for body in ({}, {"version": 0}, {"version": -1}, {"version": True}, {"version": "1"}):
+        with pytest.raises(ValidationError):
+            DM.ArchiveIn.model_validate(body)
