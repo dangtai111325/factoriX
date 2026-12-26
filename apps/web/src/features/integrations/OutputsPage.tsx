@@ -158,7 +158,7 @@ function DeliveryContent() {
         outputs.reload(); setCursors([null]); setRefresh(n => n + 1);
       }}>Refresh</Button>}>
       <div className="mb-4 flex flex-wrap items-end gap-3">
-        <label className="block w-full max-w-md text-[12px] font-semibold">Output
+        <label className="fx-field-label block w-full max-w-md">Output
           <SelectControl className="mt-1 w-full" value={id} disabled={outputs.loading || !!outputs.error}
             onChange={e => { setParams(e.target.value ? { output: e.target.value } : {}); setCursors([null]); }}>
             <option value="">Select output</option>

@@ -40,8 +40,8 @@ export function SystemSettingsPage() {
         <div><dt className="text-xs text-fx-muted">Display name</dt><dd className="break-words font-medium">{profile.display_name}</dd></div>
         <div><dt className="text-xs text-fx-muted">Timezone</dt><dd>{profile.timezone}</dd></div>
       </dl> :
-        <div className="space-y-3 text-[13px]"><label className="text-xs block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
-          <label className="text-xs block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
+        <div className="space-y-3 text-[13px]"><label className="fx-field-label block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
+          <label className="fx-field-label block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
           <p className="text-xs text-fx-muted">Timezone changes affect display. Stored timestamps and existing schedule definitions remain unchanged.</p>
           <div className="flex gap-2"><Button icon={<Save size={14} aria-hidden="true" />} disabled={busy} onClick={() => void save()}>Save settings</Button><Button variant="outline" onClick={() => setVersion(null)}>Cancel</Button></div></div>}
       {error && <InlineNotice className="my-2">{error}</InlineNotice>}{notice && <InlineNotice tone="success" className="mt-2">{notice}</InlineNotice>}

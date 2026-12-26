@@ -76,15 +76,15 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
   return (
     <div className="space-y-4">
       <div>
-        <label htmlFor="app-source-kind" className="text-[12px] font-semibold">Source type</label>
-        <SelectControl id="app-source-kind" className="ml-2" value={kind} onChange={event => {
+        <label htmlFor="app-source-kind" className="fx-field-label block">Source type</label>
+        <SelectControl id="app-source-kind" className="mt-1" value={kind} onChange={event => {
           setKind(event.target.value as GrantKind); setQuery(''); setResults([]); setCursors([null]); setNextCursor(null); setStatus('loading');
         }}>
           <option value="signal">Signals</option><option value="asset">Assets</option>
           <option value="model">Data models</option><option value="model_field">Model fields</option>
           <option value="dashboard">Dashboards</option><option value="report">Report runs</option>
         </SelectControl>
-        <label htmlFor="app-source-filter" className="mt-2 block text-[12px] font-semibold">Sources</label>
+        <label htmlFor="app-source-filter" className="fx-field-label mt-2 block">Sources</label>
         <div className="relative mt-1">
           <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
           <InputControl id="app-source-filter" type="search" className="!pl-9" value={query}

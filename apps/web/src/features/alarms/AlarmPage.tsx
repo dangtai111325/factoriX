@@ -73,7 +73,7 @@ function AlarmFilter({ kind, value, origin, factory, onChange }: {
   const label = kind === 'origin' ? 'Edge / origin' : kind === 'factory' ? 'Factory' : 'Asset';
   const options = page?.items || [];
   return <div className="min-w-0 space-y-1">
-    <label className="text-xs font-semibold">{label}
+    <label className="fx-field-label">{label}
       <Select className="mt-1" aria-label={label} value={value} onChange={e => {
         const id = e.target.value;
         setSelected(options.find(x => x.id === id) || null); onChange(id);
@@ -141,7 +141,7 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
       {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} />}
       {item.ack_note && <p>ACK note · {item.ack_note}</p>}
       {item.can_ack && <div className="space-y-2">
-        <label className="text-xs block">Acknowledgement note
+        <label className="fx-field-label block">Acknowledgement note
           <TextInput className="mt-1" maxLength={500} value={note} onChange={e => setNote(e.target.value)} />
         </label>
         <Button icon={<Check size={14} aria-hidden="true" />} size="sm" onClick={() => setConfirm(true)}>Acknowledge</Button>
@@ -212,10 +212,10 @@ function Incidents() {
     {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
     <Card title="Alarms" subtitle="Active incidents and cleared incidents that still need acknowledgement.">
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-        <label className="text-xs font-semibold">State<Select className="mt-1" value={state} onChange={e => { setState(e.target.value as typeof state); resetPage(); }}>
+        <label className="fx-field-label">State<Select className="mt-1" value={state} onChange={e => { setState(e.target.value as typeof state); resetPage(); }}>
           <option value="active">Active</option><option value="needs_action">Needs action</option><option value="all">All</option>
         </Select></label>
-        <label className="text-xs font-semibold">Severity<Select className="mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
+        <label className="fx-field-label">Severity<Select className="mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
           <option value="">All severities</option>{severities.map(s => <option key={s} value={s}>{severityLabels[s]}</option>)}
         </Select></label>
         <AlarmFilter kind="origin" value={origin} onChange={id => { setOrigin(id); setFactory(''); setAsset(''); setCause(''); resetPage(); }} />
@@ -269,7 +269,7 @@ function History() {
   return <div className="space-y-4">
     {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
     <Card title="Alarm history" subtitle="Incident transitions retain their original and received times.">
-      <div className="mb-3 flex flex-wrap items-end gap-2"><label className="min-w-0 max-w-md flex-1 basis-48 text-xs font-semibold">Incident ID (optional)<TextInput className="mt-1" value={incident}
+      <div className="mb-3 flex flex-wrap items-end gap-2"><label className="fx-field-label min-w-0 max-w-md flex-1 basis-48">Incident ID (optional)<TextInput className="mt-1" value={incident}
         onChange={e => { setIncident(e.target.value); setCursors([null]); }} /></label>
         <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
       </div>

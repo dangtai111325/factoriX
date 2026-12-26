@@ -134,7 +134,7 @@ function Runs({ info }: { info: ReportInfo }) {
     action={<Button size="sm" variant="outline" icon={<RefreshCw size={14} />} onClick={() => setRefresh(n => n + 1)}>Refresh</Button>}>
     <div className="space-y-3 text-[13px]">
       <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,24rem)_12rem]"><SearchField label="Search reports" placeholder="Report name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-        <label className="text-xs">State<SelectControl className="mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
+        <label className="fx-field-label">State<SelectControl className="mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
           <option value="">All states</option>{(Object.keys(stateLabels) as ReportRun['state'][]).map(s => <option key={s} value={s}>{stateLabels[s]}</option>)}</SelectControl></label></div>
       {(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}{notice && <InlineNotice tone="success">{notice}</InlineNotice>}
       {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}{page && !page.items.length && <p className="py-5 text-center text-fx-muted">No generated reports match.</p>}

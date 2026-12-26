@@ -144,31 +144,31 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
   return <Card title="Create output" subtitle="New outputs start as drafts. Activate only after reviewing the destination.">
     <form className="space-y-3" onSubmit={submit}>
       <div className="grid gap-3 sm:grid-cols-2">
-      <label className="block text-[12px] font-semibold">Name
+      <label className="fx-field-label block">Name
         <InputControl required maxLength={160} className="mt-1 w-full" value={name} onChange={e => setName(e.target.value)} />
       </label>
-      <label className="block text-[12px] font-semibold">Transport
+      <label className="fx-field-label block">Transport
         <SelectControl className="mt-1 w-full" value={kind} onChange={e => {
           setKind(e.target.value as OutputDraft['kind']); setQos(1); setPassword(''); setUsername(''); setTopic(''); setEndpoint('');
         }}><option value="webhook">Webhook</option><option value="mqtt">MQTT</option></SelectControl>
       </label>
-      <label className="block text-[12px] font-semibold sm:col-span-2">TLS endpoint
+      <label className="fx-field-label block sm:col-span-2">TLS endpoint
         <InputControl required maxLength={512} className="mt-1 w-full" placeholder={kind === 'mqtt' ? 'mqtts://broker.example:8883' : 'https://example.com/receive'}
           value={endpoint} onChange={e => setEndpoint(e.target.value)} />
       </label>
       {kind === 'mqtt' && <>
-        <label className="block text-[12px] font-semibold sm:col-span-2">Topic
+        <label className="fx-field-label block sm:col-span-2">Topic
           <InputControl required maxLength={255} className="mt-1 w-full" value={topic} onChange={e => setTopic(e.target.value)} />
         </label>
         <p className="break-all text-xs text-fx-muted sm:col-span-2">Prefix · factorix/{profile?.installation_id || 'installation ID'}/</p>
-        <label className="block text-[12px] font-semibold">Username (optional)
+        <label className="fx-field-label block">Username (optional)
           <InputControl maxLength={256} autoComplete="off" className="mt-1 w-full" value={username} onChange={e => setUsername(e.target.value)} />
         </label>
-        <label className="block text-[12px] font-semibold">Password (optional)
+        <label className="fx-field-label block">Password (optional)
           <InputControl type="password" maxLength={4096} autoComplete="new-password" className="mt-1 w-full" value={password} onChange={e => setPassword(e.target.value)} />
         </label>
       </>}
-        <label className="text-[12px] font-semibold">Trigger
+        <label className="fx-field-label">Trigger
           <SelectControl className="mt-1 w-full" value={trigger} onChange={e => {
             setTrigger(e.target.value as OutputDraft['trigger']);
             setQos(1); setThreshold(''); setSelected([]); setEvents([]);
@@ -176,11 +176,11 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
             {triggers.map(value => <option key={value} value={value}>{triggerNames[value]}</option>)}
           </SelectControl>
         </label>
-        {!eventTrigger && <label className="text-[12px] font-semibold">Interval (ms)
+        {!eventTrigger && <label className="fx-field-label">Interval (ms)
           <InputControl type="number" min={1000} max={3600000} required className="mt-1 w-full" value={interval}
             onChange={e => setInterval(e.target.value)} />
         </label>}
-        {kind === 'mqtt' && <label className="block text-[12px] font-semibold">Quality of service
+        {kind === 'mqtt' && <label className="fx-field-label block">Quality of service
           <SelectControl className="mt-1 w-full" value={eventTrigger ? 1 : qos} disabled={eventTrigger}
             onChange={e => setQos(e.target.value === '0' ? 0 : 1)}>
             <option value="1">QoS 1 · Broker acknowledgement</option>
@@ -191,7 +191,7 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
               : 'No acknowledgement, retry or replay. Samples may be lost.'}
           </span>
         </label>}
-        {trigger === 'change' && <label className="block text-[12px] font-semibold">Deadband (optional)
+        {trigger === 'change' && <label className="fx-field-label block">Deadband (optional)
           <InputControl type="number" min="0" step="any" className="mt-1 w-full" value={threshold}
             placeholder="Any change" onChange={e => setThreshold(e.target.value)} />
           <span className="mt-1 block font-normal text-fx-muted">

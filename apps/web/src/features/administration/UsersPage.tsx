@@ -34,14 +34,14 @@ function UsersEditor({ user, roles, onDone, onCancel }: { user?: AdminUser; role
   }
   return <Card title={user ? 'Edit user' : 'Create user'}><div className="space-y-3 text-[13px]">
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="text-xs">Login<TextInput className="mt-1" value={login} disabled={!!user} autoComplete="off" onChange={e => setLogin(e.target.value)} /></label>
-      <label className="text-xs">Email<TextInput type="email" className="mt-1" value={email} disabled={!!user} onChange={e => setEmail(e.target.value)} /></label>
-      <label className="text-xs">Full name<TextInput className="mt-1" maxLength={120} value={name} onChange={e => setName(e.target.value)} /></label>
-      <label className="text-xs">Role<Select className="mt-1" value={role} onChange={e => setRole(e.target.value)}>
+      <label className="fx-field-label">Login<TextInput className="mt-1" value={login} disabled={!!user} autoComplete="off" onChange={e => setLogin(e.target.value)} /></label>
+      <label className="fx-field-label">Email<TextInput type="email" className="mt-1" value={email} disabled={!!user} onChange={e => setEmail(e.target.value)} /></label>
+      <label className="fx-field-label">Full name<TextInput className="mt-1" maxLength={120} value={name} onChange={e => setName(e.target.value)} /></label>
+      <label className="fx-field-label">Role<Select className="mt-1" value={role} onChange={e => setRole(e.target.value)}>
         {roles.map(r => <option key={r.role} value={r.role}>{r.label}</option>)}</Select></label>
-      {!user && <><label className="text-xs">Initial password<TextInput type="password" autoComplete="new-password" className="mt-1" value={password} onChange={e => setPassword(e.target.value)} /></label>
-        <label className="text-xs">Locale<Select className="mt-1" value={locale} onChange={e => setLocale(e.target.value)}><option value="en">English</option><option value="vi">Tiếng Việt</option></Select></label>
-        <label className="text-xs">Timezone<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label></>}
+      {!user && <><label className="fx-field-label">Initial password<TextInput type="password" autoComplete="new-password" className="mt-1" value={password} onChange={e => setPassword(e.target.value)} /></label>
+        <label className="fx-field-label">Locale<Select className="mt-1" value={locale} onChange={e => setLocale(e.target.value)}><option value="en">English</option><option value="vi">Tiếng Việt</option></Select></label>
+        <label className="fx-field-label">Timezone<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label></>}
     </div>
     {user && <label className="text-xs"><Checkbox checked={disabled} onChange={e => setDisabled(e.target.checked)} /> Account locked</label>}
     <details className="rounded border border-fx-border p-2"><summary className="cursor-pointer font-semibold">Role permissions</summary>
@@ -67,8 +67,8 @@ function PasswordReset({ user, onDone, onCancel }: { user: AdminUser; onDone: ()
     catch (err) { setError(adminError(err)); } finally { setBusy(false); }
   }
   return <Card title={'Reset password · ' + user.login}><div className="space-y-2 text-[13px]">
-    <label className="text-xs block">New password<TextInput type="password" autoComplete="new-password" className="mt-1" value={password} onChange={e => setPassword(e.target.value)} /></label>
-    <label className="text-xs block">Confirm password<TextInput type="password" autoComplete="new-password" className="mt-1" value={repeat} onChange={e => setRepeat(e.target.value)} /></label>
+    <label className="fx-field-label block">New password<TextInput type="password" autoComplete="new-password" className="mt-1" value={password} onChange={e => setPassword(e.target.value)} /></label>
+    <label className="fx-field-label block">Confirm password<TextInput type="password" autoComplete="new-password" className="mt-1" value={repeat} onChange={e => setRepeat(e.target.value)} /></label>
     {error && <InlineNotice className="my-2">{error}</InlineNotice>}
     {review && <p>Confirm reset. All sessions for this account will be revoked.</p>}
     <div className="flex gap-2"><Button disabled={busy || !password || password !== repeat} onClick={() => review ? void save() : setReview(true)}>{review ? 'Confirm reset' : 'Review reset'}</Button>

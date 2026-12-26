@@ -96,7 +96,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
         <Button size="sm" icon={<Activity size={14} />} disabled={!canReadLatest || !point.capabilities.latest} onClick={() => onLatest(point)}>Read latest</Button>
         {(!canReadLatest || !point.capabilities.latest) && <p>Latest values require permission to read current values.</p>}
         {canHistory && activeMode && <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 text-[12px]">History mode
+          <label className="fx-field-label flex items-center gap-2">History mode
             <SelectControl value={activeMode} onChange={e => setMode(e.target.value as HistoryMode)}>
               {modes.map(item => <option key={item} value={item}>{item}</option>)}
             </SelectControl>

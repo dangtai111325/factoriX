@@ -139,7 +139,7 @@ export function ModelResultConsent() {
         <Button size="sm" variant="outline" disabled={sourcePages.length < 2} onClick={() => setSourcePages(old => old.slice(0, -1))}>Previous sources</Button>
         <Button size="sm" variant="outline" disabled={!sourceNext} onClick={() => { if (sourceNext) setSourcePages(old => [...old, sourceNext]); }}>Next sources</Button>
       </div>
-      <label className="block">Center field reference JSON
+      <label className="fx-field-label block">Center field reference JSON
         <TextAreaControl className="mt-1 w-full font-mono" rows={3} value={reference} onChange={e => setReference(e.target.value)}
           placeholder='Paste the copied model field reference' />
       </label>

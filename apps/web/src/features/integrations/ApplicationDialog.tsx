@@ -100,11 +100,11 @@ export function ApplicationDialog({ action, close, update }: {
               <fieldset disabled={submit.pending || discard} className="p-5 space-y-4 overflow-y-auto min-h-0">
                 {action.type === 'create' && (
                   <>
-                    <label className="block text-[12px] font-semibold">Name (required)
+                    <label className="fx-field-label block">Name (required)
                       <InputControl required maxLength={160} value={name} onChange={event => setName(event.target.value)}
                         className="fx-input mt-1 font-normal" autoComplete="off" />
                     </label>
-                    <label className="block text-[12px] font-semibold">Description (optional)
+                    <label className="fx-field-label block">Description (optional)
                       <TextAreaControl maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
                         className="fx-input !py-2 mt-1 font-normal" rows={2} />
                     </label>
@@ -122,7 +122,7 @@ export function ApplicationDialog({ action, close, update }: {
                   <p className="text-amber-800 break-words">Rotating immediately revokes {action.key.prefix}. Update the client with the new key.</p>
                 )}
                 {action.type !== 'scope' && (
-                  <label className="block text-[12px] font-semibold">Key expiry (UTC)
+                  <label className="fx-field-label block">Key expiry (UTC)
                     <InputControl className="mt-1 font-normal" type="datetime-local" required value={expiry}
                       aria-invalid={error.includes('expiry') || undefined}
                       aria-describedby={error.includes('expiry') ? errorId : undefined}

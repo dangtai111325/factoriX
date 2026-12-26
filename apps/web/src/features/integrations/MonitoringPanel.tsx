@@ -31,7 +31,7 @@ export function MonitoringPanel({ applicationId, metrics, onDenied }: {
     } finally { setPending(null); }
   }
   return <Card title="Monitoring" subtitle="Read measurements for signals authorized by this application.">
-    <label className="block max-w-lg text-[13px] font-semibold">Origin ID (optional)
+    <label className="fx-field-label block max-w-lg">Origin ID (optional)
       <InputControl className="mt-1 w-full" value={origin} maxLength={36} placeholder="All authorized origins"
         onChange={e => { setOrigin(e.target.value); setResult(null); setError(''); }} disabled={!!pending} />
     </label>

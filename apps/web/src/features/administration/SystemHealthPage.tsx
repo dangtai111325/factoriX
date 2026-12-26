@@ -142,7 +142,7 @@ function HealthContent() {
   }, [minutes, refresh]);
   return <FeaturePage title="System Health" subtitle="Health and storage for this installation." action={
     <div className="flex flex-wrap items-end gap-2">
-      <label className="text-xs font-medium text-fx-muted">Traffic window
+      <label className="fx-field-label">Traffic window
         <Select controlSize="compact" value={minutes} className="mt-1" onChange={e => setMinutes(Number(e.target.value))}>
           <option value={15}>15 min</option><option value={60}>1 hour</option><option value={1440}>24 hours</option>
         </Select>

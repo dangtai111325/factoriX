@@ -51,12 +51,12 @@ export function AuditPageView() {
   return <FeaturePage title="Audit Log" subtitle="Search recorded administrative and operational events. Details contain a restricted summary.">
     <Card><div className="space-y-3 text-[13px]">
       <FilterBar>
-        {(['actor_id', 'entity_type', 'event_type'] as const).map(k => <label key={k} className="text-xs">{({ actor_id: 'Actor UUID', entity_type: 'Object type', event_type: 'Action code' })[k]}
+        {(['actor_id', 'entity_type', 'event_type'] as const).map(k => <label key={k} className="fx-field-label">{({ actor_id: 'Actor UUID', entity_type: 'Object type', event_type: 'Action code' })[k]}
           <TextInput className="mt-1" value={draft[k]} onChange={e => setDraft({ ...draft, [k]: e.target.value })} /></label>)}
-        {(['outcome', 'severity'] as const).map(k => <label key={k} className="text-xs">{k === 'outcome' ? 'Outcome' : 'Severity'}
+        {(['outcome', 'severity'] as const).map(k => <label key={k} className="fx-field-label">{k === 'outcome' ? 'Outcome' : 'Severity'}
           <Select className="mt-1" value={draft[k]} onChange={e => setDraft({ ...draft, [k]: e.target.value })}>
             <option value="">All</option>{(k === 'outcome' ? ['SUCCESS', 'FAILED', 'UNKNOWN'] : ['INFO', 'WARN', 'ERROR']).map(v => <option key={v}>{v}</option>)}</Select></label>)}
-        {(['from_time', 'to_time'] as const).map(k => <label key={k} className="text-xs">{k === 'from_time' ? 'From (UTC)' : 'To, exclusive (UTC)'}
+        {(['from_time', 'to_time'] as const).map(k => <label key={k} className="fx-field-label">{k === 'from_time' ? 'From (UTC)' : 'To, exclusive (UTC)'}
           <DateTimePicker className="mt-1" value={draft[k]} onChange={e => setDraft({ ...draft, [k]: e.target.value })} /></label>)}
       </FilterBar>
       <div className="flex gap-2"><Button icon={<ListFilter size={14} aria-hidden="true" />} size="sm" onClick={apply}>Apply filters</Button>

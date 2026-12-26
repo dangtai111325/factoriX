@@ -76,13 +76,13 @@ export function AssetBrowser({ applicationId, onSelect, onDenied }: {
   function navigate(path: Asset[]) { setParents(path); setQuery(''); setCursors([null]); }
   return <Card title="Assets and origins" subtitle="Browse assets available to this application. Search includes visible assets at any level.">
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="text-[12px] font-semibold">Origin
+      <label className="fx-field-label">Origin
         <SelectControl className="mt-1 w-full" value={origin} onChange={e => { setOrigin(e.target.value); navigate([]); }}>
           <option value="">All visible origins</option>
           {origins.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}</option>)}
         </SelectControl>
       </label>
-      <label className="text-[12px] font-semibold">Search assets
+      <label className="fx-field-label">Search assets
         <InputControl className="mt-1 w-full" value={query} maxLength={256} placeholder="Name or code"
           onChange={e => { setQuery(e.target.value); setParents([]); setCursors([null]); }} />
       </label>

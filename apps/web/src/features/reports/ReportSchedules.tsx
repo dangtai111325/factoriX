@@ -46,17 +46,17 @@ function ScheduleEditor({ existing, info, onSave, onCancel }: {
   }
   return <Card title={existing ? 'Edit schedule' : 'New schedule'}><div className="space-y-3 text-[13px]">
     <div className="grid gap-3 sm:grid-cols-2">
-      <label>Name<InputControl className="mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
-      <label>Timezone (IANA)<InputControl className="mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
-      <label>Frequency<SelectControl className="mt-1" value={draft.frequency} onChange={e => patch({ frequency: e.target.value as ScheduleDraft['frequency'] })}>
+      <label className="fx-field-label">Name<InputControl className="mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
+      <label className="fx-field-label">Timezone (IANA)<InputControl className="mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
+      <label className="fx-field-label">Frequency<SelectControl className="mt-1" value={draft.frequency} onChange={e => patch({ frequency: e.target.value as ScheduleDraft['frequency'] })}>
         {(Object.keys(frequencyLabels) as ScheduleDraft['frequency'][]).map(f => <option key={f} value={f}>{frequencyLabels[f]}</option>)}</SelectControl></label>
-      {draft.frequency !== 'manual' && draft.frequency !== 'shift' && <label>Local time<InputControl type="time" className="mt-1" value={draft.local_time} onChange={e => patch({ local_time: e.target.value })} /></label>}
-      {draft.frequency === 'monthly' && <label>Day of month<InputControl type="number" min={1} max={31} className="mt-1" value={draft.month_day ?? ''} onChange={e => patch({ month_day: e.target.value ? Number(e.target.value) : null })} /></label>}
-      {draft.frequency === 'shift' && <label>Shift<SelectControl className="mt-1" value={draft.shift_id || ''} onChange={e => patch({ shift_id: e.target.value || null })}>
+      {draft.frequency !== 'manual' && draft.frequency !== 'shift' && <label className="fx-field-label">Local time<InputControl type="time" className="mt-1" value={draft.local_time} onChange={e => patch({ local_time: e.target.value })} /></label>}
+      {draft.frequency === 'monthly' && <label className="fx-field-label">Day of month<InputControl type="number" min={1} max={31} className="mt-1" value={draft.month_day ?? ''} onChange={e => patch({ month_day: e.target.value ? Number(e.target.value) : null })} /></label>}
+      {draft.frequency === 'shift' && <label className="fx-field-label">Shift<SelectControl className="mt-1" value={draft.shift_id || ''} onChange={e => patch({ shift_id: e.target.value || null })}>
         <option value="">Choose shift</option>{draft.shift_id && !shifts.page?.items.some(s => s.id === draft.shift_id) && <option value={draft.shift_id}>{draft.shift_id}</option>}
         {shifts.page?.items.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</SelectControl></label>}
-      <label>Grace (minutes)<InputControl type="number" min={0} className="mt-1" value={draft.grace_minutes} onChange={e => patch({ grace_minutes: Number(e.target.value) })} /></label>
-      <label>Missed run policy<SelectControl className="mt-1" value={draft.missed_policy} onChange={e => patch({ missed_policy: e.target.value as ScheduleDraft['missed_policy'] })}>
+      <label className="fx-field-label">Grace (minutes)<InputControl type="number" min={0} className="mt-1" value={draft.grace_minutes} onChange={e => patch({ grace_minutes: Number(e.target.value) })} /></label>
+      <label className="fx-field-label">Missed run policy<SelectControl className="mt-1" value={draft.missed_policy} onChange={e => patch({ missed_policy: e.target.value as ScheduleDraft['missed_policy'] })}>
         <option value="skip">Skip</option><option value="catch_up_one">Catch up once</option></SelectControl></label>
     </div>
     {draft.frequency === 'weekly' && <fieldset className="flex flex-wrap gap-3"><legend>Weekdays</legend>{weekdays.map((day, i) =>
@@ -99,19 +99,19 @@ function ShiftEditor({ existing, onSave, onCancel }: { existing?: Shift; onSave:
     catch (err) { setError(reportError(err)); } finally { setBusy(false); }
   }
   return <Card title={existing ? 'Edit production shifts' : 'New production shifts'}><div className="space-y-3 text-[13px]">
-    <div className="grid gap-3 sm:grid-cols-2"><label>Name<InputControl className="mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
-      <label>Timezone (IANA)<InputControl className="mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
-      <label>Factory<SelectControl className="mt-1" value={draft.factory_id || ''} onChange={e => patch({ factory_id: e.target.value || null })}>
+    <div className="grid gap-3 sm:grid-cols-2"><label className="fx-field-label">Name<InputControl className="mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
+      <label className="fx-field-label">Timezone (IANA)<InputControl className="mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
+      <label className="fx-field-label">Factory<SelectControl className="mt-1" value={draft.factory_id || ''} onChange={e => patch({ factory_id: e.target.value || null })}>
         <option value="">All factories</option>{draft.factory_id && !factories.some(r => r.id === draft.factory_id) && <option value={draft.factory_id}>{draft.factory_id}</option>}
         {factories.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</SelectControl></label></div>
     {draft.periods.map((period, i) => <div key={i} className="grid gap-2 rounded border border-fx-border p-2 sm:grid-cols-4">
-      {(['name', 'start_local', 'end_local'] as const).map(field => <label key={field}>{field === 'name' ? 'Name' : field === 'start_local' ? 'Start (local)' : 'End (local)'}
+      {(['name', 'start_local', 'end_local'] as const).map(field => <label key={field} className="fx-field-label">{field === 'name' ? 'Name' : field === 'start_local' ? 'Start (local)' : 'End (local)'}
         <InputControl type={field === 'name' ? 'text' : 'time'} className="mt-1" value={period[field]}
           onChange={e => patch({ periods: draft.periods.map((p, n) => n === i ? { ...p, [field]: e.target.value } : p) })} /></label>)}
       <Button size="sm" variant="ghost" onClick={() => patch({ periods: draft.periods.filter((_, n) => n !== i) })}>Remove</Button>
     </div>)}
     <Button size="sm" variant="outline" onClick={() => patch({ periods: [...draft.periods, { name: '', start_local: '00:00', end_local: '08:00' }] })}>Add period</Button>
-    <label className="block">Production date<InputControl type="date" className="mt-1" value={date} onChange={e => { setDate(e.target.value); setPreview(null); }} /></label>
+    <label className="fx-field-label block">Production date<InputControl type="date" className="mt-1" value={date} onChange={e => { setDate(e.target.value); setPreview(null); }} /></label>
     {error && <InlineNotice>{error}</InlineNotice>}
     {preview && <div><strong>Production windows</strong>{preview.windows.map((w, i) => <p key={i}>{w.name} · {w.production_date} · <RangeText range={w.range} /></p>)}
       {preview.issues.map((issue, i) => <p key={i}>{issueLabel(issue)}</p>)}</div>}

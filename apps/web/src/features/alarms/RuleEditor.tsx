@@ -123,12 +123,12 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
   return <Card title={rule ? 'Edit alarm rule' : 'New alarm rule'} subtitle="Preview uses test samples and does not send real events.">
     <div className="space-y-3 text-[13px] text-fx-body">
       {rule && <RuleRevisions id={rule.id} />}
-      <label className="text-xs block font-semibold">Rule name
+      <label className="fx-field-label block">Rule name
         <TextInput className="mt-1" maxLength={128} value={draft.name} onChange={e => update({ name: e.target.value })} />
       </label>
       <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
         <legend className="px-1 font-semibold">Source</legend>
-        <label className="text-xs block">Source type
+        <label className="fx-field-label block">Source type
           <Select className="mt-1" value={draft.source_kind} onChange={e => {
             const kind = e.target.value as AlarmKind;
             setSource(null); setQuery(''); setPages([null]);
@@ -157,41 +157,41 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
           <Button icon={<Search size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setInspectId(draft.source_id)}>Inspect data</Button>}
         {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} /> }
       </fieldset>
-      <label className="text-xs block font-semibold">Condition
+      <label className="fx-field-label block">Condition
         <Select className="mt-1" value={draft.condition} onChange={e => changeCondition(e.target.value as Condition)}>
           {options.map(option => <option key={option} value={option}>{conditionLabels[option]}</option>)}
         </Select>
       </label>
       {numeric && <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs">Activation threshold {source?.unit ? '(' + source.unit + ')' : ''}
+        <label className="fx-field-label">Activation threshold {source?.unit ? '(' + source.unit + ')' : ''}
           <NumberInput step="any" className="mt-1" value={typeof draft.threshold === 'number' ? draft.threshold : ''}
             onChange={e => update({ threshold: e.target.value === '' ? null : Number(e.target.value) })} />
         </label>
-        <label className="text-xs">Clear threshold
+        <label className="fx-field-label">Clear threshold
           <NumberInput step="any" className="mt-1" value={draft.clear_threshold ?? ''}
             onChange={e => update({ clear_threshold: e.target.value === '' ? null : Number(e.target.value) })} />
         </label>
       </div>}
-      {draft.condition === 'BOOLEAN' && <label className="text-xs block">Boolean value
+      {draft.condition === 'BOOLEAN' && <label className="fx-field-label block">Boolean value
         <Select className="mt-1" value={String(draft.threshold)} onChange={e => update({ threshold: e.target.value === 'true' })}>
           <option value="true">True</option><option value="false">False</option>
         </Select>
       </label>}
-      {draft.condition === 'STATE' && <label className="text-xs block">Exact state
+      {draft.condition === 'STATE' && <label className="fx-field-label block">Exact state
         <TextInput className="mt-1" value={typeof draft.threshold === 'string' ? draft.threshold : ''}
           onChange={e => update({ threshold: e.target.value })} />
       </label>}
       <div className="grid gap-3 sm:grid-cols-2">
-        {(['activation_delay_ms', 'clear_delay_ms'] as const).map(field => <label className="text-xs" key={field}>
+        {(['activation_delay_ms', 'clear_delay_ms'] as const).map(field => <label className="fx-field-label" key={field}>
           {field === 'activation_delay_ms' ? 'Activation delay (ms)' : 'Clear delay (ms)'}
           <NumberInput min={0} max={86_400_000} step={1} className="mt-1" value={draft[field]}
             onChange={e => update({ [field]: Number(e.target.value) })} />
         </label>)}
-        <label className="text-xs">Severity<Select className="mt-1" value={draft.severity} onChange={e => update({ severity: e.target.value as Severity })}>
+        <label className="fx-field-label">Severity<Select className="mt-1" value={draft.severity} onChange={e => update({ severity: e.target.value as Severity })}>
           {severities.map(value => <option key={value} value={value}>{severityLabels[value]}</option>)}
         </Select></label>
-        <label className="text-xs">Group<TextInput className="mt-1" value={draft.group} onChange={e => update({ group: e.target.value })} /></label>
-        <label className="text-xs">Group display<Select className="mt-1" value={draft.group_mode}
+        <label className="fx-field-label">Group<TextInput className="mt-1" value={draft.group} onChange={e => update({ group: e.target.value })} /></label>
+        <label className="fx-field-label">Group display<Select className="mt-1" value={draft.group_mode}
           onChange={e => update({ group_mode: e.target.value as RuleInput['group_mode'] })}>
           <option value="ALL">All severities</option><option value="HIGHEST">Highest severity</option>
         </Select></label>
@@ -235,7 +235,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
     {confirm && <ConfirmDialog isOpen title="Save alarm rule?" message="Changing an active rule may close its incidents administratively."
       confirmLabel="Save rule" error={error || null} onConfirm={save} onCancel={() => { setConfirm(false); setError(''); }}>
       <p>{draft.name} · {conditionLabels[draft.condition]} · {severityLabels[draft.severity]}</p>
-      {rule && <label className="text-xs block mt-2">Change reason<TextInput className="mt-1" maxLength={500} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
+      {rule && <label className="fx-field-label block mt-2">Change reason<TextInput className="mt-1" maxLength={500} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
     </ConfirmDialog>}
     {discard && <ConfirmDialog isOpen title="Discard rule edits?" message="Unsaved changes will be lost."
       confirmLabel="Discard" onConfirm={onCancel} onCancel={() => setDiscard(false)} />}

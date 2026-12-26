@@ -68,7 +68,7 @@ export function IntegrationMetricsCard({ outputId }: { outputId: string }) {
   const queue = summary?.outputs.find(item => item.id === outputId);
   return <Card title="Integration traffic" subtitle="Local measurements. P95 is an approximate upper bound from latency buckets.">
     <div className="flex flex-wrap items-center gap-3">
-      <label className="text-[12px] font-semibold">Window
+      <label className="fx-field-label">Window
         <SelectControl className="ml-2" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
           <option value={15}>15 minutes</option>
           <option value={60}>1 hour</option>

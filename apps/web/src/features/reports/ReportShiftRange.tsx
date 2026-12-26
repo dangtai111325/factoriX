@@ -18,7 +18,7 @@ export function ShiftPicker({ value, onChange }: { value: string | null; onChang
   const { page, loading, error } = useReportPage<Shift>(reportUrl('/shifts', { q: query.trim(), limit: '50', cursor: cursors[cursors.length - 1] }));
   return <fieldset className="space-y-2"><legend className="text-sm font-semibold">Production shift</legend>
     <SearchField label="Search shifts" placeholder="Shift name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-    <label className="block text-xs">Saved shift definition
+    <label className="fx-field-label block">Saved shift definition
       <SelectControl className="mt-1" value={value || ''} onChange={e => onChange(e.target.value || null)}>
         <option value="">No shift</option>
         {value && !page?.items.some(s => s.id === value) && <option value={value}>Selected shift · {value}</option>}
@@ -78,7 +78,7 @@ export function ShiftRangeInputs({ shiftId, onRange }: { shiftId: string; onRang
   }
   return <fieldset className="space-y-2"><legend className="text-sm font-semibold">Production date and shift window</legend>
     {shift && <p className="text-xs text-fx-muted">{shift.name} · {shift.timezone}. Production date is the date the shift starts.</p>}
-    <label className="block text-xs">Production date<InputControl type="date" className="mt-1" value={date} onChange={e => {
+    <label className="fx-field-label block">Production date<InputControl type="date" className="mt-1" value={date} onChange={e => {
       version.current++; setBusy(false); setDate(e.target.value); setPreview(null); setSelected(null); callback.current(null);
     }} /></label>
     <Button size="sm" variant="outline" disabled={!shift || !date || busy} onClick={() => void load()}>Show shift windows</Button>

@@ -259,6 +259,18 @@ html:has([aria-modal='true']) {
   color: #2A82E7;
 }
 
+/* Form captions match the connection editor. Entered values keep their own weight. */
+.fx-field-label {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.fx-field-label .fx-input {
+  font-weight: 400;
+}
+
 .fx-input {
   min-height: 36px;
   width: 100%;
