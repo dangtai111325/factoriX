@@ -11,6 +11,7 @@ import {
   compactHistory,
   describePhase,
   describeUpdateStatus,
+  displayReleaseNotes,
   installTimelineIndex,
   isAdministratorRole,
   isBusyPhase,
@@ -23,6 +24,11 @@ import {
   versionLabel,
   type SoftwareUpdateStatus,
 } from '../src/features/softwareUpdates/model';
+
+test('release notes preserve plain text, including literal HTML', () => {
+  assert.equal(displayReleaseNotes('# FactoriX\nRevision `abc`.\n## Notes\nA#1 <b>test</b>'),
+    'FactoriX\nRevision abc.\nNotes\nA#1 <b>test</b>');
+});
 
 function status(overrides: Partial<SoftwareUpdateStatus> = {}): SoftwareUpdateStatus {
   return {
@@ -193,7 +199,7 @@ test('optional reported history renders compact normalized rows', () => {
   );
   assert.equal(rows.length, 2);
   assert.equal(rows[0].phase, 'committed');
-  assert.equal(rows[0].label, 'Committed');
+  assert.equal(rows[0].label, 'Update installed');
   assert.equal(rows[0].tone, 'good');
   assert.equal(rows[0].version, '2.0.0');
   assert.equal(rows[0].detail, 'Updated cleanly');

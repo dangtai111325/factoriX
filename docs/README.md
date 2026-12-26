@@ -5153,7 +5153,7 @@ GET `/reports`, `/reports/{run_id}` và `/reports/{run_id}/download?format=pdf` 
 
 ## Current online installer and OTA contract
 
-The 1.1.0 and 1.1.1 packages use `0040_output_policy`. The signed application channel preserves the deployed storage services. A host Agent upgrade or schema migration is a separate operation. Review the [Agent eligibility and recovery procedure](../harness/runbooks/ota-release.md) and [operator steps](../wiki/README.md#software-updates). The original 1.0.0 database is not an eligible in-place application update source for 1.1.x.
+The 1.1.0, 1.1.1 and 1.1.2 packages use `0040_output_policy`. The signed application channel preserves the deployed storage services. A host Agent upgrade or schema migration is a separate operation. Review the [Agent eligibility and recovery procedure](../harness/runbooks/ota-release.md) and [operator steps](../wiki/README.md#software-updates). The original 1.0.0 database is not an eligible in-place application update source for 1.1.x.
 
 The Edge checks complete batch responses before it records receipt or application. Missing, duplicated or mismatched reply entries cannot advance the outbox checkpoint. A backfill preview limits acknowledgements to the active epoch and half-open event-time interval. The local retained range can extend beyond that window. Overlapping gap groups give an estimate only.
 

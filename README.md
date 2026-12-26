@@ -6,7 +6,7 @@ FactoriX thu thập dữ liệu thiết bị tại nhà máy, gắn tín hiệu 
 
 ## Tải bộ cài · Demo Preview
 
-Bản **1.1.1** dành cho đánh giá trên Windows và Linux x64. Đối chiếu phiên bản, commit và SHA-256 trên trang phát hành của gói bạn chọn.
+Bản **1.1.2** dành cho đánh giá trên Windows và Linux x64. Đối chiếu phiên bản, commit và SHA-256 trên trang phát hành của gói bạn chọn.
 
 1. Chuẩn bị Docker Desktop ở chế độ Linux containers trên Windows hoặc Docker Engine và Compose v2 trên Linux. Cần Internet để tải ba image phụ thuộc chính thức.
 2. Trong **Assets**, tải ZIP có đuôi `-windows-x64.zip` hoặc `-linux-x64.zip` và tệp `.zip.sha256` cùng tên. Kiểm tra checksum rồi giải nén toàn bộ gói. Giữ ZIP gốc để sửa hoặc tiếp tục cài đặt.
@@ -15,12 +15,14 @@ Bản **1.1.1** dành cho đánh giá trên Windows và Linux x64. Đối chiế
 
 [Xác minh checksum, cài đặt và truy cập từ Linux không có desktop](wiki/README.md#online-install) · [Vận hành bằng Manager](wiki/README.md#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt)
 
-## Cập nhật từ 1.1.0 lên 1.1.1
+## Cập nhật từ 1.1.0 hoặc 1.1.1 lên 1.1.2
 
-Kênh cập nhật có chữ ký hỗ trợ bản cài 1.1.0 đã đăng ký Agent. Cả hai phiên bản dùng schema `0040_output_policy`. Agent chỉ thay image ứng dụng khi schema và các phụ thuộc lưu trữ tương thích. Mỗi máy cần Administrator phê duyệt riêng.
+Kênh cập nhật có chữ ký hỗ trợ các bản cài đã đăng ký Agent. Các phiên bản 1.1.0 đến 1.1.2 dùng schema `0040_output_policy`. Agent chỉ thay image ứng dụng khi schema và các phụ thuộc lưu trữ tương thích. Mỗi máy cần Administrator phê duyệt riêng.
+
+Nếu máy đang dùng Agent cũ, đặc biệt khi đã nâng cấp ứng dụng trước đó, hãy nhờ người quản trị máy chủ [cập nhật Agent từ bộ cài 1.1.2](wiki/README.md#agent-maintenance) trước khi cài ứng dụng. Bước này chỉ áp dụng khi kênh đang cung cấp bản mới hơn. Bộ cài mới đã có Agent tương ứng.
 
 1. Đăng nhập trên máy cần cập nhật, mở **Administration → Software Updates** và kiểm tra **Installed version** cùng commit.
-2. Chọn **Check for updates**. Đọc ghi chú phát hành và xác nhận phiên bản đích là **1.1.1**.
+2. Chọn **Check for updates**. Đọc ghi chú phát hành và xác nhận phiên bản đích là **1.1.2**.
 3. Khi được phép tạm ngừng Web Console và thu thập dữ liệu, chọn **Install update** rồi **Confirm downtime and install**. Agent tải image trước khi dừng ứng dụng.
 4. Sau khi kết nối lại, kiểm tra phiên bản, tín hiệu, lịch sử và tình trạng liên kết Edge–Center trước khi chuyển sang máy tiếp theo.
 

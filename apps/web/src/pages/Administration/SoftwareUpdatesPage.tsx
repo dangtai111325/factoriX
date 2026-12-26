@@ -17,6 +17,7 @@ import {
   canCheckUpdates,
   compactHistory,
   describeUpdateStatus,
+  displayReleaseNotes,
   isAdministratorRole,
   isTransientConnectionError,
   shouldPollStatus,
@@ -39,6 +40,7 @@ function requestError(error: unknown, fallback: string) {
 const UpdateControls: React.FC = () => {
   const [status, setStatus] = useState<SoftwareUpdateStatus | null>(null);
   const [statusError, setStatusError] = useState('');
+  const [connectionError, setConnectionError] = useState(false);
   const [actionError, setActionError] = useState('');
   const [denied, setDenied] = useState(false);
   const [pending, setPending] = useState<'status' | 'check' | 'apply' | null>('status');
@@ -63,10 +65,12 @@ const UpdateControls: React.FC = () => {
     try {
       const next = await getSoftwareUpdateStatus();
       setStatus(next);
+      setConnectionError(false);
       setStatusError('');
       setAwaitingStatus(false);
     } catch (error) {
       if (error instanceof ApiError && [401, 403].includes(error.status)) setDenied(true);
+      setConnectionError(error instanceof TypeError || isTransientConnectionError(error));
       setStatusError(requestError(error, 'Could not reach the appliance to read update status.'));
     } finally {
       inFlight.current = false;
@@ -122,6 +126,7 @@ const UpdateControls: React.FC = () => {
     try {
       const next = await (approval ? applySoftwareUpdate(approval.payload) : checkForSoftwareUpdates());
       setStatus(next);
+      setConnectionError(false);
       setStatusError('');
     } catch (error) {
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
@@ -144,6 +149,7 @@ const UpdateControls: React.FC = () => {
 
   const phase = status?.phase;
   const presentation = describeUpdateStatus(status);
+  const reconnecting = awaitingStatus || (presentation.busy && (lost || connectionError));
   const snapshot = lost || Boolean(statusError) || awaitingStatus || Boolean(status?.managed && !status.agent_online);
   const reportedHistory = Boolean(status?.history && status.history.length > 0);
   const history = compactHistory(
@@ -188,9 +194,9 @@ const UpdateControls: React.FC = () => {
             </div>
 
             {pending === 'status' && !status && <p role="status" className="text-sm text-fx-muted">Loading update status…</p>}
-            {statusError && <p role="alert" className="rounded-md bg-fx-error-soft p-3 text-sm text-red-700">{statusError}</p>}
+            {statusError && !(reconnecting && connectionError) && <p role="alert" className="rounded-md bg-fx-error-soft p-3 text-sm text-red-700">{statusError}</p>}
             {actionError && <p role="alert" className="rounded-md bg-fx-error-soft p-3 text-sm text-red-700">{actionError}</p>}
-            {(awaitingStatus || (presentation.busy && (lost || Boolean(statusError)))) ? (
+            {reconnecting ? (
               <p role="status" className="rounded-md bg-fx-warning-soft p-3 text-sm text-amber-900">
                 Reconnecting to the appliance. Waiting for the update agent to report the current status. Do not start another update.
               </p>
@@ -224,7 +230,7 @@ const UpdateControls: React.FC = () => {
                 {status.release_notes && (
                   <div className="rounded-md bg-fx-bg-soft p-3">
                     <h2 className="text-sm font-semibold">Release notes</h2>
-                    <p className="mt-1 whitespace-pre-wrap break-words text-sm text-fx-body">{status.release_notes}</p>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-sm text-fx-body">{displayReleaseNotes(status.release_notes)}</p>
                   </div>
                 )}
                 {phase === 'committed' && !status.running_commit && loadedVersion.current !== status.current_version && (

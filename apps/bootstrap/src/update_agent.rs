@@ -1,4 +1,5 @@
 //! Per-installation updater. The web application never gets access to Docker.
+pub mod maintenance;
 use crate::{apply_update, docker::Docker, lifecycle, registry::{self, Installation, Registry}, release_channel::{self, Channel}};
 use anyhow::{ensure, Context, Result};
 use jiff::Timestamp;
@@ -289,7 +290,20 @@ pub fn run(id:Uuid) -> Result<()> {
                     continue;
                 }
                 let rollback=err.to_string().contains("ROLLED_BACK");
-                status["error"]=json!(if manual {"Unsafe to continue. Open Manager for recovery."} else if rollback {"Update failed. The previous version has been restored."} else {match status["phase"].as_str(){Some("checking")=>"Could not verify the release. Check connectivity, channel and expiry, then retry.",Some("downloading"|"verifying")=>"Download or verification failed. Check network and disk space. Retry Check.",_=>"Could not complete the update. Check Manager and retry Check."}});
+                let message = if manual {
+                    "Unsafe to continue. Open Manager for recovery."
+                } else if rollback {
+                    "Update failed. The previous version has been restored."
+                } else if err.to_string() == "Application update preflight failed" {
+                    "Preflight failed before restart. Verify the installation, storage and network in Manager. Check that the host Agent supports this upgrade."
+                } else {
+                    match status["phase"].as_str() {
+                        Some("checking") => "Could not verify the release. Check connectivity, channel and expiry, then retry.",
+                        Some("downloading" | "verifying") => "Download or verification failed. Check network and disk space. Retry Check.",
+                        _ => "Could not complete the update. Check Manager and retry Check.",
+                    }
+                };
+                status["error"] = json!(message);
                 save(&root,&mut status,if manual {"manual_recovery_required"}else if rollback {"rolled_back"}else{"failed"})?;
             }
         }

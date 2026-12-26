@@ -1384,6 +1384,18 @@ fn prepare_apply(
     let raw = inspect_project_raw(d, installation, journal)?;
     ensure!(raw.len() == 4, "Expected four project containers");
     verify_project_network(d, root, installation, journal, &raw)?;
+    // Storage containers keep their creation label across application-only upgrades.
+    // Only previously recorded releases are eligible, never the pending target.
+    let previous_history_existed = fs::symlink_metadata(
+        root.join(verification::RELEASE_VERSIONS_FILE),
+    )
+    .is_ok();
+    let previous_history_set =
+        verification::allowed_data_release_versions(root, &installation.release_version)?;
+    ensure!(
+        previous_history_set.contains(&installation.release_version),
+        "Release version history does not contain the installed release"
+    );
     let mut previous_data_containers = BTreeMap::new();
     for service in DATA_SERVICES {
         let snapshot = raw
@@ -1408,8 +1420,8 @@ fn prepare_apply(
             "Managed data service {service} image differs from installed manifest"
         );
         ensure!(
-            snapshot.release_version == installation.release_version,
-            "Managed data service {service} label differs from installed release"
+            previous_history_set.contains(&snapshot.release_version),
+            "Managed data service {service} label is outside the recorded release history"
         );
         ensure!(
             snapshot.healthy(),
@@ -1438,16 +1450,6 @@ fn prepare_apply(
     ensure!(
         app_snapshot.healthy(),
         "Managed application container must be running and healthy before an app-only update"
-    );
-    let previous_history_existed = fs::symlink_metadata(
-        root.join(verification::RELEASE_VERSIONS_FILE),
-    )
-    .is_ok();
-    let previous_history_set =
-        verification::allowed_data_release_versions(root, &installation.release_version)?;
-    ensure!(
-        previous_history_set.contains(&installation.release_version),
-        "Release version history does not contain the installed release"
     );
     let previous_history: Vec<String> = previous_history_set.iter().cloned().collect();
     let mut candidate_history_set = previous_history_set;
@@ -1810,7 +1812,8 @@ fn apply_with(
     }
     let (installation, journal) = crate::installation::current(d, r, id)?;
     ensure!(!gate_held(&root, &installation.release_version)?, "Unexpected pending writer gate");
-    let prepared = prepare_apply(d, r, id, &root, &installation, &journal, target)?;
+    let prepared = prepare_apply(d, r, id, &root, &installation, &journal, target)
+        .context("Application update preflight failed")?;
     let mut update = create_journal(&installation, &journal, target, &prepared)?;
     save_new_journal(&root, &mut update)?;
 
@@ -3272,6 +3275,41 @@ mod tests {
                 && call.get(2).map(String::as_str) == Some(fixture.candidate_engine_id.as_str())
                 && call.get(3).map(String::as_str) == Some(fixture.candidate_alias.as_str())
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn retained_storage_labels_require_history_and_keep_their_container_ids() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let before = fixture.fake.container_ids();
+        let original = "1.0.0-beta.0";
+        {
+            let mut state = fixture.fake.state.lock().unwrap();
+            for container in state.containers.values_mut().filter(|item| item.service != "app") {
+                container.release_version = original.into();
+                container.labels["com.factorix.release-version"] = json!(original);
+            }
+        }
+        let attempt = || apply_with(
+            &fixture.docker, &fixture.registry, fixture.id, &fixture.target(), &verify_ok, &promote_noop,
+        );
+        // An unknown storage label must fail before any stop, journal or file mutation.
+        let files = fixture.file_snapshot()?;
+        assert!(attempt().is_err());
+        assert_eq!(fixture.file_snapshot()?, files);
+        assert!(!fixture.root.join(registry::UPDATE_JOURNAL_FILE).exists());
+        assert!(!fixture.fake.calls().iter().any(|call| matches!(
+            call.first().map(String::as_str), Some("stop" | "compose")
+        )));
+        write_history(&fixture.root, &[original.into(), fixture.installation.release_version.clone()])?;
+        assert_eq!(attempt()?["status"], "COMMITTED");
+        let after = fixture.fake.container_ids();
+        for service in DATA_SERVICES {
+            assert_eq!(after[service], before[service]);
+        }
+        let versions = verification::allowed_data_release_versions(&fixture.root, "1.0.0-beta.2")?;
+        assert_eq!(versions.len(), 3);
+        assert!(versions.contains(original));
         Ok(())
     }
 
