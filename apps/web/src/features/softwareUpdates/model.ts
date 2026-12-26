@@ -113,6 +113,12 @@ export function normalizePhase(value: unknown): string {
   return phase || 'idle';
 }
 
+// The signed notes are plain text in the console. Strip only heading and
+// inline-code delimiters. Never turn release metadata into executable HTML.
+export function displayReleaseNotes(notes: string): string {
+  return notes.replace(/^#{1,6}[ \t]+/gm, '').replace(/`([^`\n]+)`/g, '$1').trim();
+}
+
 export function normalizeStatus(status: SoftwareUpdateStatus): SoftwareUpdateStatus {
   return {
     ...status,
@@ -240,7 +246,7 @@ export function describePhase(phase: unknown): PhasePresentation {
       };
     case 'committed':
       return {
-        label: 'Committed',
+        label: 'Update installed',
         tone: 'good',
         description: 'The update completed successfully.',
         busy: false,
