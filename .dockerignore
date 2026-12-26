@@ -1,8 +1,6 @@
 # Root appliance Dockerfile only. The installer builds from apps/bootstrap.
-# Keep the parent directories traversable, then select the build inputs.
+# Select only the paths copied into the appliance build stages.
 **
-!apps
-!apps/web
 !apps/web/index.html
 !apps/web/package.json
 !apps/web/package-lock.json
@@ -12,19 +10,14 @@
 !apps/web/vite.config.ts
 !apps/web/public
 !apps/web/src
-!apps/center
 !apps/center/alembic.ini
 !apps/center/pyproject.toml
 !apps/center/src
 !apps/center/migrations
-!apps/acquisition
 !apps/acquisition/pyproject.toml
 !apps/acquisition/src
-!apps/shared
 !apps/shared/src
-!infrastructure
 !infrastructure/postgres
-!infrastructure/docker
 !infrastructure/docker/requirements.txt
 !infrastructure/docker/requirements-render.txt
 !infrastructure/docker/entrypoint.sh
