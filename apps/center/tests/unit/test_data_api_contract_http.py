@@ -191,3 +191,25 @@ def test_scoped_asset_paths_cannot_be_redirected_by_query(environment, monkeypat
     assert client.get(path, params={"parent_id": str(uuid4())}).status_code == 422
     assert client.get("/assets/unknown").status_code == 404
     assert search.await_count == 1
+
+
+def test_body_size_guards_before_json_validation(environment):
+    client, _ = environment
+    for data in [b"a" * 65537, iter([b"a" * 40000, b"b" * 40000])]:
+        response = client.post("/points/latest", content=data)
+        assert response.status_code == 413
+        assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"
+        assert len(response.content) < 512
+
+
+def test_read_budget_error_and_recovery(environment, monkeypatch):
+    client, _ = environment
+    clock = [0.0]
+    monkeypatch.setattr(api.admission, "admission", api.admission.Admission(lambda: clock[0]))
+    for _ in range(api.admission.BUDGETS["catalog"].burst):
+        assert client.get("/info").status_code == 200
+    response = client.get("/capabilities")
+    assert response.status_code == 429
+    assert response.json()["error"]["retryable"]
+    clock[0] += int(response.headers["Retry-After"])
+    assert client.get("/info").status_code == 200

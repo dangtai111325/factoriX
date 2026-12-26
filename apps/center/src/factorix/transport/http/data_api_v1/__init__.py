@@ -44,7 +44,7 @@ from factorix.platform.errors import AppError
 from factorix.transport.http.deps import db_session
 from factorix.transport.http.integration_transport import require_protected_transport
 
-from . import paging
+from . import admission, paging
 from .stream import STREAM_LIMITS, integration_stream
 
 
@@ -79,7 +79,7 @@ class ModelQuery(OriginQuery):
 def public_info(role: str) -> dict:
     return Info(role=role, capabilities=["assets.read", "signals.read", "values.read", "history.read",
                                          "models.read", "dashboards.read", "monitoring.read"],
-                limits={**STREAM_LIMITS, "page_default": 50, "page_max": 200, "latest_batch_max": 200,
+                limits={**admission.limits(), **STREAM_LIMITS, "page_default": 50, "page_max": 200, "latest_batch_max": 200,
                         "history_series_max": MAX_SERIES, "history_limit_max": MAX_LIMIT,
                         "history_rows_max": MAX_ROWS, "history_days_max": MAX_WINDOW.days}).model_dump()
 
@@ -87,7 +87,7 @@ def public_info(role: str) -> dict:
 public_api = FastAPI(title="FactoriX Data API", version="1.0.0", docs_url=None, redoc_url=None,
                      openapi_url=None, redirect_slashes=False,
                      servers=[{"url": "/api/integration/v1"}],
-                     responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422, 503)})
+                     responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 413, 422, 429, 503)})
 
 
 def public_schema() -> dict:
@@ -107,9 +107,14 @@ def _error_response(request: Request, exc: AppError) -> JSONResponse:
     details = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
     # Do not echo raw inputs, validation contexts, internal exception text, URLs or credentials.
     headers = {"X-Request-ID": request_id, "Cache-Control": "private, no-store"}
+    if exc.status in (429, 503):
+        headers["Retry-After"] = str(exc.extra.get("retry_after_seconds", 1))
     if exc.status == 401:
         headers["WWW-Authenticate"] = "Bearer"
     return JSONResponse({"error": details, "request_id": request_id}, status_code=exc.status, headers=headers)
+
+
+public_api.add_middleware(admission.ReadGuard, error_response=_error_response)
 
 
 @public_api.middleware("http")
@@ -171,7 +176,9 @@ async def authenticated(request: Request,
         raise AppError(401, "INTEGRATION_UNAUTHORIZED", "Invalid or inactive application credential.")
     token = credentials.credentials
     access = await access_for_key(session, token_key_id(token))
-    return Context(session, access, await access.authenticate(token))
+    principal = await access.authenticate(token)
+    request.state.integration_principal = principal
+    return Context(session, access, principal)
 
 
 Auth = Annotated[Context, Depends(authenticated)]
@@ -188,13 +195,15 @@ def read(path: str, operation: str, *, post: bool = False, permission: str | Non
         args_type = get_type_hints(handler).get("args")
         regex, _, _ = compile_path(path)
 
-        async def guard(request: Request):
+        async def guard(request: Request, ctx: Auth):
             if (post or args_type is None) and request.query_params:
                 raise _invalid()
+            with admission.admission.client(ctx.principal, admission.lane_for(path)):
+                yield
 
         public_api.add_api_route(
             path, handler, methods=[method], operation_id=operation,
-            dependencies=[Depends(guard)],
+            dependencies=[Depends(guard, scope="function")],
             openapi_extra={"x-required-permission": permission} if permission else None,
         )
         _reads.append((method, regex, args_type, handler))
