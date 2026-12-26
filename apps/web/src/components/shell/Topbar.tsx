@@ -98,13 +98,13 @@ export function ConsoleHeader({ indicator, children }: { indicator?: React.React
             {breadcrumb.group && (
               <>
                 <span className="hidden md:inline font-medium text-[#475569] whitespace-nowrap">{breadcrumb.group}</span>
-                <span className="hidden md:inline text-[#CBD5E1]">›</span>
+                <span aria-hidden="true" className="hidden md:inline text-[#CBD5E1]">›</span>
               </>
             )}
             <span className="font-bold text-[#111B37] truncate">{breadcrumb.title}</span>
           </div>
 
-          <span className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
+          <span aria-hidden="true" className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
 
           {profile && (
             <span

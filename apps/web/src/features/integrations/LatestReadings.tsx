@@ -1,3 +1,4 @@
+import { formatValue } from '../../lib/format';
 import { DataTable } from '../../components/common/DataTable';
 import { StatusBadge } from '../../components/common/StatusBadge';
 
@@ -15,7 +16,7 @@ export function LatestReadings({ payload }: { payload: unknown }) {
       rowKey={row => row.point_id} columns={[
         { key: 'point', label: 'Point ID', render: row => <code className="text-[12px]">{row.point_id}</code> },
         { key: 'value', label: 'Value', render: row => row.value == null ? '—' : <span className="break-words font-semibold">
-          {typeof row.value === 'object' ? JSON.stringify(row.value) : String(row.value)} {row.unit}
+          {formatValue(row.value)}{row.unit && <span className="ml-1 text-[0.85em] font-medium">{' '}{row.unit}</span>}
         </span> },
         { key: 'quality', label: 'Quality', render: row => <StatusBadge status={row.quality || 'UNKNOWN'} /> },
         { key: 'freshness', label: 'Freshness', render: row => <StatusBadge status={row.freshness || 'UNKNOWN'} /> },

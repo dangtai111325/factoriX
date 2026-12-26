@@ -26,6 +26,14 @@ test('latest readings keep quality and freshness visible and do not turn missing
   assert.match(html, /Latest readings/);
   assert.match(html, /Bad/);
   assert.match(html, /Unknown/);
-  assert.match(html, /0 bar/);
+  assert.match(html, /0<span[^>]*> bar<\/span>/);
   assert.match(html, /—/);
+});
+
+test('latest readings preserve source precision and separate units from values', () => {
+  const payload = { items: [{ point_id: 'point-c', value: 5.199999809265137, unit: 'A',
+    quality: 'GOOD', freshness: 'FRESH' }] };
+  const html = renderToStaticMarkup(<LatestReadings payload={payload} />);
+  assert.match(html, /5\.199999809265137<span[^>]*> A<\/span>/);
+  assert.equal(payload.items[0].value, 5.199999809265137);
 });

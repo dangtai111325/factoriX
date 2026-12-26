@@ -1,3 +1,4 @@
+import { formatValue } from '../../lib/format';
 import { useEffect, useRef, useState } from 'react';
 import { Activity, Database, History, X } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -64,6 +65,9 @@ export function AppPointInspector({applicationId,pointId,canReadLatest,canHistor
             {value == null ? 'Unavailable' : ['quality', 'freshness'].includes(label)
               ? <StatusBadge status={String(value)} label={value === 'FRESH' ? 'Fresh' : undefined} />
               : label === 'usable' ? (value ? 'Yes' : 'No')
+              : label === 'value' ? <span className="font-semibold">{formatValue(value)}
+                  {typeof current?.data?.unit === 'string' && current?.data?.unit && <span className="ml-1 text-[0.85em] font-medium">{' '}{current?.data?.unit}</span>}
+                </span>
               : /(_id| ID|Origin|Asset)$/.test(label) ? <code className="text-[12px]">{String(value)}</code>
               : typeof value === 'object' ? JSON.stringify(value) : String(value)}
           </dd>
