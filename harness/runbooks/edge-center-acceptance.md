@@ -4,6 +4,8 @@ In Historian, compare identical closed windows by origin, mode, unit, row count 
 
 Read the [operator guide](../../wiki/van-hanh-edge-center.md), [replication contract](../knowledge/domains/replication-edge.md), [freshness rules](../knowledge/domains/live-freshness.md) and [verification rules](verification.md). Record build identity, applied schema, time zone, measured clock uncertainty, loaded policies, scope revision and active counts for each installation before a trial. Record application and storage identities separately. Never log credentials or raw process values.
 
+Use the [replication network runbook](replication-network.md) to reproduce the isolated upgrade, traffic and outage trials.
+
 ## Exercise the HTTP commit boundary
 
 On an isolated Edge, create an empty zone and a separate machine. Submit a move into the zone and an archive of that zone concurrently. Expect one success and one HTTP 409. Read both records immediately. Either the zone is active with its child, or the zone is archived and the machine remains outside it. Reverse the request order and repeat. Verify that a committed edit reaches Center through the catalog. An archive acknowledged by Edge must never allow a subsequent move into that archived parent.
