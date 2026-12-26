@@ -42,6 +42,12 @@ export const DataModelsPage: React.FC = () => {
 
   const editParam = params.get('edit');
   const modelParam = params.get('model');
+
+  // The catalog and detail share a route. A deep row must open at the model header.
+  React.useLayoutEffect(() => {
+    if (modelParam || editParam) window.scrollTo({ top: 0 });
+  }, [modelParam, editParam]);
+
   React.useEffect(() => {
     if (!access.canConfigure || (!dup && !editParam)) return;
     const ctrl = new AbortController();

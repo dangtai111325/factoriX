@@ -38,7 +38,7 @@ Dùng **List** để so sánh nhiều mục theo hàng hoặc **Grid** để xem
 
 Quản trị viên có thể **Pause** một Model thuộc máy hiện tại rồi chọn **Archive…** và xác nhận **Archive model**. Khi còn nơi tham chiếu, hãy kiểm tra thông báo và xử lý trước. Thao tác này bỏ Model khỏi danh mục đang dùng, xóa trạng thái mới nhất và không có nút hoàn tác. Hệ thống có thể dọn dữ liệu lưu trữ theo thời hạn cấu hình, mặc định 30 ngày. Nút **Delete** chỉ xuất hiện khi được cấp quyền xóa vĩnh viễn.
 
-Trong **Data Models**, thẻ hiển thị bản xem trước dữ liệu của Model. Mở Model để xem nội dung và mẫu gần đây. Mục **Fields** ban đầu thu gọn. Bấm **Show mappings and rules** hoặc dùng phím Enter hay Space khi đang chọn tiêu đề để xem các trường, quy tắc, hàm và phép tính. Bấm lại để thu gọn. Các thông báo lỗi ở phần dữ liệu trực tiếp vẫn hiển thị khi thu gọn.
+Trong **Data Models**, thẻ hiển thị bản xem trước dữ liệu của Model. Mở Model để xem nội dung và mẫu gần đây. Bấm **Description** để đọc mô tả đầy đủ. Khi tên tài sản quá dài hoặc có nhiều tài sản, bấm vào số lượng **resources** trong bảng hoặc ở đầu trang chi tiết để xem danh sách. Có thể dùng Enter hoặc Space. Mục **Fields** ban đầu thu gọn. Bấm **Show mappings and rules** hoặc dùng phím Enter hay Space khi đang chọn tiêu đề để xem các trường, quy tắc, hàm và phép tính. Bấm lại để thu gọn. Các thông báo lỗi ở phần dữ liệu trực tiếp vẫn hiển thị khi thu gọn.
 
 ## Model, lịch sử và dashboard
 

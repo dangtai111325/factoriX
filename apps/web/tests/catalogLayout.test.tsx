@@ -1,3 +1,4 @@
+import { ModelResources } from '../src/pages/13_DataModels/ModelResources';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.browser';
 import { test } from 'node:test';
@@ -35,4 +36,16 @@ test('grid choice is catalog-specific and an invalid preference cannot select a 
     if (previous) Object.defineProperty(globalThis, 'window', previous);
     else Reflect.deleteProperty(globalThis, 'window');
   }
+});
+
+test('model resources stay readable and the entire fleet is available by keyboard', () => {
+  const render = (names: string[]) => renderToStaticMarkup(<ModelResources names={names} />);
+  assert.equal(render([]), '—');
+  assert.match(render(['Line A', 'Line B']), />Line A, Line B</);
+  const fleet = Array.from({ length: 64 }, (_, index) => 'Line ' + index);
+  const html = render(fleet);
+  assert.match(html, /<summary[^>]*>64 resources<\/summary>/);
+  assert.doesNotMatch(html, /<details[^>]* open/);
+  assert.ok(html.includes(fleet.join(', ')));
+  assert.match(render(['x'.repeat(90)]), />1 resource<\/summary>/);
 });

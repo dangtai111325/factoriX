@@ -1,3 +1,4 @@
+import { ModelResources } from './ModelResources';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 // Catalog of Data Models: a grid of cards with a live mini preview, search and filters.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -191,12 +192,12 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
   const columns: TableColumn<ModelListItem>[] = [
     ...(actions.toggleRunning || actions.duplicateToMachines || actions.remove ? [{ key: 'select', label: 'Select', render: (model: ModelListItem) => <input type="checkbox" aria-label={'Select ' + model.name}
       checked={selection.has(model.id)} onChange={() => undefined} onClick={e => onToggle(model.id, e.shiftKey)} /> }] : []),
-    { key: 'name', label: 'Model', render: model => <div className="min-w-[160px]">
-      <button type="button" className="font-bold text-[#134074] hover:underline" onClick={() => actions.open(model)}>{model.name}</button>
-      {model.description && <p className="text-[#657794]">{model.description}</p>}
+    { key: 'name', label: 'Model', render: model => <div className="min-w-[180px] max-w-md [overflow-wrap:anywhere]">
+      <button type="button" className="text-left font-bold text-[#134074] hover:underline" onClick={() => actions.open(model)}>{model.name}</button>
+      {model.description && <p className="line-clamp-2 text-[#657794]" title={model.description}>{model.description}</p>}
     </div> },
     { key: 'state', label: 'State', render: model => <StateChip state={model.state} /> },
-    { key: 'resources', label: 'Resources', render: model => model.machines.join(', ') || '—' },
+    { key: 'resources', label: 'Resources', render: model => <ModelResources key={model.id} names={model.machines} /> },
     { key: 'fields', label: 'Fields', render: model => model.field_count },
     { key: 'sample', label: 'Sampling', render: model => sampleLabel(model.sample_ms) },
     { key: 'actions', label: 'Actions', render: model => {

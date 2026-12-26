@@ -57,6 +57,8 @@ Signal engineering units are optional operator metadata. A new strict summary re
 
 ## Catalog and Fields
 
+At phone width, open a model below the fold. Its header must be visible on entry. Check the native resource disclosure in list and detail with a fleet-wide model, including the last name and keyboard access. A long description is previewed in the list and available in full under Description in detail.
+
 The default list and the live preview grid use the same paginated summaries and selection. Switching views does not reset the page. The Fields disclosure starts collapsed for each newly opened model. Expand it before inspecting rules, functions or calculations. The evaluated body and its errors stay visible independently. Refreshing samples must not reset the disclosure.
 
 ## Archive a paused model

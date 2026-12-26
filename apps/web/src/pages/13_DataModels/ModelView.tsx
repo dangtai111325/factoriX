@@ -1,3 +1,4 @@
+import { ModelResources } from './ModelResources';
 import { ModelConnections } from './ModelConnections';
 import { FunctionReference } from './FunctionReference';
 import { InspectAction } from '../../features/dataSources/InspectAction';
@@ -149,11 +150,11 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         <Button variant="ghost" size="sm" icon={<ArrowLeft className="w-3.5 h-3.5" />} onClick={onBack}>
           Data models
         </Button>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 basis-full sm:flex-1">
           {info ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[20px] font-bold text-[#111B37] truncate">{info.name}</h1>
+                <h1 className="text-[20px] font-bold text-[#111B37] [overflow-wrap:anywhere]">{info.name}</h1>
                 <StateChip state={info.state} size="md" />
                 {running && (evaluation ? (
                   <span className={`rounded-md border px-2 py-1 text-xs font-semibold ${evaluation.valid
@@ -163,14 +164,17 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                   </span>
                 ) : <QualityChip quality={q.quality} />)}
               </div>
-              {info.description && <p className="text-[13px] text-[#657794]">{info.description}</p>}
+              {info.description && <details className="my-1 text-[13px] text-[#657794] [overflow-wrap:anywhere]">
+                <summary className="cursor-pointer font-semibold hover:underline">Description</summary>
+                <p>{info.description}</p>
+              </details>}
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#334568]">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-slate-400" /> every {sampleLabel(info.sample_ms)}
                 </span>
                 <span>{info.field_count} {info.field_count === 1 ? 'field' : 'fields'}</span>
                 <span>{info.ref_count} {info.ref_count === 1 ? 'reference' : 'references'}</span>
-                {info.machines.length > 0 && <span>Resources: {info.machines.join(', ')}</span>}
+                {info.machines.length > 0 && <ModelResources key={modelId} names={info.machines} />}
               </div>
             </>
           ) : (
