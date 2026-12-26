@@ -29,6 +29,8 @@ _MAX_ATTEMPTS = 20
 _MAX_WORKERS = 8
 _MAX_PENDING = 128
 _LEASE_SECONDS = 30
+_POLL_SECONDS = 0.5
+_MIN_POLL_SECONDS = 0.01
 _BACKOFF = (2, 5, 15, 30, 60, 120, 300)
 
 
@@ -59,15 +61,24 @@ def _payload(points) -> tuple[dict, str]:
     return {"event": "latest", "items": items}, hash_token(json.dumps(stable, sort_keys=True, allow_nan=False))
 
 
+def _next_read_at(deadline: datetime, sampled_at: datetime, interval_ms: int) -> datetime:
+    """Preserve the schedule under normal jitter. Never backfill missed samples after a stall."""
+    interval = timedelta(milliseconds=interval_ms)
+    following = deadline + interval
+    if following - sampled_at <= interval / 2:
+        return sampled_at + interval
+    return following
+
+
 async def _sample(session: AsyncSession, output: dict) -> None:
     """Single bounded Latest backlog per destination. Coalesce a pending sample, never an in-flight attempt."""
+    sampled_at = datetime.now(timezone.utc)
+    if output["next_read_at"] > sampled_at:
+        return
     await execute(
         session,
-        """
-        UPDATE integration_outputs SET next_read_at=now()+interval '1 millisecond' * :interval
-         WHERE id=:id
-    """,
-        {"id": output["id"], "interval": output["interval_ms"]},
+        "UPDATE integration_outputs SET next_read_at=:deadline WHERE id=:id",
+        {"id": output["id"], "deadline": _next_read_at(output["next_read_at"], sampled_at, output["interval_ms"])},
     )
     try:
         points = await read_points(session, output)
@@ -314,7 +325,6 @@ async def _work(output_id, factory) -> None:
         if (
             output["state"] == "ACTIVE"
             and output["trigger"] in {"periodic", "change"}
-            and output["next_read_at"] <= datetime.now(timezone.utc)
         ):
             await _sample(session, output)
         delivery = await _claim(session, output)
@@ -366,6 +376,35 @@ async def _purge(session: AsyncSession) -> None:
     )
 
 
+async def _dispatch(session: AsyncSession, active: dict, run) -> float:
+    """Look ahead one poll interval, but only start due work. A pending delivery takes precedence."""
+    rows = await fetch_all(
+        session,
+        """
+        SELECT o.id, CASE WHEN pending.ready THEN 0 ELSE EXTRACT(EPOCH FROM o.next_read_at-now()) END AS wait_s
+          FROM integration_outputs o
+          LEFT JOIN LATERAL (
+              SELECT true AS ready FROM integration_deliveries d
+               WHERE d.output_id=o.id AND (d.test OR o.state='ACTIVE')
+                 AND ((d.status='PENDING' AND d.next_attempt_at<=now())
+                   OR (d.status='SENDING' AND d.lease_until<=now()))
+               LIMIT 1
+          ) pending ON true
+         WHERE o.state<>'REVOKED' AND NOT (o.id=ANY(CAST(:busy AS uuid[])))
+           AND (pending.ready OR (o.state='ACTIVE' AND o.trigger IN ('change','periodic')
+                AND o.next_read_at<=now()+interval '1 second' * :horizon))
+         ORDER BY wait_s,o.next_read_at,o.id LIMIT :limit
+        """,
+        {"busy": list(active), "limit": _MAX_WORKERS - len(active), "horizon": _POLL_SECONDS},
+    )
+    for row in rows:
+        wait = float(row["wait_s"])
+        if wait > 0:
+            return max(_MIN_POLL_SECONDS, min(_POLL_SECONDS, wait))
+        active[row["id"]] = asyncio.create_task(run(row["id"]))
+    return _POLL_SECONDS
+
+
 async def run_outputs() -> None:
     """Only the background leader starts this loop. A stalled destination holds one bounded task."""
     factory = session_factory()
@@ -389,28 +428,14 @@ async def run_outputs() -> None:
                     next_purge = loop.time() + 30
                     async with factory() as session, session.begin():
                         await _purge(session)
+                delay = _POLL_SECONDS
                 if len(active) < _MAX_WORKERS:
                     async with factory() as session:
-                        rows = await fetch_all(
-                            session,
-                            """
-                            SELECT o.id FROM integration_outputs o
-                             WHERE o.state<>'REVOKED' AND NOT (o.id=ANY(CAST(:busy AS uuid[])))
-                               AND ((o.state='ACTIVE' AND o.trigger IN ('change','periodic') AND o.next_read_at<=now()) OR EXISTS (
-                                    SELECT 1 FROM integration_deliveries d WHERE d.output_id=o.id
-                                      AND (d.test OR o.state='ACTIVE')
-                                      AND ((d.status='PENDING' AND d.next_attempt_at<=now())
-                                        OR (d.status='SENDING' AND d.lease_until<=now()))))
-                             ORDER BY o.next_read_at,o.id LIMIT :limit
-                        """,
-                            {"busy": list(active), "limit": _MAX_WORKERS - len(active)},
-                        )
-                    for row in rows:
-                        active[row["id"]] = asyncio.create_task(run(row["id"]))
+                        delay = await _dispatch(session, active, run)
             except Exception:
                 logger.warning("Output scheduler unavailable")
-                await asyncio.sleep(5)
-            await asyncio.sleep(0.5)
+                delay = 5
+            await asyncio.sleep(delay)
     finally:
         tasks = list(active.values())
         for task in tasks:
