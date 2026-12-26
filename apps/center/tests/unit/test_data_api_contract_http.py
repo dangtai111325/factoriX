@@ -87,6 +87,7 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
     document = client.get("/openapi.json").json()
     assert document["servers"] == [{"url": "/api/integration/v1"}]
     assert set(document["paths"]) == {"/points", "/points/{point_id}", "/points/latest", "/points/{point_id}/latest",
+                                       "/alarms/active", "/alarms/history",
                                        "/asset-types", "/assets/{asset_id}/relations", "/history/aggregate",
                                        "/points/{point_id}/history", "/points/{point_id}/history/availability",
                                        "/assets", "/origins", "/assets/{asset_id}", "/assets/{asset_id}/children",
@@ -99,6 +100,12 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
                                        "/system/storage", "/system/statistics", "/signals", "/signals/{signal_id}", "/history/query", "/info", "/search", "/capabilities", "/openapi.json"}
     assert document["paths"]["/points"]["get"]["security"] == [{"ApplicationBearer": []}]
     assert "401" in document["paths"]["/points"]["get"]["responses"]
+    for path in ("/alarms/active", "/alarms/history"):
+        assert set(document["paths"][path]) == {"get"}
+        operation = document["paths"][path]["get"]
+        assert operation["x-required-permission"] == "alarms.read"
+        assert operation["security"] == [{"ApplicationBearer": []}]
+        assert {"401", "403", "429", "503"} <= operation["responses"].keys()
 
 
 def test_list_cursor_is_bound_to_caller_filters_route_and_revision(environment, monkeypatch):
