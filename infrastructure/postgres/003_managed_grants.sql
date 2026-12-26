@@ -116,6 +116,12 @@ GRANT INSERT, DELETE ON TABLE public.edge_external_export_grants, public.replica
 -- Delivery workers lease and settle existing work; revocation clears the encrypted destination credential.
 GRANT INSERT, UPDATE ON TABLE public.integration_outputs, public.integration_deliveries,
     public.integration_delivery_attempts TO :"app_user";
+-- Private report artifacts are immutable. Retention may delete expired bytes.
+GRANT SELECT, INSERT, UPDATE ON TABLE public.report_templates, public.report_shifts,
+    public.report_schedules, public.report_runs TO :"app_user";
+GRANT SELECT, INSERT ON TABLE public.report_revisions TO :"app_user";
+GRANT SELECT, INSERT, DELETE ON TABLE public.report_artifacts TO :"app_user";
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.integration_metrics TO :"app_user";
 GRANT DELETE ON TABLE public.integration_deliveries TO :"app_user";
 
 -- Append-only / protected tables: explicit least privilege overrides.
