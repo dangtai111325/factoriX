@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict
 
+from factorix.application.integration_outputs.events import available_triggers
 from factorix.application.integration_outputs.contracts import Delivery, Output, OutputInput, OutputState
 from factorix.application.integration_outputs.service import OutputService
 from factorix.transport.http.data_api_v1 import paging
@@ -29,7 +30,7 @@ def _service(ctx: Management) -> OutputService:
 
 @router.get(_BASE)
 async def list_outputs(ctx: Management) -> dict:
-    return {"items": await _service(ctx).list_outputs()}
+    return {"items": await _service(ctx).list_outputs(), "triggers": await available_triggers(ctx.session)}
 
 
 @router.post(_BASE)
@@ -79,14 +80,19 @@ async def replay_delivery(output_id: UUID, delivery_id: UUID, body: _Empty, ctx:
 
 @router.get(_OUTPUT + "/deliveries")
 async def list_deliveries(
-    output_id: UUID, ctx: Management, limit: int = Query(50, ge=1, le=200),
+    output_id: UUID,
+    ctx: Management,
+    limit: int = Query(50, ge=1, le=200),
     cursor: str | None = Query(None, min_length=1, max_length=2048),
 ) -> dict:
     service = _service(ctx)
     output = await service.get(output_id)
     binding = paging.context(
         # Cursor belongs to the authenticated administrator and current destination revision.
-        _admin_principal(ctx, output), "integration-deliveries", {"limit": limit}, str(output.revision),
+        _admin_principal(ctx, output),
+        "integration-deliveries",
+        {"limit": limit},
+        str(output.revision),
     )
     after = paging.decode(cursor, binding) if cursor else None
     items, tail = await service.deliveries(output_id, limit=limit, after=after)

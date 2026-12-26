@@ -32,6 +32,7 @@ class _Transition:
     expected_id: UUID | None
     changed_at: datetime
     good: dict[str, Any] | None
+    previous_key: tuple | None = None
 
 
 def _same_value(left: Any, right: Any) -> bool:
@@ -89,7 +90,7 @@ def _fold_transitions(
         if quality == "GOOD" and sample["value"] is not None:
             good = sample
     assert changed_at is not None
-    return _Transition(base["observation_id"] if base else None, changed_at, good)
+    return _Transition(base["observation_id"] if base else None, changed_at, good, key)
 
 
 async def _read_transitions(
@@ -313,6 +314,8 @@ async def _commit_latest(
             metadata = dict(result)
             if transitions and (summary := transitions.get(sid)) and summary.good is not None:
                 metadata["last_good_source_time"] = summary.good["source_time"]
+            if sid in transitions:
+                metadata["_alarm_previous_key"]=transitions[sid].previous_key
             committed[sid] = metadata
         if not transitions:
             break
@@ -434,6 +437,13 @@ class _LatestStateStore:
                     returned_rows = await _commit_latest(
                         conn, tenant_id, now, latest_rows, prior_rows or {}, self.has_ingested_at,
                     )
+
+                if returned_rows:
+                    from factorix.application.alarms.capture import capture
+
+                    await capture(conn,tenant_id,latest_rows,prior_rows or {},returned_rows)
+                    for details in returned_rows.values():
+                        details.pop("_alarm_previous_key",None)
 
                 if connection_sample_times:
                     # Sample evidence -> HealthService, the single writer of connections.health (R2-E C2).

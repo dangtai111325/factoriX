@@ -1,12 +1,64 @@
 import React, { useEffect, useState } from 'react';
-import { ApiError } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
+import { alarmGet, alarmUrl, type Page, type Rule } from '../alarms/alarmApi';
 import { useInstallation } from '../installation';
-import { createOutput, outputEndpointValid, outputScope, outputSources, type CreatedOutput, type OutputDraft, type OutputSource } from './outputsApi';
+import { createOutput, outputEndpointValid, outputScope, outputSources, type CreatedOutput, type OutputDraft, type OutputSource, type OutputTrigger } from './outputsApi';
 
-export function OutputForm({ onCreated, onCancel }: { onCreated: (result: CreatedOutput) => void; onCancel: () => void }) {
+type EventSource = { id: string; name: string };
+function EventSourcePicker({ kind, selected, onChange }: {
+  kind: 'alarm' | 'report'; selected: EventSource[]; onChange: (items: EventSource[]) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [pages, setPages] = useState<(string | null)[]>([null]);
+  const [page, setPage] = useState<Page<EventSource> | null>(null);
+  const [error, setError] = useState('');
+  const cursor = pages[pages.length - 1];
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(null); setError('');
+    const timer = window.setTimeout(() => {
+      const request = kind === 'alarm'
+        ? alarmGet<Page<Rule>>(alarmUrl('/rules', { q: query.trim(), limit: '50', cursor }), controller.signal)
+            .then(result => ({ ...result, items: result.items.filter(rule => !rule.read_only) }))
+        : api<Page<EventSource>>('/api/v1/reports/templates?' + new URLSearchParams({
+            q: query.trim(), limit: '50', ...(cursor ? { cursor } : {}),
+          }), { signal: controller.signal, cache: 'no-store' });
+      request.then(result => { if (!controller.signal.aborted) setPage(result); })
+        .catch(() => { if (!controller.signal.aborted) setError('Could not load authorized event sources.'); });
+    }, 250);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [kind, query, cursor]);
+  return <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
+    <legend className="px-1 font-semibold">{kind === 'alarm' ? 'Alarm rules' : 'Report templates'} ({selected.length}/50)</legend>
+    <SearchField label="Search event sources" placeholder="Search by name" value={query}
+      onChange={value => { setQuery(value); setPages([null]); }} />
+    {error && <p role="alert">{error}</p>}
+    {!page && !error && <p role="status">Loading sources…</p>}
+    {page && !page.items.length && <p>No eligible sources found.</p>}
+    <div className="max-h-48 overflow-auto divide-y divide-fx-border">
+      {page?.items.map(item => <label key={item.id} className="flex gap-2 py-2">
+        <input type="checkbox" checked={selected.some(s => s.id === item.id)}
+          disabled={selected.length >= 50 && !selected.some(s => s.id === item.id)}
+          onChange={e => onChange(e.target.checked ? [...selected, item] : selected.filter(s => s.id !== item.id))} />
+        {item.name}
+      </label>)}
+    </div>
+    <div className="flex items-center gap-2">
+      <Button type="button" size="sm" variant="outline" disabled={pages.length < 2} onClick={() => setPages(old => old.slice(0, -1))}>Previous</Button>
+      <span>Page {pages.length}</span>
+      <Button type="button" size="sm" variant="outline" disabled={!page?.next_cursor} onClick={() => {
+        if (page?.next_cursor) setPages(old => [...old, page.next_cursor!]);
+      }}>Next</Button>
+    </div>
+    {selected.map(item => <div key={item.id} className="flex items-center justify-between">
+      <span>{item.name}</span><Button type="button" size="sm" variant="ghost" onClick={() => onChange(selected.filter(s => s.id !== item.id))}>Remove</Button>
+    </div>)}
+  </fieldset>;
+}
+export function OutputForm({ triggers, onCreated, onCancel }: { triggers: OutputTrigger[]; onCreated: (result: CreatedOutput) => void; onCancel: () => void }) {
   const { profile } = useInstallation();
   const [name, setName] = useState('');
   const [kind, setKind] = useState<OutputDraft['kind']>('webhook');
@@ -22,12 +74,16 @@ export function OutputForm({ onCreated, onCancel }: { onCreated: (result: Create
   const [next, setNext] = useState<string | null>(null);
   const [options, setOptions] = useState<OutputSource[]>([]);
   const [selected, setSelected] = useState<OutputSource[]>([]);
+  const [events, setEvents] = useState<EventSource[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const cursor = cursors[cursors.length - 1];
+  const eventTrigger = trigger === 'alarm' || trigger === 'report';
+
 
   useEffect(() => {
+    if (eventTrigger) { setLoading(false); return; }
     const controller = new AbortController();
     setLoading(true); setOptions([]); setNext(null); setError('');
     const timer = window.setTimeout(() => {
@@ -40,7 +96,7 @@ export function OutputForm({ onCreated, onCancel }: { onCreated: (result: Create
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, 250);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [sourceKind, query, cursor]);
+  }, [sourceKind, query, cursor, eventTrigger]);
 
   function toggle(source: OutputSource) {
     setSelected(old => old.some(item => item.point_id === source.point_id)
@@ -50,8 +106,8 @@ export function OutputForm({ onCreated, onCancel }: { onCreated: (result: Create
     event.preventDefault();
     if (busy) return;
     const ms = Number(interval);
-    if (!name.trim() || !outputEndpointValid(endpoint.trim(), kind) || !selected.length || selected.length > 50 ||
-      !/^\d+$/.test(interval) || ms < 1000 || ms > 3600000) {
+    if (!name.trim() || !outputEndpointValid(endpoint.trim(), kind) || !(eventTrigger ? events.length : selected.length) || (eventTrigger ? events.length : selected.length) > 50 ||
+      (!eventTrigger && (!/^\d+$/.test(interval) || ms < 1000 || ms > 3600000))) {
       setError('Check the name, TLS endpoint, source selection and interval.'); return;
     }
     if (kind === 'mqtt' && (!profile?.installation_id ||
@@ -60,9 +116,11 @@ export function OutputForm({ onCreated, onCancel }: { onCreated: (result: Create
     }
     setBusy(true); setError('');
     try {
-      const scope = outputScope(selected);
+      const selection = eventTrigger ? {
+        scope: trigger === 'alarm' ? { rule_ids: events.map(item => item.id) } : { report_ids: events.map(item => item.id) }, point_ids: [],
+      } : outputScope(selected);
       const result = await createOutput({
-        name: name.trim(), kind, endpoint: endpoint.trim(), ...scope, trigger, interval_ms: ms,
+        name: name.trim(), kind, endpoint: endpoint.trim(), ...selection, trigger, interval_ms: eventTrigger ? 1000 : ms,
         ...(kind === 'mqtt' ? { topic: topic.trim(), ...(username ? { username } : {}), ...(password ? { password } : {}) } : {}),
       });
       setPassword(''); onCreated(result);
@@ -97,15 +155,18 @@ export function OutputForm({ onCreated, onCancel }: { onCreated: (result: Create
       </>}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-[13px]">Trigger
-          <select className="fx-input mt-1 w-full" value={trigger} onChange={e => setTrigger(e.target.value as OutputDraft['trigger'])}>
-            <option value="periodic">Periodic</option><option value="change">Change</option>
+          <select className="fx-input mt-1 w-full" value={trigger} onChange={e => {
+            setTrigger(e.target.value as OutputDraft['trigger']); setSelected([]); setEvents([]);
+          }}>
+            {triggers.map(value => <option key={value} value={value}>{value}</option>)}
           </select>
         </label>
-        <label className="text-[13px]">Interval (ms)
+        {!eventTrigger && <label className="text-[13px]">Interval (ms)
           <input type="number" min={1000} max={3600000} required className="fx-input mt-1 w-full" value={interval}
             onChange={e => setInterval(e.target.value)} />
-        </label>
+        </label>}
       </div>
+      {eventTrigger ? <EventSourcePicker key={trigger} kind={trigger as 'alarm' | 'report'} selected={events} onChange={setEvents} /> :
       <fieldset className="space-y-2 rounded-lg border border-[#E3EAF3] p-3">
         <legend className="px-1 text-[13px] font-semibold">Sources ({selected.length}/50)</legend>
         <select aria-label="Source type" className="fx-input" value={sourceKind} onChange={e => {
@@ -130,10 +191,10 @@ export function OutputForm({ onCreated, onCancel }: { onCreated: (result: Create
         {selected.map(item => <div key={item.point_id} className="flex items-center justify-between gap-2 text-xs">
           <span>{item.label} · {item.origin_name}</span><Button type="button" size="sm" variant="ghost" onClick={() => toggle(item)}>Remove</Button>
         </div>)}
-      </fieldset>
+      </fieldset>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
       <div className="flex gap-2">
-        <Button type="submit" loading={busy} disabled={!selected.length}>Create draft</Button>
+        <Button type="submit" loading={busy} disabled={eventTrigger ? !events.length : !selected.length}>Create draft</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </form>

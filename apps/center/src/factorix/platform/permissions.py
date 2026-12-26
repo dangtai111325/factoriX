@@ -277,6 +277,15 @@ def _add(permission: str, *entries: str) -> None:
         ROUTE_PERMISSIONS[key] = permission
 
 
+_add(METADATA_READ,
+     "GET /api/v1/alarms/info","GET /api/v1/alarms/sources","GET /api/v1/alarms/rules",
+     "GET /api/v1/alarms/rules/{rule_id}","GET /api/v1/alarms/rules/{rule_id}/revisions",
+     "GET /api/v1/alarms/incidents","GET /api/v1/alarms/incidents/{incident_id}","GET /api/v1/alarms/history",
+     "GET /api/v1/alarms/counts")
+_add(CONFIG_WRITE,"POST /api/v1/alarms/rules","PUT /api/v1/alarms/rules/{rule_id}",
+     "POST /api/v1/alarms/rules/{rule_id}/duplicate","POST /api/v1/alarms/preview")
+_add(CONNECTIONS_OPERATE,"POST /api/v1/alarms/incidents/{incident_id}/ack")
+
 # Issuing an external credential or previewing its grant requires system administration.
 _add(
     ADMIN_SYSTEM,

@@ -2,9 +2,11 @@ import { api } from '../../api/client';
 import type { Grant, GrantOption, Scope } from './applicationsApi';
 
 const base = '/api/v1/integrations/outputs';
+export type OutputTrigger = 'periodic' | 'change' | 'alarm' | 'report';
+export type OutputScope = Scope | { rule_ids: string[] } | { report_ids: string[] };
 export type Output = {
   id: string; name: string; kind: 'mqtt' | 'webhook'; endpoint: string; topic: string | null;
-  scope: Scope; point_ids: string[]; trigger: 'periodic' | 'change'; interval_ms: number; revision: number;
+  scope: OutputScope; point_ids: string[]; trigger: OutputTrigger; interval_ms: number; revision: number;
   state: 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'REVOKED'; created_at: string; updated_at: string;
   last_success_at: string | null; last_error: string | null; pending: number; failed: number;
 };
@@ -12,10 +14,15 @@ export type Delivery = {
   id: string; event_id: string; output_id: string; status: 'PENDING' | 'SENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
   created_at: string; updated_at: string; next_attempt_at: string | null; attempts: number;
   last_error: string | null; test: boolean; replay: boolean;
+  revision: number; expires_at: string;
+  attempt_history: {
+    id: string; status: string; reason: string | null; http_status: number | null;
+    started_at: string; finished_at: string | null; payload_bytes: number;
+  }[];
 };
 export type OutputDraft = {
   name: string; kind: Output['kind']; endpoint: string; topic?: string; username?: string; password?: string;
-  scope: Scope; point_ids: string[]; trigger: Output['trigger']; interval_ms: number;
+  scope: OutputScope; point_ids: string[]; trigger: Output['trigger']; interval_ms: number;
 };
 export type OutputSource = GrantOption & { point_id: string };
 export type CreatedOutput = { output: Output; webhook_secret: string | null };
@@ -23,7 +30,7 @@ function send<T>(path: string, method: 'POST' | 'PUT', body: object) {
   return api<T>(base + path, { method, cache: 'no-store', body: JSON.stringify(body) });
 }
 export function listOutputs(signal: AbortSignal) {
-  return api<{ items: Output[] }>(base, { signal, cache: 'no-store' });
+  return api<{ items: Output[]; triggers?: OutputTrigger[] }>(base, { signal, cache: 'no-store' });
 }
 export function outputSources(kind: 'signal' | 'model_field', q: string, signal: AbortSignal, cursor?: string) {
   const params = new URLSearchParams({ kind, q: q.trim(), limit: '50' });

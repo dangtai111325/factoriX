@@ -8,7 +8,6 @@ import hmac
 import json
 import socket
 import ssl
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -18,7 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from factorix.application.integration_access import Grant, Scope
-from factorix.application.integration_outputs import service, transport, worker
+from factorix.application.integration_outputs import events, service, transport, worker
 from factorix.application.integration_outputs.contracts import OutputInput
 from factorix.platform.errors import AppError
 from factorix.platform.security import encrypt_secret
@@ -30,15 +29,31 @@ POINT = uuid4()
 SCOPE = Scope(frozenset({"values.read"}), frozenset({Grant(INSTALLATION, "signal", POINT)}))
 KEY = "synthetic-test-key"
 OUTPUT = {
-    "id": uuid4(), "tenant_id": TENANT, "installation_id": INSTALLATION, "revision": 1,
-    "kind": "webhook", "endpoint": "https://receiver.example/events", "topic": None, "scope_json": SCOPE.to_dict(),
-    "point_ids": [POINT], "trigger": "change", "interval_ms": 1000, "state": "ACTIVE",
+    "id": uuid4(),
+    "tenant_id": TENANT,
+    "installation_id": INSTALLATION,
+    "revision": 1,
+    "kind": "webhook",
+    "endpoint": "https://receiver.example/events",
+    "topic": None,
+    "scope_json": SCOPE.to_dict(),
+    "point_ids": [POINT],
+    "trigger": "change",
+    "interval_ms": 1000,
+    "state": "ACTIVE",
 }
 
 
 def body(**updates):
-    fields = dict(name="MES", kind="webhook", endpoint=OUTPUT["endpoint"], scope=SCOPE.to_dict(),
-                  point_ids=[POINT], trigger="periodic", interval_ms=1000)
+    fields = dict(
+        name="MES",
+        kind="webhook",
+        endpoint=OUTPUT["endpoint"],
+        scope=SCOPE.to_dict(),
+        point_ids=[POINT],
+        trigger="periodic",
+        interval_ms=1000,
+    )
     return OutputInput(**{**fields, **updates})
 
 
@@ -50,8 +65,13 @@ def test_strict_configuration_never_reuses_keys_or_broad_grants():
         body(point_ids=[POINT, POINT])
     with pytest.raises(ValidationError):
         body(username="a", password=KEY)
-    mqtt = body(kind="mqtt", endpoint="mqtts://broker.example", topic=f"factorix/{INSTALLATION}/events",
-                username="mqtt-user", password=KEY)
+    mqtt = body(
+        kind="mqtt",
+        endpoint="mqtts://broker.example",
+        topic=f"factorix/{INSTALLATION}/events",
+        username="mqtt-user",
+        password=KEY,
+    )
     assert mqtt.validated_scope(INSTALLATION) == SCOPE
     assert KEY not in repr(mqtt)
     for topic in ("foo/#", "foo/+", "$SYS/metric"):
@@ -61,11 +81,21 @@ def test_strict_configuration_never_reuses_keys_or_broad_grants():
         body(kind="mqtt", endpoint="mqtts://broker.example", topic="unrelated").validated_scope(INSTALLATION)
 
 
-@pytest.mark.parametrize("url", [
-    "http://receiver.example", "https://user@receiver.example", "https://receiver.example/?secret=1",
-    "https://receiver.example/#x", "https://receiver.example:0", "https://localhost", "https://127.0.0.1/x",
-    "https://metadata.google.internal", "https://receiver.example/%2e", "https://receiver.example/../other",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://receiver.example",
+        "https://user@receiver.example",
+        "https://receiver.example/?secret=1",
+        "https://receiver.example/#x",
+        "https://receiver.example:0",
+        "https://localhost",
+        "https://127.0.0.1/x",
+        "https://metadata.google.internal",
+        "https://receiver.example/%2e",
+        "https://receiver.example/../other",
+    ],
+)
 @pytest.mark.asyncio
 async def test_forbidden_targets_do_not_dial(monkeypatch, url):
     resolver = AsyncMock()
@@ -137,10 +167,20 @@ def test_paho_only_dials_pinned_address(monkeypatch):
 @pytest.mark.asyncio
 async def test_rechecks_current_access_before_decrypting_payload(monkeypatch):
     key = get_settings().data_key
-    delivery = dict(id=uuid4(), revision=1, test=False, lease_id=uuid4(),
-                    envelope=encrypt_secret(key, '{"event":"latest"}'), replay=False)
-    row = {"state": "ACTIVE", "revision": 1, "lease_id": delivery["lease_id"],
-           "ciphertext": encrypt_secret(key, json.dumps({"secret": KEY}))}
+    delivery = dict(
+        id=uuid4(),
+        revision=1,
+        test=False,
+        lease_id=uuid4(),
+        envelope=encrypt_secret(key, '{"event":"latest"}'),
+        replay=False,
+    )
+    row = {
+        "state": "ACTIVE",
+        "revision": 1,
+        "lease_id": delivery["lease_id"],
+        "ciphertext": encrypt_secret(key, json.dumps({"secret": KEY})),
+    }
     monkeypatch.setattr(worker, "fetch_one", AsyncMock(return_value=row))
     monkeypatch.setattr(worker, "execute", AsyncMock())
     check = AsyncMock(side_effect=AppError(403, "OUTPUT_SCOPE_CHANGED", "Missing access."))
@@ -155,8 +195,17 @@ async def test_rechecks_current_access_before_decrypting_payload(monkeypatch):
 
 
 def test_change_trigger_ignores_age_but_delivers_quality_transitions():
-    base = {"point_id": str(POINT), "origin_id": str(INSTALLATION), "epoch": 1, "quality": "GOOD",
-            "freshness": "FRESH", "usable": True, "reason": None, "value": 80, "unit": "C"}
+    base = {
+        "point_id": str(POINT),
+        "origin_id": str(INSTALLATION),
+        "epoch": 1,
+        "quality": "GOOD",
+        "freshness": "FRESH",
+        "usable": True,
+        "reason": None,
+        "value": 80,
+        "unit": "C",
+    }
 
     def fingerprint(**change):
         sample = SimpleNamespace(model_dump=lambda **kw: {**base, **change})
@@ -167,14 +216,16 @@ def test_change_trigger_ignores_age_but_delivers_quality_transitions():
     assert fingerprint(freshness="STALE") != fingerprint()
     assert worker.retry_delay(1, 200) == 200 and worker.retry_delay(20, 500) == 300
 
+
 @pytest.mark.asyncio
 async def test_replay_refuses_an_older_origin_epoch(monkeypatch):
     current = SimpleNamespace(point_id=str(POINT), origin_id=str(INSTALLATION), epoch=2)
     item = {"point_id": current.point_id, "origin_id": current.origin_id, "epoch": 1}
     raw = json.dumps({"items": [item], "replay": False})
     key = get_settings().data_key
-    delivery = dict(id=uuid4(), revision=1, test=False, lease_id=uuid4(),
-                    envelope=encrypt_secret(key, raw), replay=True)
+    delivery = dict(
+        id=uuid4(), revision=1, test=False, lease_id=uuid4(), envelope=encrypt_secret(key, raw), replay=True
+    )
     row = {"state": "ACTIVE", "revision": 1, "lease_id": delivery["lease_id"], "ciphertext": None}
     monkeypatch.setattr(worker, "fetch_one", AsyncMock(return_value=row))
     monkeypatch.setattr(worker, "execute", AsyncMock())
@@ -199,6 +250,7 @@ async def test_active_mqtt_input_wildcards_block_publish_before_network(monkeypa
             await service.check_topic(object(), TENANT, topic)
         assert exc.value.code == "OUTPUT_TOPIC_CONFLICT"
 
+
 def test_output_ca_is_scoped_and_invalid_paths_fail_closed(monkeypatch, tmp_path):
     monkeypatch.setenv("FACTORIX_INTEGRATION_CA_FILE", str(tmp_path / "missing.pem"))
     with pytest.raises(ssl.SSLError):
@@ -208,3 +260,46 @@ def test_output_ca_is_scoped_and_invalid_paths_fail_closed(monkeypatch, tmp_path
         transport._tls_context()
     monkeypatch.delenv("FACTORIX_INTEGRATION_CA_FILE")
     assert transport._tls_context().check_hostname
+
+
+@pytest.mark.parametrize("trigger,key", [("alarm", "rule_ids"), ("report", "report_ids")])
+def test_event_scope_requires_exact_source_ids_and_no_points(trigger, key):
+    event_scope = {key: [str(POINT)]}
+    assert body(trigger=trigger, point_ids=[], scope=event_scope).validated_scope(INSTALLATION) == event_scope
+    for scope in ({key: []}, {key: [str(POINT)] * 2}, {key: ["*"]}, {**event_scope, "grants": []}):
+        with pytest.raises(AppError):
+            body(trigger=trigger, point_ids=[], scope=scope).validated_scope(INSTALLATION)
+    with pytest.raises(AppError):
+        body(trigger=trigger, scope=event_scope).validated_scope(INSTALLATION)
+
+
+@pytest.mark.asyncio
+async def test_report_events_refuse_embedded_results_and_inconsistent_status():
+    event = dict(event="report.completed", run_id=str(uuid4()), template_id=str(uuid4()), version=1, status="COMPLETED")
+    assert await events.enqueue_report(object(), TENANT, [], event) == 0
+    for change in ({"value": KEY}, {"url": "https://example.invalid"}, {"status": "PARTIAL"}):
+        with pytest.raises(ValidationError):
+            await events.enqueue_report(object(), TENANT, [], {**event, **change})
+
+
+@pytest.mark.asyncio
+async def test_event_rechecks_current_authorization_before_delivery(monkeypatch):
+    template = str(uuid4())
+    output = {**OUTPUT, "trigger": "report", "scope_json": {"report_ids": [template]}}
+    payload = {
+        "origin_id": str(INSTALLATION),
+        "template_id": template,
+        "run_id": str(uuid4()),
+        "version": 1,
+        "status": "COMPLETED",
+    }
+    previous = AsyncMock(return_value=None)
+    monkeypatch.setattr(events, "fetch_one", previous)
+    with pytest.raises(AppError):
+        await events.revalidate(object(), output, payload)
+    previous.assert_awaited_once()
+    previous.return_value = {"id": uuid4()}
+    await events.revalidate(object(), output, payload)
+    with pytest.raises(AppError):
+        await events.revalidate(object(), output, {**payload, "origin_id": str(uuid4())})
+    assert previous.await_count == 2

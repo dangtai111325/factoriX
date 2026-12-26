@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../features/auth';
 import { canAccessIntegrations, integrationTabs, integrationTabsFor } from '../../features/integrations/navigation';
+import { useAlarmAccess } from '../../features/alarms/alarmApi';
 import { useIntegrationManagement } from '../../features/integrations/useIntegrationManagement';
 import { useInstallation } from '../../features/installation';
 import factorixLogo from '../../assets/factorix_brand_logo.png';
@@ -97,18 +98,6 @@ const COMING_SOON_GROUPS_KEY = 'fx.sidebar.comingSoonSubGroups.v2';
 
 const comingSoonNav: NavGroup[] = [
   {
-    id: 'alarms',
-    label: 'Alarms & Events',
-    icon: Bell,
-    path: '/alarms',
-    soon: true,
-    children: [
-      { label: 'Alarm Rules', path: '/alarms/rules' },
-      { label: 'Active Alarms', path: '/alarms/active' },
-      { label: 'Event History', path: '/alarms/history' },
-    ],
-  },
-  {
     id: 'analytics',
     label: 'Analytics',
     icon: LineChart,
@@ -151,6 +140,7 @@ export const Sidebar: React.FC = () => {
   const { signOut, state } = useAuth();
   const { capabilities, profile } = useInstallation();
   const { capabilities: integrationCapabilities } = useIntegrationManagement();
+  const alarmAccess = useAlarmAccess();
   const mainNav = React.useMemo<NavGroup[]>(() => {
     const edgeGroup: NavGroup = capabilities.can_manage_fleet
       ? {
@@ -172,10 +162,15 @@ export const Sidebar: React.FC = () => {
           ],
         };
     const integrationsAllowed = state.status === 'authenticated' && canAccessIntegrations(state.user.role);
-    return [...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed)
+    const alarmGroup: NavGroup[] = alarmAccess.capabilities.includes('alarms.read') ? [{
+      id: 'alarms', label: 'Alarms & Events', icon: Bell, path: '/alarms',
+      children: [{ label: 'Active Alarms', path: '/alarms/active' }, { label: 'Alarm History', path: '/alarms/history' },
+        { label: 'Alarm Rules', path: '/alarms/rules' }],
+    }] : [];
+    return [...alarmGroup, ...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed)
       .map(group => group.id === 'integrations' ? { ...group, children: integrationTabsFor(integrationCapabilities) } : group),
       edgeGroup, administrationGroup];
-  }, [capabilities.can_manage_fleet, state, integrationCapabilities]);
+  }, [capabilities.can_manage_fleet, state, integrationCapabilities, alarmAccess.capabilities]);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
   const studioOpen = /^\/dashboards\/[^/]+\/edit\/?$/.test(location.pathname);

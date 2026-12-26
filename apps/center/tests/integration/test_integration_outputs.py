@@ -1,6 +1,7 @@
 """Exercise real output transactions in the isolated PG fixture, without any outbound network."""
 
 import os
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -10,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from factorix.application.integration_access import Grant, Scope
+from factorix.application.integration_outputs import events as event_routes
 from factorix.application.integration_outputs import service, worker
 from factorix.application.integration_outputs.contracts import OutputInput, OutputState
 from factorix.application.integration_outputs.transport import Result
@@ -24,6 +26,7 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
     monkeypatch.setattr(service, "resolve", AsyncMock(return_value="192.168.50.3"))
     try:
         async with AsyncSession(engine) as session:
+
             async def sql(statement):
                 return await session.execute(text(statement), params)
 
@@ -40,8 +43,15 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
                        VALUES (:point,:tenant,:asset,'temp','Temperature','float64','COLLECTED','ACTIVE',1,now(),now())""")
             owner = service.OutputService(session, tenant, inst)
             scope = Scope(frozenset({"values.read"}), frozenset({Grant(inst, "signal", point)}))
-            draft = OutputInput(name="MES", kind="webhook", endpoint="https://receiver.example/events",
-                                point_ids=[point], scope=scope.to_dict(), trigger="change", interval_ms=1000)
+            draft = OutputInput(
+                name="MES",
+                kind="webhook",
+                endpoint="https://receiver.example/events",
+                point_ids=[point],
+                scope=scope.to_dict(),
+                trigger="change",
+                interval_ms=1000,
+            )
             await service.check_topic(session, tenant, f"factorix/{inst}/fixture")
             output, key = await owner.create(draft)
             assert output.state == "DRAFT" and key and key not in repr(output)
@@ -62,7 +72,9 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             await sql("UPDATE integration_deliveries SET next_attempt_at=now() WHERE id=:delivery")
             retry = await worker._claim(session, row)
             assert retry["event_id"] == delivery["event_id"] and retry["lease_id"] != delivery["lease_id"]
-            await worker._finish(session, delivery, Result("SUCCESS"))  # A stale lease cannot acknowledge the new attempt.
+            await worker._finish(
+                session, delivery, Result("SUCCESS")
+            )  # A stale lease cannot acknowledge the new attempt.
             await worker._finish(session, retry, Result("SUCCESS", http_status=204))
             assert (await owner.get(output.id)).last_success_at is not None
             active = await owner.set_state(output.id, OutputState(state="ACTIVE", revision=1))
@@ -70,10 +82,19 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             with pytest.raises(AppError):
                 await owner.set_state(output.id, OutputState(state="PAUSED", revision=1))
             row = await owner.lock(output.id)
-            sample = SimpleNamespace(model_dump=lambda **kwargs: {
-                "point_id": str(point), "origin_id": str(inst), "epoch": 1, "value": 80, "quality": "GOOD",
-                "freshness": "FRESH", "usable": True, "reason": None, "unit": "C",
-            })
+            sample = SimpleNamespace(
+                model_dump=lambda **kwargs: {
+                    "point_id": str(point),
+                    "origin_id": str(inst),
+                    "epoch": 1,
+                    "value": 80,
+                    "quality": "GOOD",
+                    "freshness": "FRESH",
+                    "usable": True,
+                    "reason": None,
+                    "unit": "C",
+                }
+            )
             monkeypatch.setattr(worker, "read_points", AsyncMock(return_value=[sample]))
             await worker._sample(session, row)
             await worker._sample(session, await owner.lock(output.id))
@@ -93,11 +114,89 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             assert recent[0].id == cursor == latest["id"]
             previous, cursor = await owner.deliveries(output.id, limit=1, after=cursor)
             assert previous[0].id == test.id and cursor is None
+            assert {attempt.status for attempt in previous[0].attempt_history} == {"SUCCESS", "RETRY"}
             await sql("UPDATE integration_deliveries SET updated_at=now()-interval '8 days' WHERE id=:delivery")
             await worker._purge(session)
             remaining, _ = await owner.deliveries(output.id, limit=10, after=None)
             assert [event.id for event in remaining] == [latest["id"]]
             assert not (await sql("SELECT id FROM integration_delivery_attempts WHERE delivery_id=:delivery")).all()
+            assert "alarm" in await event_routes.available_triggers(session)
+            rule, incident = uuid4(), uuid4()
+            params.update(rule=rule, incident=incident)
+            await sql("""INSERT INTO alarm_rules(id,tenant_id,origin_id,name,source_kind,source_id,source_label,
+                         enabled,revision,spec)
+                         VALUES (:rule,:tenant,:inst,'Temperature','signal',:point,'Sensor',true,1,'{}')""")
+            alarm = OutputInput(
+                name="Alarm",
+                kind="webhook",
+                endpoint="https://receiver.example/events",
+                point_ids=[],
+                scope={"rule_ids": [str(rule)]},
+                trigger="alarm",
+                interval_ms=1000,
+            )
+            alarm_output, _ = await owner.create(alarm)
+            await owner.set_state(alarm_output.id, OutputState(state="ACTIVE", revision=1))
+            params["output"] = alarm_output.id
+            await sql("""UPDATE alarm_rules SET spec=jsonb_build_object('destination_ids',
+                         jsonb_build_array(CAST(:output AS uuid))) WHERE id=:rule""")
+            await sql("""INSERT INTO alarm_incidents(id,tenant_id,origin_id,origin_epoch,origin_incident_id,rule_id,
+                         rule_revision,rule_name,source_kind,source_id,source_label,severity,condition,quality,
+                         state,activated_at,revision,replica)
+                         VALUES (:incident,:tenant,:inst,1,:incident,:rule,1,'Temperature','signal',:point,'Sensor',
+                         'HIGH','HIGH','GOOD','ACTIVE',now(),1,false)""")
+            committed = []
+            for seq in (1, 2):
+                event = uuid4()
+                committed.append(event)
+                params.update(event=event, seq=seq)
+                await sql("""INSERT INTO alarm_transitions(id,tenant_id,incident_id,origin_id,origin_epoch,sequence,
+                         origin_transition_id,transition,occurred_at,payload)
+                         VALUES (:event,:tenant,:incident,:inst,1,:seq,:event,'ACTIVATE',now(),'{}')""")
+                await sql("""INSERT INTO alarm_delivery_intents(tenant_id,transition_id,output_id)
+                         VALUES(:tenant,:event,:output)""")
+                envelope = dict(
+                    event_id=str(event),
+                    type="alarm.transition",
+                    rule_id=str(rule),
+                    origin_id=str(inst),
+                    origin_epoch=1,
+                    source_kind="signal",
+                    source_id=str(point),
+                    rule_revision=1,
+                    incident_id=str(incident),
+                    sequence=seq,
+                    transition="ACTIVATE",
+                    occurred_at="2026-01-01T00:00:00Z",
+                    severity="HIGH",
+                    value=80,
+                    quality="GOOD",
+                )
+                assert await event_routes.enqueue_event(session, tenant, [alarm_output.id], envelope) == 1
+                assert await event_routes.enqueue_event(session, tenant, [alarm_output.id], envelope) == 0
+                assert await event_routes.enqueue_event(session, uuid4(), [alarm_output.id], envelope) == 0
+            paused = await owner.set_state(alarm_output.id, OutputState(state="PAUSED", revision=2))
+            assert paused.pending == 2
+            assert not await worker._claim(session, await owner.lock(alarm_output.id))
+            resumed = await owner.set_state(alarm_output.id, OutputState(state="ACTIVE", revision=3))
+            assert resumed.pending == 2
+            row = await owner.lock(alarm_output.id)
+            first = await worker._claim(session, row)
+            assert first["event_id"] == committed[0]
+            raw, _ = await worker._prepare(session, row, first)
+            assert json.loads(raw)["event_id"] == str(committed[0])
+            await worker._finish(session, first, Result("RETRY"))
+            assert not await worker._claim(session, row)
+            params["delivery"] = first["id"]
+            await sql("UPDATE integration_deliveries SET next_attempt_at=now() WHERE id=:delivery")
+            retry = await worker._claim(session, row)
+            assert retry["event_id"] == first["event_id"]
+            await worker._finish(session, retry, Result("SUCCESS"))
+            second = await worker._claim(session, row)
+            assert second["event_id"] == committed[1]
+            await sql("UPDATE alarm_rules SET revision=2 WHERE id=:rule")
+            with pytest.raises(AppError):
+                await worker._prepare(session, row, second)
             await session.rollback()
     finally:
         await engine.dispose()

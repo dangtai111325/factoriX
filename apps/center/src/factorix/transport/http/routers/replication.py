@@ -33,6 +33,7 @@ from factorix.application.replication import (
 )
 from factorix.application.fleet.endpoint_policy import DEFAULT_READ_TIMEOUT_S
 from factorix.application.replication.delivery import MAX_BATCH_BYTES
+from factorix.application.alarms.replication import Frame as AlarmFrame, PATH as ALARM_PATH, receive as receive_alarms
 from factorix.application.replication.model_evaluations import ModelFrame, PATH as MODEL_FRAME_PATH, receive as receive_model_frame
 from factorix.application.replication.export_withdrawal import WITHDRAW_PATH, Withdrawal, block_on_center
 from factorix.application.replication.policy import get_edge_policy
@@ -98,6 +99,14 @@ async def replication_heartbeat(
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await handle_heartbeat(session, peer, body)
+
+
+@router.post(ALARM_PATH)
+async def replication_alarm_journal(body:AlarmFrame,peer:dict[str,Any]=Depends(_machine_peer),
+                                   session:AsyncSession=Depends(db_session,scope="function")):
+    result=await receive_alarms(session,peer,body)
+    await _commit_now(session)
+    return result
 
 
 @router.post(MODEL_FRAME_PATH)

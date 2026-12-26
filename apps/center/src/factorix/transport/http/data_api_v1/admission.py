@@ -3,6 +3,7 @@
 History and catalog reads have independent budgets from Latest. Quotas follow
 the application, so issuing a second key cannot expand its budget.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -54,8 +55,7 @@ def lane_for(path: str) -> str:
 
 
 def busy() -> AppError:
-    return AppError(503, "SERVER_BUSY", "Retry after a short delay.", retryable=True,
-                    extra={"retry_after_seconds": 1})
+    return AppError(503, "SERVER_BUSY", "Retry after a short delay.", retryable=True, extra={"retry_after_seconds": 1})
 
 
 @dataclass
@@ -106,8 +106,13 @@ class Admission:
             bucket.updated = now
             if bucket.tokens < 1 or bucket.active >= budget.concurrent:
                 delay = max(1, math.ceil((1 - bucket.tokens) / budget.rate))
-                raise AppError(429, "RATE_LIMITED", "Application read limit reached.", retryable=True,
-                               extra={"retry_after_seconds": delay})
+                raise AppError(
+                    429,
+                    "RATE_LIMITED",
+                    "Application read limit reached.",
+                    retryable=True,
+                    extra={"retry_after_seconds": delay},
+                )
             bucket.tokens -= 1
             bucket.active += 1
         try:
@@ -167,8 +172,9 @@ class ReadGuard:
         except TimeoutError:
             if started:
                 raise
-            error = AppError(503, "READ_TIMEOUT", "The request timed out.", retryable=True,
-                             extra={"retry_after_seconds": 1})
+            error = AppError(
+                503, "READ_TIMEOUT", "The request timed out.", retryable=True, extra={"retry_after_seconds": 1}
+            )
         except AppError as exc:
             if started:
                 raise

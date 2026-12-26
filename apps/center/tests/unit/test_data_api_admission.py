@@ -1,4 +1,5 @@
 """REST load shedding should preserve the live lane and release every lease."""
+
 from __future__ import annotations
 
 import asyncio

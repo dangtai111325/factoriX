@@ -1935,7 +1935,13 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
             "token": decrypt_secret(cfg.data_key, bytes(rot_row["pending_encrypted_token"])),
         }
 
+    alarm_checkpoint=None
+    if body.get("alarm_journal_v1") is True:
+        from factorix.application.alarms.replication import checkpoint
+
+        alarm_checkpoint=await checkpoint(session,peer)
     return {
+        "alarm_checkpoint":alarm_checkpoint,
         "server_time": now.isoformat().replace("+00:00", "Z"),
         "protocol_min": PROTOCOL_MIN,
         "protocol_max": PROTOCOL_MAX,
@@ -2155,6 +2161,7 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         "effective_paused": eff_p,
         "axes": axes,
     }
+    body["alarm_journal_v1"]=True
     peer_generation = (str(trust["id"]), int(trust.get("key_version") or 0))
     started = monotonic()
     sent = utcnow()
@@ -2241,6 +2248,18 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
                     await send_page(session,local_tenant,trust,export_proof,send_fields)
             except (AppError, OSError, TimeoutError, SQLAlchemyError):
                 logging.getLogger(__name__).warning("Scoped model transfer unavailable on this heartbeat.")
+        if isinstance(hb_body.get("alarm_checkpoint"),dict) and not new_eff and not hb_body.get("pending_rotation"):
+            from factorix.application.alarms.replication import PATH as alarm_path, outgoing as alarm_page
+
+            try:
+                async with session.begin_nested():
+                    page=await alarm_page(session,local_tenant,trust,hb_body["alarm_checkpoint"])
+                    if page:
+                        await fetch_peer_json(str(trust["peer_endpoint"]),alarm_path,method="POST",
+                            json_body=page.model_dump(mode="json"),headers={"Authorization":f"Bearer {token}"},
+                            expected_fingerprint=str(trust["peer_tls_fingerprint"]),timeout_s=4.0)
+            except (AppError,OSError,TimeoutError,SQLAlchemyError):
+                logging.getLogger(__name__).warning("Alarm journal page awaiting retry.")
         return True
     return False
 

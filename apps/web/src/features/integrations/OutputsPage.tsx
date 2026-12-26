@@ -14,7 +14,7 @@ import { canAccessIntegrations } from './navigation';
 import { OutputForm } from './OutputForm';
 import {
   duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, testOutput,
-  type CreatedOutput, type Delivery, type Output,
+  type CreatedOutput, type Delivery, type Output, type OutputTrigger,
 } from './outputsApi';
 
 type Action = { kind: 'state'; output: Output; state: Output['state'] }
@@ -58,18 +58,21 @@ function SecretReveal({ secret, close }: { secret: string; close: () => void }) 
 
 function useOutputs() {
   const [items, setItems] = useState<Output[]>([]);
+  const [triggers, setTriggers] = useState<OutputTrigger[]>(['periodic', 'change']);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError('');
-    listOutputs(controller.signal).then(data => { if (!controller.signal.aborted) setItems(data.items); })
+    listOutputs(controller.signal).then(data => { if (!controller.signal.aborted) {
+      setItems(data.items); setTriggers(data.triggers || ['periodic', 'change']);
+    } })
       .catch(err => { if (!controller.signal.aborted) setError(operationError(err)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [refresh]);
-  return { items, loading, error, reload: () => setRefresh(n => n + 1) };
+  return { items, triggers, loading, error, reload: () => setRefresh(n => n + 1) };
 }
 
 function ActionConfirmation({ action, onCancel, onDone }: {
@@ -97,7 +100,7 @@ function ActionConfirmation({ action, onCancel, onDone }: {
 }
 
 function OutputsContent() {
-  const { items, loading, error, reload } = useOutputs();
+  const { items, triggers, loading, error, reload } = useOutputs();
   const { lost } = useConnectivity();
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
@@ -121,7 +124,7 @@ function OutputsContent() {
         <Button disabled={lost || creating} onClick={() => { setCreating(true); setNotice(''); }}>New output</Button>
       </div>
     </header>
-    {creating && <OutputForm onCreated={created} onCancel={() => setCreating(false)} />}
+    {creating && <OutputForm triggers={triggers} onCreated={created} onCancel={() => setCreating(false)} />}
     {lost && <p role="alert">Connection lost. Refresh before changing outputs.</p>}
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {notice && <p role="status" className="text-emerald-700">{notice}</p>}
@@ -130,7 +133,9 @@ function OutputsContent() {
     {items.map(output => <Card key={output.id} title={output.name} subtitle={output.kind + ' · ' + output.endpoint}>
       <div className="space-y-2 text-[13px] text-[#334568]">
         <Badge variant={output.state === 'ACTIVE' ? 'good' : 'neutral'}>{output.state}</Badge>
-        <p>{output.trigger} · {output.interval_ms} ms · {output.point_ids.length} points · revision {output.revision}</p>
+        <p>{output.trigger} · {'rule_ids' in output.scope ? output.scope.rule_ids.length + (output.scope.rule_ids.length === 1 ? ' rule' : ' rules') :
+          'report_ids' in output.scope ? output.scope.report_ids.length + (output.scope.report_ids.length === 1 ? ' report' : ' reports') :
+          output.point_ids.length + (output.point_ids.length === 1 ? ' point · ' : ' points · ') + output.interval_ms + ' ms'} · revision {output.revision}</p>
         {output.topic && <p className="break-all">Topic · {output.topic}</p>}
         <p>Pending {output.pending} · Failed {output.failed} · Last success {output.last_success_at || 'Never'}</p>
         {output.last_error && <p className="text-red-700">Last error · {output.last_error}</p>}
@@ -195,12 +200,27 @@ function DeliveryContent() {
       {page && <>
         {!page.items.length && <p>No deliveries returned.</p>}
         <ul className="divide-y divide-[#E3EAF3]">{page.items.map(delivery => <li key={delivery.id} className="space-y-1 py-3 text-[13px]">
-          <p><strong>{delivery.status}</strong> · {delivery.created_at} · {delivery.attempts} attempts</p>
+          <p><strong>{delivery.status}</strong> · {delivery.created_at} · {delivery.attempts} {delivery.attempts === 1 ? 'attempt' : 'attempts'}</p>
           <p className="break-all text-xs">Event {delivery.event_id} · {delivery.test ? 'Test' : 'Live'} {delivery.replay ? '· Replay' : ''}</p>
           {delivery.last_error && <p className="text-red-700">{delivery.last_error}</p>}
           {delivery.next_attempt_at && <p>Next attempt {delivery.next_attempt_at}</p>}
+          <details className="py-1">
+            <summary className="cursor-pointer font-medium">Delivery details</summary>
+            <p className="break-all text-xs">Delivery {delivery.id} · Revision {delivery.revision}</p>
+            <p className="text-xs">Replay deadline {delivery.expires_at}</p>
+            {delivery.attempt_history?.length > 0 && <ol className="space-y-2 py-2">
+              {delivery.attempt_history.map(attempt => <li key={attempt.id} className="border-l-2 border-slate-200 pl-3">
+                <p>{attempt.started_at} · {attempt.status}
+                  {attempt.http_status && ' · HTTP ' + attempt.http_status}
+                  {attempt.finished_at && ' · ' + Math.max(0, Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) + ' ms'}
+                  {' · '}{attempt.payload_bytes} bytes</p>
+                <p className="break-all text-xs">Attempt {attempt.id}{attempt.reason && ' · ' + attempt.reason}</p>
+              </li>)}
+            </ol>}
+            {selected?.kind === 'mqtt' && delivery.status === 'SUCCESS' && <p>Broker acknowledged the publish.</p>}
+          </details>
           {selected && delivery.status === 'FAILED' && !delivery.test && delivery.attempts < 20 &&
-            Number.isFinite(Date.parse(delivery.created_at)) && serverNowMs() - Date.parse(delivery.created_at) < 86400_000 &&
+            Date.parse(delivery.expires_at) > serverNowMs() &&
             <Button size="sm" variant="outline" disabled={lost || selected.state !== 'ACTIVE'}
             onClick={() => setAction({ kind: 'replay', output: selected, delivery })}>Replay</Button>}
         </li>)}</ul>

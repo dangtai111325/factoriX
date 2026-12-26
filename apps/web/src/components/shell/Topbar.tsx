@@ -12,6 +12,8 @@ import {
   Menu,
 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
+import { AlarmBell } from '../../features/alarms/AlarmBell';
+import { useAlarmAccess } from '../../features/alarms/alarmApi';
 import { useAuth } from '../../features/auth';
 import { useInstallation } from '../../features/installation';
 import { CollectorState, useCollectorHealth } from './collectorHealth';
@@ -41,7 +43,7 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/edge/connection': { group: 'Edge', title: 'Center Connection' },
   '/edge/instances': { group: 'Edge', title: 'Edge Instances' },
   '/edge/sync': { group: 'Edge', title: 'Synchronization' },
-  '/alarms': { group: 'Coming soon', title: 'Alarms & Events' },
+  '/alarms': { group: 'Operation', title: 'Alarms & Events' },
   '/analytics': { group: 'Coming soon', title: 'Analytics' },
   '/reports': { group: 'Coming soon', title: 'Reports' },
   '/administration/software-updates': { group: 'Administration', title: 'Software Updates' },
@@ -59,6 +61,7 @@ export const Topbar: React.FC = () => {
   useModelSync(refresh);
   const collector = useCollectorHealth();
   const { state, signOut } = useAuth();
+  const alarmAccess = useAlarmAccess();
   const { profile, capabilities } = useInstallation();
   const navOpen = useSidebarOpen();
   const bannerRef = useRef<HTMLDivElement>(null);
@@ -362,6 +365,7 @@ export const Topbar: React.FC = () => {
           </button>
 
           {/* Recent activity / faults popover (no navigation) */}
+          {alarmAccess.capabilities.includes('alarms.read') ? <AlarmBell /> : (
           <div className="relative" ref={bellRef}>
             <button
               ref={bellButtonRef}
@@ -436,6 +440,7 @@ export const Topbar: React.FC = () => {
               </div>
             )}
           </div>
+          )}
 
           {/* User Menu Dropdown */}
           <div className="relative pl-1 sm:pl-2 border-l border-[#E2E8F0]" ref={userMenuRef}>

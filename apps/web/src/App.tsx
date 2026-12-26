@@ -48,6 +48,9 @@ const EdgeInstancesPage = lazyNamed(() => import('./pages/16_Edge/EdgeInstancesP
 const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'), 'EdgeDetailPage');
 const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
 import { IntegrationLayout } from './features/integrations/IntegrationLayout';
+const ActiveAlarmsPage = lazyNamed(() => import('./features/alarms/AlarmPage'), 'ActiveAlarmsPage');
+const AlarmHistoryPage = lazyNamed(() => import('./features/alarms/AlarmPage'), 'AlarmHistoryPage');
+const AlarmRulesPage = lazyNamed(() => import('./features/alarms/AlarmPage'), 'AlarmRulesPage');
 const ExplorerPage = lazyNamed(() => import('./features/integrations/ExplorerPage'), 'ExplorerPage');
 const OutputsPage = lazyNamed(() => import('./features/integrations/OutputsPage'), 'OutputsPage');
 const DeliveryMonitorPage = lazyNamed(() => import('./features/integrations/OutputsPage'), 'DeliveryMonitorPage');
@@ -198,8 +201,10 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/administration/software-updates" element={<SoftwareUpdatesPage />} />
 
               {/* Coming soon routes */}
-              <Route path="/alarms/*" element={<ComingSoonPage />} />
-              <Route path="/alarms" element={<ComingSoonPage />} />
+              <Route path="/alarms" element={<Navigate to="/alarms/active" replace />} />
+              <Route path="/alarms/active" element={<ActiveAlarmsPage />} />
+              <Route path="/alarms/history" element={<AlarmHistoryPage />} />
+              <Route path="/alarms/rules" element={<AlarmRulesPage />} />
               <Route path="/analytics/*" element={<ComingSoonPage />} />
               <Route path="/analytics" element={<ComingSoonPage />} />
               <Route path="/reports/*" element={<ComingSoonPage />} />

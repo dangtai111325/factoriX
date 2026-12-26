@@ -1,0 +1,138 @@
+"""Tenant-scoped rule sources and bounded reads of live owner evidence."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from factorix.application.data_api.model_contracts import _body
+from factorix.application.live.latest_api import latest_states
+from factorix.domain.signal_state import canonical_stale_after_ms
+from factorix.modules.common import fetch_all
+from factorix.modules.storage_bindings import extract_field
+
+from .contracts import Sample
+
+
+_SOURCES = """
+    SELECT s.id,'signal'::text AS source_kind,s.display_name AS label,r.name || ' / ' || s.display_name AS path,
+           s.data_type,s.unit FROM signal_definitions s JOIN resources r ON r.tenant_id=s.tenant_id AND r.id=s.resource_id
+     WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND r.status='ACTIVE' AND r.archived_at IS NULL
+    UNION ALL SELECT i.point_id,'model_field',i.field_path,g.display_name || ' / ' || i.field_path,i.data_type,i.unit
+      FROM integration_model_fields i JOIN output_groups g ON g.id=i.model_id AND g.tenant_id=i.tenant_id
+     WHERE i.tenant_id=:tenant AND i.active AND NOT i.replica AND i.schema_revision=g.version AND g.status='ACTIVE'
+    UNION ALL SELECT c.id,'connection',c.name,c.name,'string',NULL FROM connections c
+     WHERE c.tenant_id=:tenant AND c.status='ACTIVE' AND c.archived_at IS NULL
+    UNION ALL SELECT f.id,'edge',f.label,f.label,'string',NULL FROM fleet_installations f
+     WHERE f.tenant_id=:tenant AND f.enrollment_state='CONFIRMED' AND f.revoked_at IS NULL AND :role='CENTER'
+    UNION ALL SELECT CAST(:installation AS uuid),'system','Collector','System / Collector','string',NULL
+"""
+
+
+async def catalog(session, tenant, installation, role, *, kind=None, q="", after=None, limit=50, source_id=None):
+    return await fetch_all(
+        session,
+        "SELECT *, CAST(:installation AS uuid) AS origin_id FROM ("
+        + _SOURCES
+        + """) sources
+        WHERE (CAST(:kind AS text) IS NULL OR source_kind=:kind) AND (CAST(:id AS uuid) IS NULL OR id=:id)
+          AND (CAST(:after AS uuid) IS NULL OR id>:after) AND (:q='' OR strpos(lower(path),lower(:q))>0)
+        ORDER BY id LIMIT :limit""",
+        dict(
+            tenant=tenant, installation=installation, role=role, kind=kind, id=source_id, q=q, after=after, limit=limit
+        ),
+    )
+
+
+def valid_source(rule, source):
+    if rule.condition in {"HIGH", "HIGH_HIGH", "LOW", "LOW_LOW"}:
+        return source["data_type"] in {"int32", "int64", "integer", "float32", "float64", "number"}
+    if rule.condition == "BOOLEAN":
+        return source["data_type"] in {"bool", "boolean"}
+    if rule.condition == "STATE":
+        return source["data_type"] in {"string", "text"}
+    return True
+
+
+async def readings(session, tenant, rules, now):
+    required = {}
+    for rule in rules:
+        required.setdefault(rule["source_kind"], set()).add(rule["source_id"])
+    result = {}
+    for kind, ids in required.items():
+        params = {"tenant": tenant, "ids": list(ids)}
+        if kind == "signal":
+            for row in await latest_states(session, tenant, list(ids)):
+                value = row.get("value_json")
+                if isinstance(value, dict) and "v" in value:
+                    value = value["v"]
+                if not isinstance(value, (bool, int, float, str)):
+                    value = None
+                sid = UUID(str(row["signal_id"]))
+                quality = row.get("source_quality") or row.get("quality")
+                freshness = row.get("freshness")
+                result[kind, sid] = Sample(
+                    at=now,
+                    value=value,
+                    quality=quality if quality in {"GOOD", "BAD", "UNCERTAIN", "STALE"} else "UNKNOWN",
+                    freshness=freshness if freshness in {"FRESH", "DELAYED", "STALE", "NO_DATA"} else "UNKNOWN",
+                )
+        elif kind == "model_field":
+            rows = await fetch_all(
+                session,
+                """SELECT i.point_id,i.field_path,g.version,g.state,g.sample_ms,
+                       m.sampled_at,m.evaluation_id,m.evaluation_epoch,m.schema_revision,m.body_text,m.field_outcomes,
+                       COALESCE(e.active_epoch,1) AS epoch
+                FROM integration_model_fields i JOIN output_groups g ON g.id=i.model_id AND g.tenant_id=i.tenant_id
+                LEFT JOIN model_state m ON m.group_id=g.id AND m.tenant_id=g.tenant_id
+                LEFT JOIN telemetry_generations e ON e.tenant_id=g.tenant_id
+                WHERE i.tenant_id=:tenant AND i.active AND NOT i.replica AND i.point_id=ANY(CAST(:ids AS uuid[]))
+                  AND i.schema_revision=g.version AND g.status='ACTIVE'""",
+                params,
+            )
+            for row in rows:
+                proof = (
+                    row["evaluation_id"]
+                    and row["evaluation_epoch"] == row["epoch"]
+                    and row["schema_revision"] == row["version"]
+                )
+                value = None
+                quality = "UNKNOWN"
+                freshness = "NO_DATA"
+                if proof:
+                    found, value = extract_field(_body(row["body_text"]), row["field_path"])
+                    outcome = (row["field_outcomes"] or {}).get(row["field_path"], {})
+                    quality = "GOOD" if found and outcome.get("quality") == "GOOD" else "BAD"
+                    age = (now - row["sampled_at"]).total_seconds() * 1000
+                    freshness = (
+                        "FRESH"
+                        if row["state"] == "RUNNING" and 0 <= age <= canonical_stale_after_ms(row["sample_ms"])
+                        else "STALE"
+                    )
+                if not isinstance(value, (bool, int, float, str)):
+                    value = None
+                result[kind, row["point_id"]] = Sample(at=now, value=value, quality=quality, freshness=freshness)
+        elif kind in {"edge", "connection"}:
+            query = (
+                "SELECT id,link_status AS health FROM fleet_installations WHERE enrollment_state='CONFIRMED' AND revoked_at IS NULL"
+                if kind == "edge"
+                else "SELECT id,health FROM connections WHERE status='ACTIVE' AND archived_at IS NULL"
+            )
+            rows = await fetch_all(session, query + " AND tenant_id=:tenant AND id=ANY(CAST(:ids AS uuid[]))", params)
+            for row in rows:
+                health = str(row.get("health") or "UNKNOWN").upper()
+                result[kind, row["id"]] = Sample(
+                    at=now, value=health, quality="GOOD" if health != "UNKNOWN" else "UNKNOWN", freshness="FRESH"
+                )
+        elif kind == "system":
+            rows = await fetch_all(session, "SELECT health,last_heartbeat FROM collector_runtime_status", {})
+            known = [r for r in rows if r["last_heartbeat"] and 0 <= (now - r["last_heartbeat"]).total_seconds() <= 20]
+            health = (
+                "UNKNOWN"
+                if not known
+                else ("DOWN" if any(r["health"] in {"DOWN", "OFFLINE"} for r in known) else "ONLINE")
+            )
+            for sid in ids:
+                result[kind, sid] = Sample(
+                    at=now, value=health, quality="UNKNOWN" if health == "UNKNOWN" else "GOOD", freshness="FRESH"
+                )
+    return result

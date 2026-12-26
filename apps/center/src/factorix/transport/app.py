@@ -23,6 +23,7 @@ from factorix.transport.http.routers import (
     integrations as _integration_routes,
     integrations_consent as _integration_consent_routes,
     integration_outputs as _integration_output_routes,
+    alarms as _alarm_routes,
     fleet as _fleet_routes,
     sync as _sync_routes,
     replication as _replication_routes,
@@ -108,6 +109,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         listen(note_models)
         bg_tasks.extend(start_replication_workers())
+        from factorix.application.alarms.worker import run_alarms
+        bg_tasks.append(asyncio.create_task(run_alarms(), name="owner-alarms"))
         from factorix.application.integration_outputs.worker import run_outputs
 
         bg_tasks.append(asyncio.create_task(run_outputs(), name="integration-outputs"))
@@ -260,6 +263,7 @@ _installation_routes.router.register(app)
 _integration_routes.router.register(app)
 _integration_consent_routes.router.register(app)
 _integration_output_routes.router.register(app)
+_alarm_routes.router.register(app)
 app.mount("/api/integration/v1", public_api, name="integration_v1")
 _fleet_routes.router.register(app)
 _sync_routes.router.register(app)
