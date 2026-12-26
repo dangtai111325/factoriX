@@ -117,7 +117,6 @@ interface AppContextType {
   setDemoScenario: (value: import('../types').DemoScenario) => void
   availablePlants: PlantScope[]
   currentPlant: PlantScope
-  setCurrentPlant: (plant: PlantScope) => void
   resources: ResourceNode[]
   connections: ConnectionItem[]
   edges: EdgeItem[]
@@ -538,7 +537,6 @@ function mapSignal(row: Record<string, unknown>, connectionName: Map<string, str
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { profile } = useInstallation()
   const isCenter = profile?.role === 'CENTER'
-  const explicitPlant = useRef(false)
   const [allResources, setAllResources] = useState<ResourceNode[]>([])
   const [connections, setConnections] = useState<ConnectionItem[]>([])
   const [edges, setEdges] = useState<EdgeItem[]>([])
@@ -548,8 +546,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activities, setActivities] = useState<ActivityEvent[]>([])
   const [diagnostics, setDiagnostics] = useState<DiagnosticItem[]>([])
   const [plants, setPlants] = useState<PlantScope[]>([])
-  const [currentPlant, assignCurrentPlant] = useState<PlantScope>(EMPTY_PLANT)
-  const setCurrentPlant = (plant: PlantScope) => { explicitPlant.current = true; assignCurrentPlant(plant) }
+  const [currentPlant, setCurrentPlant] = useState<PlantScope>(EMPTY_PLANT)
   const [selectedResourceId, setSelectedResourceId] = useState('')
   const [selectedConnectionId, setSelectedConnectionId] = useState('')
   const [selectedSignalId, setSelectedSignalId] = useState('')
@@ -910,13 +907,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const all = { ...ALL_FACTORIES, assetsCount: mappedResources.length }
     setPlants(center ? [all, ...nextPlants] : nextPlants)
     const selectedId = selectedResourceRef.current
-    assignCurrentPlant((current) => {
-      if (center && (!explicitPlant.current || !current.id)) return all
+    setCurrentPlant((current) => {
+      if (center) return all
       const kept = nextPlants.find((item) => item.id === current.id)
       if (kept) return kept
       const ancestor = nearestSiteOf(mappedResources, selectedId)
       const scoped = ancestor ? nextPlants.find((item) => item.id === ancestor.id) : undefined
-      return center ? all : scoped || nextPlants[0] || EMPTY_PLANT
+      return scoped || nextPlants[0] || EMPTY_PLANT
     })
     setAllResources(mappedResources)
 
@@ -1422,7 +1419,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDemoScenario: () => undefined,
     availablePlants: plants.length ? plants : [EMPTY_PLANT],
     currentPlant,
-    setCurrentPlant,
     resources,
     connections: scopedConnections,
     edges,

@@ -27,7 +27,9 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../features/auth';
+import { changeFactory, factoryBranch, factoryCatalog, previousCatalog, rememberCatalog, type CatalogReturn } from './catalogView';
+import { useLocation, useSearchParams, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { SignalItem, ResourceNode } from '../../types';
 import { Button } from '../../components/common/Button';
@@ -241,8 +243,18 @@ function classifyType(typeStr: string | undefined): 'number' | 'integer' | 'bool
 export const SignalsCatalogPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { signals, resources, connections, refresh, loadState, currentPlant, availablePlants, setCurrentPlant } = useApp();
+  const { signals: allSignals, resources: allResources, connections: allConnections, refresh, loadState, availablePlants } = useApp();
+  const { state } = useAuth();
+  const location = useLocation();
+  const session = state.status === 'authenticated' ? state.user : null;
+  const previous = previousCatalog(session, location.key);
   const { capabilities, profile } = useInstallation();
+  // Factory selection belongs to this catalog route, never to the installation provider.
+  const factoryId = profile?.role === 'CENTER' ? searchParams.get('factoryId') || '' : '';
+  const { resources, members } = useMemo(() => factoryBranch(allResources, factoryId), [allResources, factoryId]);
+  const { signals, connections } = useMemo(
+    () => factoryCatalog(allSignals, allConnections, members), [allSignals, allConnections, members],
+  );
   const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const isReadOnlyCenter = !capabilities.can_collect_ot;
   const [bulkAddressOpen, setBulkAddressOpen] = useState(false);
@@ -260,10 +272,10 @@ export const SignalsCatalogPage: React.FC = () => {
   const initialSignalId = searchParams.get('signalId') || null;
 
   // Local Filter States
-  const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'number' | 'integer' | 'boolean' | 'text'>('all');
-  const [qualityFilter, setQualityFilter] = useState<'all' | 'good' | 'uncertain' | 'bad' | 'stale' | 'paused' | 'no_data' | 'disabled'>('all');
-  const [selectedFilter, setSelectedFilter] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState(previous?.search ?? '');
+  const [typeFilter, setTypeFilter] = useState<CatalogReturn['kind']>(previous?.kind ?? 'all');
+  const [qualityFilter, setQualityFilter] = useState<CatalogReturn['quality']>(previous?.quality ?? 'all');
+  const [selectedFilter, setSelectedFilter] = useState(previous?.tree ?? 'all');
   const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
 
   // Inspector & Edit Dialog State
@@ -294,8 +306,8 @@ export const SignalsCatalogPage: React.FC = () => {
   );
   const [trendSignals, setTrendSignals] = useState<SignalItem[]>([]);
   // R1-39: sortable table columns (null = source order, the default).
-  const [sortKey, setSortKey] = useState<SortKey | null>(null);
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sortKey, setSortKey] = useState<SortKey | null>(previous?.sortKey ?? null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(previous?.sortDir ?? 'asc');
   const [timeframe, setTimeframe] = useState<'15m' | '1h' | '6h'>('15m');
 
   // Toast / Feedback (shared toast: pauses on hover / focus, keyboard reachable).
@@ -416,15 +428,18 @@ export const SignalsCatalogPage: React.FC = () => {
   }, [filteredSignals, sortKey, sortDir, resourceIndex]);
 
   // Bound rendering in both views. Filtering, export and trend selection still see the full catalog.
-  const [fleetPage, setFleetPage] = useState(0);
+  const [fleetPage, setFleetPage] = useState(previous?.page ?? 0);
   const fleetPageSize = 100;
   const fleetPages = Math.max(1, Math.ceil(sortedSignals.length / fleetPageSize));
   const fleetCurrentPage = clampSignalPage(fleetPage, fleetPages);
-  // Background refresh replaces the plant object even when the user has not changed scope.
-  useEffect(() => setFleetPage(0), [
-    searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter,
-    sortKey, sortDir, viewMode, currentPlant.id,
-  ]);
+  // Reset the page on a filter change, not on mount, Back or a live refresh.
+  const filterKey = JSON.stringify([searchTerm, typeFilter, qualityFilter, selectedFilter,
+    resourceFilter, connectionFilter, sortKey, sortDir, viewMode, factoryId]);
+  const previousFilter = React.useRef(filterKey);
+  useEffect(() => {
+    if (previousFilter.current !== filterKey) setFleetPage(0);
+    previousFilter.current = filterKey;
+  }, [filterKey]);
   useEffect(() => {
     if (loadState === 'ready') setFleetPage(page => clampSignalPage(page, fleetPages));
   }, [fleetPages, loadState]);
@@ -636,10 +651,12 @@ export const SignalsCatalogPage: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           {profile?.role === 'CENTER' && (
-            <select aria-label="Factory scope" value={currentPlant.id} className="rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
-              const scope = availablePlants.find(plant => plant.id === event.target.value);
-              if (scope) { setCurrentPlant(scope); setSelectedFilter('all'); const params = new URLSearchParams(searchParams); params.delete('resourceId'); params.delete('connectionId'); params.delete('signalId'); setSearchParams(params); }
+            <select aria-label="Factory scope" value={factoryId} className="rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
+              setSelectedFilter('all');
+              setSearchParams(changeFactory(searchParams, event.target.value));
             }}>
+              {factoryId && !availablePlants.some(plant => plant.id === factoryId) &&
+                <option value={factoryId} disabled>Factory unavailable</option>}
               {availablePlants.map(plant => <option key={plant.id || 'all'} value={plant.id}>{plant.name}</option>)}
             </select>
           )}
@@ -1242,7 +1259,13 @@ export const SignalsCatalogPage: React.FC = () => {
         connectionName={selectedSignal?.sourceConnectionName || connections.find((c) => c.id === selectedSignal?.sourceConnectionId)?.name}
         edgeName={selectedSignal?.originLabel || selectedSignal?.edgeName}
         onClose={() => setSelectedSignal(null)}
-        onOpenHistorian={(sig) => navigate(historianLinkForSignal(sig.id))}
+        onOpenHistorian={(sig) => {
+          if (session) rememberCatalog(session, {
+            key: location.key, search: searchTerm, kind: typeFilter, quality: qualityFilter, tree: selectedFilter,
+            sortKey, sortDir, page: fleetCurrentPage,
+          });
+          navigate(historianLinkForSignal(sig.id));
+        }}
         onEdit={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : (sig) => setEditTarget(sig)}
         onToggleEnabled={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
         togglePending={setEnabled.pending}
