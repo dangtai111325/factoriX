@@ -116,11 +116,11 @@ async def _read(principal: Principal, ids: list[str]) -> dict[str, LatestValue]:
 
     async with session_factory()() as session:
         access = await access_for_key(session, principal.key_id)
-        await access.revalidate(principal)
         if not ids:
+            await access.revalidate(principal)
             return {}
+        # PointReader revalidates on both sides of its authorized projection.
         result = await PointReader(session, access).latest(principal, LatestBatchRequest(point_ids=ids))
-        await access.revalidate(principal)
         return {item.point_id: item for item in result.items if item.status == "OK"}
 
 
@@ -149,6 +149,40 @@ class _Group:
     dirty: bool = True
 
 
+@dataclass
+class _ReadFlight:
+    task: asyncio.Task[dict[str, LatestValue]]
+    waiting: int = 0
+
+
+# Only overlap identical reads on one event loop. No completed result is cached.
+_flights: dict[tuple[asyncio.AbstractEventLoop, Principal, tuple[str, ...]], _ReadFlight] = {}
+
+
+async def _shared_read(principal: Principal, ids: list[str], groups: list[_Group]) -> dict[str, LatestValue]:
+    key = (asyncio.get_running_loop(), principal, tuple(sorted(ids)))
+    flight = _flights.get(key)
+    if flight is None or flight.task.done():
+        flight = _ReadFlight(asyncio.create_task(_read(principal, ids)))
+        _flights[key] = flight
+    else:
+        # A commit could precede registration of a late joiner but follow the
+        # original query. Keep one trailing refresh even without another wake.
+        for group in groups:
+            group.dirty = True
+    flight.waiting += 1
+    try:
+        return await asyncio.shield(flight.task)
+    finally:
+        flight.waiting -= 1
+        if not flight.waiting:
+            if _flights.get(key) is flight:
+                del _flights[key]
+            if not flight.task.done():
+                flight.task.cancel()
+                await asyncio.gather(flight.task, return_exceptions=True)
+
+
 class _Connection:
     def __init__(self, socket: WebSocket, principal: Principal):
         self.socket = socket
@@ -156,13 +190,16 @@ class _Connection:
         self.groups: dict[UUID, _Group] = {}
         self.next_heartbeat = time.monotonic() + _HEARTBEAT
         self.next_check = time.monotonic()
+        self.woken = asyncio.Event()
         self.last_command = 0.0
         self.command_count = 0
 
     def wake(self, changed: set[str] | None) -> None:
         for group in self.groups.values():
             if changed is None or changed.intersection(group.command.point_ids):
-                group.dirty = True
+                if not group.dirty:
+                    group.dirty = True
+                    self.woken.set()
 
     async def send(self, frame: dict) -> None:
         text = json.dumps(frame, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -218,7 +255,7 @@ class _Connection:
         ids = list(dict.fromkeys(sid for group in groups for sid in group.command.point_ids))
         for group in groups:
             group.dirty = False
-        samples = await _read(self.principal, ids)
+        samples = await _shared_read(self.principal, ids, groups)
         for group in groups:
             command = group.command
             if any(sid not in samples for sid in command.point_ids):
@@ -229,10 +266,12 @@ class _Connection:
                 sid: samples[sid] for sid in command.point_ids
                 if sid not in group.samples or _newer(group.samples[sid], samples[sid])
             }
-            group.due = time.monotonic() + command.min_interval_ms / 1000
             if not pending:
+                # A late join or a health-only wake must not start a busy loop.
+                group.due = time.monotonic() + min(_POLL_INTERVAL, command.min_interval_ms / 1000)
                 continue
             await _read(self.principal, [])
+            group.due = time.monotonic() + command.min_interval_ms / 1000
             await self.send({
                 "type": "snapshot" if not group.sequence else "delta", "request_id": command.request_id,
                 "subscription_id": str(group.id), "sequence": group.sequence + 1,
@@ -241,29 +280,41 @@ class _Connection:
             group.samples.update(pending)
             group.sequence += 1
 
+    def timeout(self, now: float) -> float:
+        deadlines = [self.next_check, self.next_heartbeat]
+        deadlines.extend(g.due for g in self.groups.values() if g.dirty)
+        return max(0.0, min(deadlines) - now)
+
     async def tick(self) -> None:
         now = time.monotonic()
-        if now < self.next_check:
-            return
-        self.next_check = now + _POLL_INTERVAL
         heartbeat = now >= self.next_heartbeat
         if heartbeat:
             self.wake(None)
         due = [group for group in self.groups.values() if now >= group.due and group.dirty]
         if due:
             await self.refresh(due)
-        else:
+        elif now >= self.next_check or heartbeat:
             await _read(self.principal, [])
+        else:
+            return
+        self.next_check = now + _POLL_INTERVAL
         if heartbeat:
             self.next_heartbeat = now + _HEARTBEAT
             await self.send({"type": "heartbeat", "server_time": datetime.now(timezone.utc).isoformat()})
 
     async def run(self) -> None:
         incoming = asyncio.create_task(self.socket.receive())
+        notification = asyncio.create_task(self.woken.wait())
         try:
             while True:
-                ready, _ = await asyncio.wait({incoming}, timeout=_POLL_INTERVAL)
-                if ready:
+                ready, _ = await asyncio.wait(
+                    {incoming, notification}, timeout=self.timeout(time.monotonic()),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if notification in ready:
+                    self.woken.clear()
+                    notification = asyncio.create_task(self.woken.wait())
+                if incoming in ready:
                     try:
                         command = _parse(incoming.result())
                     except ValidationError:
@@ -273,7 +324,8 @@ class _Connection:
                 await self.tick()
         finally:
             incoming.cancel()
-            await asyncio.gather(incoming, return_exceptions=True)
+            notification.cancel()
+            await asyncio.gather(incoming, notification, return_exceptions=True)
             self.groups.clear()
 
 

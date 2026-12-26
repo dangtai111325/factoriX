@@ -214,3 +214,54 @@ def test_sender_restart_never_freezes_a_subscription_or_replays_an_older_sample(
     assert not live._newer(after, before)
     assert not live._newer(before, value(1).model_copy(update={"acquired_at": before.acquired_at}))
     assert not live._newer(after, after.model_copy(update={"clock_error_ms": 110}))
+
+
+@pytest.mark.asyncio
+async def test_same_principal_shares_only_inflight_selects_and_keeps_late_join_dirty(monkeypatch):
+    from dataclasses import replace
+
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def blocked(principal, ids):
+        calls.append(principal)
+        started.set()
+        await release.wait()
+        return {SID: value()}
+
+    monkeypatch.setattr(live, "_read", blocked)
+    group = live._Group(subscribe(), dirty=False)
+    first = asyncio.create_task(live._shared_read(P, [SID], []))
+    await started.wait()
+    late = asyncio.create_task(live._shared_read(P, [SID], [group]))
+    other = replace(P, scope_revision=P.scope_revision + 1)
+    separate = asyncio.create_task(live._shared_read(other, [SID], []))
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    release.set()
+    assert (await late)[SID] == (await separate)[SID]
+    assert calls == [P, other] and group.dirty
+    assert not live._flights
+    await live._shared_read(P, [SID], [])
+    assert calls == [P, other, P]
+
+
+@pytest.mark.asyncio
+async def test_wake_uses_send_deadline_even_if_next_permission_poll_is_later(connection):
+    stream, values = connection
+    await stream.command(subscribe())
+    group, = stream.groups.values()
+    stream.next_check = group.due + 0.75
+    stream.next_heartbeat = group.due + 2
+    stream.wake({OTHER})
+    assert not stream.woken.is_set()
+    stream.wake({SID})
+    assert stream.woken.is_set()
+    assert stream.timeout(group.due - 0.1) == pytest.approx(0.1)
+    await stream.tick()
+    assert len(frames(stream)) == 1
+    values[SID] = value(2)
+    group.due = 0
+    await stream.tick()
+    assert frames(stream)[-1]["sequence"] == 2
