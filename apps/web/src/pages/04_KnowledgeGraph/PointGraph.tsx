@@ -1,0 +1,95 @@
+import React, {useEffect,useMemo,useState} from 'react';
+import {ReactFlow,Controls,Background,MiniMap,Position,MarkerType} from '@xyflow/react';
+import {api} from '../../api/client';
+import {SharedSourcePicker} from '../../features/dataSources/SharedSourcePicker';
+import {SourceInspector} from '../../features/dataSources/SourceInspector';
+import type {Source,Evidence} from '../../features/dataSources/api';
+
+export function PointGraph({mode,assetId,originId}:{mode:'Data flow'|'Dependencies';assetId?:string;originId?:string}) {
+  const [source,setSource]=useState<Source|null>(null), [history,setHistory]=useState<Source[]>([]);
+  const [record,setRecord]=useState<{id:string;e?:Evidence;error?:string}>(), [inspect,setInspect]=useState(false);
+  const [pick,setPick]=useState(true),[map,setMap]=useState(false),[limit,setLimit]=useState(20);
+  const [direction,setDirection]=useState('both'),[opened,setOpened]=useState<Set<string>>(new Set());
+  const id=source?.point_id;
+  useEffect(()=>{
+    if (!id) return;
+    const controller=new AbortController();
+    setLimit(20);setOpened(new Set());
+    api<Evidence>('/api/v1/data-sources/'+encodeURIComponent(id)+'/inspect',{signal:controller.signal})
+      .then(e=>{if(!controller.signal.aborted)setRecord({id,e});})
+      .catch(e=>{if(!controller.signal.aborted)setRecord({id,error:e.message});});
+    return ()=>controller.abort();
+  },[id]);
+  const evidence=record?.id===id?record?.e:undefined;
+  const graph=useMemo(()=>{
+    if(!evidence)return {nodes:[],edges:[],total:0};
+    const center=evidence.source;
+    const links=evidence.dependencies.filter(d=>mode==='Dependencies'||['input','collected_by','recorded_by','used_by'].includes(d.relation));
+    const incoming=(d:typeof links[number])=>['input','collected_by'].includes(d.relation);
+    const matching=links.filter(d=>direction==='both' || (direction==='upstream')===incoming(d));
+    const left=matching.filter(incoming),right=matching.filter(d=>!incoming(d));
+    const ordered=mode==='Data flow'?[...left,...right]:matching;
+    const shown=ordered.slice(0,limit);
+    const nodes=[{id:center.point_id,position:{x:360,y:0},data:{label:center.label},sourcePosition:Position.Right,targetPosition:Position.Left}];
+    const edges=[];let before=0,after=0;
+    if(mode==='Data flow'){
+      const groups=Array.from(new Set(ordered.map(d=>d.kind+':'+d.relation)));
+      for(const group of groups){
+        const members=ordered.filter(d=>d.kind+':'+d.relation===group);
+        const input=incoming(members[0]), n='group:'+group, index=input?before++:after++;
+        nodes.push({id:n,position:{x:input?90:630,y:index*88},data:{label:members[0].kind+' · '+members.length},
+          sourcePosition:Position.Right,targetPosition:Position.Left});
+        edges.push({id:n,source:input?n:center.point_id,target:input?center.point_id:n,
+          label:members[0].relation.replace(/_/g,' '),markerEnd:{type:MarkerType.ArrowClosed}});
+        if(!opened.has(group))continue;
+        for(const link of members.slice(0,limit)){
+          const nid=link.kind+':'+link.id;
+          if(!nodes.some(node=>node.id===nid))nodes.push({id:nid,position:{x:input?-200:920,y:(input?before++:after++)*76},
+            data:{label:link.label},sourcePosition:Position.Right,targetPosition:Position.Left});
+          edges.push({id:n+'-'+nid,source:input?nid:n,target:input?n:nid,label:'',markerEnd:{type:MarkerType.ArrowClosed}});
+        }
+      }
+      return {nodes,edges,total:ordered.length};
+    }
+    for(const link of shown){
+      const upstream=incoming(link), nid=link.kind+':'+link.id;
+      if(!nodes.some(n=>n.id===nid)){
+        const index=upstream?before++:after++;
+        nodes.push({id:nid,position:{x:upstream?0:720,y:index*76},
+          data:{label:link.label+' · '+link.kind},sourcePosition:Position.Right,targetPosition:Position.Left});
+      }
+      edges.push({id:nid+':'+link.relation,source:upstream?nid:center.point_id,target:upstream?center.point_id:nid,
+        label:link.relation.replace(/_/g,' '),markerEnd:{type:MarkerType.ArrowClosed}});
+    }
+    return {nodes,edges,total:links.length};
+  },[evidence,mode,limit,opened,direction]);
+  const choose=(next:Source)=>{if(source&&source.point_id!==next.point_id)setHistory(old=>[...old,source]);setSource(next);setPick(false);};
+  return <section className="space-y-3">
+    <div className="flex flex-wrap items-center gap-2">
+      {history.length>0 && <button type="button" className="fx-btn-secondary" onClick={()=>{setSource(history[history.length-1]);setHistory(history.slice(0,-1));}}>Back</button>}
+      {source && <><button type="button" className="fx-btn-secondary" onClick={()=>setPick(!pick)}>Choose source</button>
+        <button type="button" className="fx-btn-secondary" onClick={()=>setInspect(true)}>Inspect {source.label}</button></>}
+      {evidence && <select aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value)}>
+        <option value="both">Both directions</option><option value="upstream">Upstream</option><option value="downstream">Downstream</option></select>}
+      {mode==='Data flow' && evidence && [...new Set(evidence.dependencies.map(d=>d.kind+':'+d.relation))].map(g=>
+        <button key={g} type="button" className="fx-btn-secondary" aria-pressed={opened.has(g)}
+          onClick={()=>setOpened(old=>{const n=new Set(old);if(n.has(g))n.delete(g);else n.add(g);return n;})}>
+          {opened.has(g)?'Collapse':'Expand'} {g.split(':')[0]}</button>)}
+      {evidence && <button type="button" aria-pressed={map} className="fx-btn-secondary" onClick={()=>setMap(!map)}>Minimap</button>}
+    </div>
+    {pick && <SharedSourcePicker assetId={assetId} originId={originId} onChoose={s=>choose(s[0])}/>}
+    {id && !evidence && <p role="status">{record?.id===id&&record.error?record.error:'Loading source links…'}</p>}
+    {evidence && <><div className="h-[520px] rounded border bg-slate-50"><ReactFlow key={id+mode} nodes={graph.nodes} edges={graph.edges}
+      fitView fitViewOptions={{padding:0.18,maxZoom:1.15}} nodesConnectable={false} nodesDraggable={false}
+      onNodeDoubleClick={(_,n)=>{if(n.id.startsWith('group:')){const g=n.id.slice(6);setOpened(old=>{const next=new Set(old);if(next.has(g))next.delete(g);else next.add(g);return next;});}
+        else if(n.id===id)setInspect(true);else{
+        const link=evidence.dependencies.find(d=>n.id===d.kind+':'+d.id);
+        if(link && ['signal','model_field'].includes(link.kind)) {
+          setHistory(old=>source?[...old,source]:old);setSource({...evidence.source,point_id:link.id,label:link.label});}
+      }}}><Controls/>{map&&<MiniMap/>}<Background/></ReactFlow></div>
+      {!graph.total && <p>No recorded links visible for this source.</p>}
+      {graph.total>limit && <button type="button" className="fx-btn-secondary" onClick={()=>setLimit(limit+20)}>Show more links</button>}
+    </>}
+    {inspect && id && <SourceInspector pointId={id} onClose={()=>setInspect(false)}/>}
+  </section>;
+}

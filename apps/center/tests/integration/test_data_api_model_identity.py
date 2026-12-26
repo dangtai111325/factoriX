@@ -120,6 +120,10 @@ async def test_published_standalone_model_transfers_only_exact_field_and_current
             source={"origin_id":str(p["model"]),"status":"ACTIVE","revision":1,"fields":[{"path":"public"},{"path":"private"}]}
             await mark_model_fields(session,p["edge_tenant"],p["edge"],p["outbound"],rev,[source],[],[])
             assert str(fid)==source["fields"][0]["field_id"] and "external_export" not in source["fields"][1]
+            private_id=(await sql("SELECT field_id FROM integration_model_fields WHERE model_id=:model AND field_path='private'")).scalar_one()
+            assert source["fields"][1]["field_id"] == str(private_id)
+            from factorix.application.replication.model_export import declarations
+            assert [entry["origin_id"] for entry in declarations([source])] == [str(fid)]
             ts=datetime.now(timezone.utc)-timedelta(milliseconds=10)
             body='{"public":0,"private":12345}'
             await write_samples(session,[dict(tenant_id=p["edge_tenant"],group_id=p["model"],sampled_at=ts,

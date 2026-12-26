@@ -1,3 +1,4 @@
+import { SharedSourcePicker } from '../../../features/dataSources/SharedSourcePicker';
 /**
  * Subtable wizard steps (WS-H v6).
  *
@@ -739,6 +740,7 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
     return data.no_binding ? 'none' : 'signal';
   });
   const [search, setSearch] = useState('');
+  const [sourceBrowser,setSourceBrowser]=useState(false);
   const hierarchy = useHierarchySources(mode === 'signal' ? search : '');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<{ group: ModelSourceGroup; leaf: SourceRef } | null>(null);
@@ -919,6 +921,15 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
         <p className="text-[12px] text-amber-800 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />On new event needs Data Model fields; choose On change for direct signal bindings.</p>
       )}
 
+      {mode !== 'none' && <><button type="button" className="text-xs underline" onClick={()=>setSourceBrowser(!sourceBrowser)}>Browse source catalog</button>
+      {sourceBrowser && <SharedSourcePicker key={mode} kind={mode} onChoose={items=>{
+        const source=items[0];
+        if(mode==='signal'){const r=resById.get(source.resource_id || ''), sig=r?.signals.find(s=>s.signal_id===source.point_id);
+          if(!r || !sig)throw new Error('Reload the storage hierarchy to check this binding.');chooseSignal(r,sig);}
+        else{const group=groups.find(g=>g.id===source.model_id),leaf=group?.fields.find(f=>f.field_path===source.field_path);
+          if(!group || !leaf)throw new Error('Reload the storage catalog to check this field.');choose(group,leaf);}
+        setSourceBrowser(false);
+      }}/>}</>}
       {mode === 'none' ? (
         <div className="border border-[#E3EAF3] rounded-xl bg-white p-4 max-w-xl space-y-2">
           {data.bindings.length > 0 ? (

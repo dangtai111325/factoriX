@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SourceInspector } from '../dataSources/SourceInspector';
 import { ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -42,6 +43,7 @@ function RuleRevisions({ id }: { id: string }) {
 }
 
 export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: () => void; onCancel: () => void }) {
+  const [inspectId, setInspectId] = useState<string | null>(null);
   const [draft, setDraft] = useState<RuleInput>(() => ruleInitial(rule));
   const [source, setSource] = useState<AlarmSource | null>(null);
   const [query, setQuery] = useState('');
@@ -147,6 +149,9 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
           }}>Next</Button>
         </div>
         {draft.source_id && <p className="break-all">Selected · {source?.label || draft.source_id}</p>}
+        {draft.source_id && (draft.source_kind === 'signal' || draft.source_kind === 'model_field') &&
+          <Button size="sm" variant="outline" onClick={() => setInspectId(draft.source_id)}>Inspect data</Button>}
+        {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} /> }
       </fieldset>
       <label className="block font-semibold">Condition
         <select className="fx-input mt-1" value={draft.condition} onChange={e => changeCondition(e.target.value as Condition)}>

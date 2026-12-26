@@ -100,6 +100,9 @@ GET /api/v1/data-models/{model_id}/latest
 POST /api/v1/data-models/{model_id}/pause
 POST /api/v1/data-models/{model_id}/resume
 GET /api/v1/data-models/{model_id}/snapshots
+GET /api/v1/data-sources
+POST /api/v1/data-sources/resolve
+GET /api/v1/data-sources/{point_id}/inspect
 POST /api/v1/edge-sync/ack
 GET /api/v1/edge-sync/commands
 POST /api/v1/edge-sync/commands/{job_id}
@@ -394,6 +397,11 @@ POST /api/v1/sync/run-once
 PATCH /api/v1/sync/sharing
 GET /api/v1/sync/status
 POST /api/v1/sync/test
+POST /api/v1/system/browser-trace
+GET /api/v1/system/browser-trace/{trace_id}
+POST /api/v1/system/browser-trace/{trace_id}/renew
+POST /api/v1/system/browser-trace/{trace_id}/rows
+POST /api/v1/system/browser-trace/{trace_id}/stop
 POST /api/v1/system/diagnostics
 GET /api/v1/system/health
 GET /docs

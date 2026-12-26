@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { SourceInspector } from '../../features/dataSources/SourceInspector';
 import {
   X,
   Edit2,
@@ -49,6 +50,7 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
   connectionName,
   edgeName,
 }) => {
+  const [inspectId, setInspectId] = useState<string | null>(null);
   if (!isOpen || !signal) return null;
 
   const isEnabled = signal.enabled !== false;
@@ -91,6 +93,8 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
           </button>
         </div>
 
+        <div className="p-3"><button type="button" className="fx-btn-secondary" onClick={()=>setInspectId(signal.id)}>Data Inspector</button></div>
+        {inspectId === signal.id && <SourceInspector pointId={signal.id} onClose={()=>setInspectId(null)}/>}
         {/* Live Value & Quality Card */}
         <div className="p-4 bg-slate-50 border-b border-slate-100 space-y-3">
           <div className="flex items-start justify-between">

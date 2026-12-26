@@ -414,6 +414,7 @@ function mapConnection(row: Record<string, unknown>): ConnectionItem {
 }
 
 interface LiveState {
+  traceEvent?: string
   value: unknown
   quality: string
   reasonCode: string
@@ -621,7 +622,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         current.brokerHealth === next.brokerHealth &&
         current.storageHealth === next.storageHealth &&
         current.staleAfterMs === next.staleAfterMs &&
-        current.freshness === next.freshness
+        current.freshness === next.freshness &&
+        current.traceEvent === next.traceEvent
     }
     if (next.evaluatedAt) {
       const serverTs = timeOf(next.evaluatedAt)
@@ -756,6 +758,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         evaluatedAt: live.evaluatedAt,
         staleAfterMs: staleAfter,
         dataEpoch: live.dataEpoch,
+        traceEvent: live.traceEvent,
         sourceHealth: becameStale ? 'STALE' : live.sourceHealth,
         connectionHealth: live.connectionHealth,
         brokerHealth: live.brokerHealth,
@@ -1076,6 +1079,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const current = liveRef.current.get(id)
       const acquired = text(msg.last_acquired_at || msg.received_time) || new Date().toISOString()
       const next: LiveState = {
+        traceEvent: msg.trace_event,
         value: msg.value === undefined ? null : msg.value,
         quality: normalizeQuality(msg.effective_status ?? msg.quality),
         reasonCode: text(msg.reason_code),

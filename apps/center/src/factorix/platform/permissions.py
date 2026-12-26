@@ -368,6 +368,11 @@ _add(
 )
 _add(
     ADMIN_SYSTEM,
+    "POST /api/v1/system/browser-trace",
+    "POST /api/v1/system/browser-trace/{trace_id}/renew",
+    "POST /api/v1/system/browser-trace/{trace_id}/stop",
+    "POST /api/v1/system/browser-trace/{trace_id}/rows",
+    "GET /api/v1/system/browser-trace/{trace_id}",
     "POST /api/v1/admin/revert-to-zero",
     "GET /api/v1/admin/telemetry-reset/preview",
     "POST /api/v1/admin/telemetry-reset/preview",
@@ -415,6 +420,9 @@ _add(
     "POST /api/v1/formulas/evaluate-preview",
     "POST /api/v1/formulas/validate",
     "GET /api/v1/graph/neighbors",
+    "GET /api/v1/data-sources",
+    "POST /api/v1/data-sources/resolve",
+    "GET /api/v1/data-sources/{point_id}/inspect",
     "GET /api/v1/hierarchy-presets",
     "POST /api/v1/hierarchy-views/{view_id}/validate",
     "POST /api/v1/mappings/preview",

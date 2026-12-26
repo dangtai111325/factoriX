@@ -1,3 +1,4 @@
+import { SharedSourcePicker } from '../../features/dataSources/SharedSourcePicker';
 /**
  * Historian series picker with three independent tabs:
  *
@@ -93,6 +94,7 @@ export const SeriesPicker: React.FC<{
   const { resources, signals, loadState, refresh } = useApp();
   const { profile } = useInstallation();
   const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
+  const [advanced,setAdvanced]=useState(false);
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<PickerTab>(() => onlySubtableSources(selected) ? 'database' : 'signal');
   const [models, setModels] = useState<ModelCatalogEntry[] | null>(null);
@@ -677,6 +679,13 @@ export const SeriesPicker: React.FC<{
             </button>
           </div>
         </div>
+        <button className="underline text-xs" onClick={()=>setAdvanced(!advanced)} type="button">Browse source catalog</button>
+        {advanced && <SharedSourcePicker historyOnly onChoose={sources=>{
+          const source=sources[0], token=source.kind==='signal'?source.point_id:'mod:'+source.model_id+':'+source.field_path;
+          if(!selected.includes(token)) onToggle({token,kind:source.kind,label:source.label,name:source.label,sub:source.asset_path.join(' › '),
+            unit:source.unit || '',valueType:source.data_type,resourceId:source.resource_id,originLabel:source.origin_label,readOnly:source.replica});
+          setAdvanced(false);
+        }}/>}
         <SearchInput value={query} onChange={setQuery} placeholder="Search resources, signals, models or tables" ariaLabel="Search series" />
         <Segmented<PickerTab>
           ariaLabel="Source type"

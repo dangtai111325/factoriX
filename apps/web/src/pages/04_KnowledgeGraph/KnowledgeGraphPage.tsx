@@ -1,3 +1,4 @@
+import { PointGraph } from './PointGraph';
 import { catalogSearch } from '../../lib/catalogSearch';
 import { edgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import { useInstallation } from '../../features/installation';
@@ -27,7 +28,8 @@ import { resourceTypeLabel } from '../../components/common/ResourceTypeIcon';
 import { formatCurrentSignalValue, normalizeQuality, QUALITY_HINT, QUALITY_LABEL } from '../../lib/format';
 import { qualityLine, summarizeQualities, useValuesReady } from '../01_Overview/signalSummary';
 import { translateApiError } from '../../utils/apiErrors';
-import { ancestorPath, compareResourcesByName, descendantIds } from '../../utils/resourceHierarchy';
+import { BRANCH_PAGE, indexChildren, visibleBranch } from './progressiveTree';
+import { ancestorPath } from '../../utils/resourceHierarchy';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { graphMatchView } from './graphMatchView';
@@ -250,9 +252,13 @@ function groupCounts(list: SignalItem[], valuesReady: boolean) {
 }
 
 export const KnowledgeGraphPage: React.FC = () => {
-  const { resources, signals, setSelectedResourceId, loadState } = useApp();
+  const { resources: catalogResources, signals, setSelectedResourceId, loadState } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [mode,setMode] = useState<'Structure'|'Data flow'|'Dependencies'>('Structure');
+  const [origin,setOrigin] = useState('');
+  const origins = useMemo(()=>new Map(catalogResources.map(r=>[r.originInstallationId || 'local',r.originLabel || 'Local installation'])),[catalogResources]);
+  const resources = useMemo(()=>origin?catalogResources.filter(r=>(r.originInstallationId || 'local')===origin):catalogResources,[catalogResources,origin]);
   const focusParam = searchParams.get('resourceId') || '';
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -331,15 +337,27 @@ export const KnowledgeGraphPage: React.FC = () => {
   const resourceById = useMemo(() => new Map(resources.map((item) => [item.id, item])), [resources]);
   const focus = focusParam ? resourceById.get(focusParam) : undefined;
 
-  // Resources in view: the whole model, or the focused resource with its ancestors and descendants.
-  // Sorted naturally by name: the layout keeps this order, so siblings read 01, 02, 03…
-  const viewResources = useMemo(() => {
-    const sorted = [...resources].sort(compareResourcesByName);
-    if (!focus) return sorted;
-    const keep = descendantIds(resources, focus.id);
-    ancestorPath(resources, focus.id).forEach((id) => keep.add(id));
-    return sorted.filter((item) => keep.has(item.id));
-  }, [resources, focus]);
+  const [branchPages, setBranchPages] = useState<Record<string, number>>({});
+  const [revealId, setRevealId] = useState('');
+  type Location = {focus:string;origin:string;reveal:string;pages:Record<string,number>;selection:SelectedEntity|null;
+    viewport?:{x:number;y:number;zoom:number};mode:typeof mode; positions:Map<string,{x:number;y:number}>};
+  const [back,setBack] = useState<Location[]>([]);
+  const restore = useRef<Location|null>(null);
+  const remember = () => setBack(prev=>[...prev.slice(-19),{focus:focusParam,origin,reveal:revealId,pages:branchPages,
+    selection:selected,viewport:flowRef.current?.getViewport(),mode,positions:new Map(nodesRef.current.map(n=>[n.id,n.position]))}]);
+  const goBack = () => {
+    const loc=back[back.length-1]; if(!loc)return;
+    setBack(back.slice(0,-1));restore.current=loc;
+    const params=new URLSearchParams(searchParams);if(loc.focus)params.set('resourceId',loc.focus);else params.delete('resourceId');
+    setSearchParams(params,{replace:true});setOrigin(loc.origin);setMode(loc.mode);setBranchPages(loc.pages);
+    setRevealId(loc.reveal);setSelected(loc.selection);setLayoutTrigger(n=>n+1);
+  };
+  const children = useMemo(() => indexChildren(resources), [resources]);
+  const viewResources = useMemo(() => mode!=='Structure'?[]:visibleBranch(resources, children, branchPages, focus?.id || '', revealId),
+    [resources, children, branchPages, focus, revealId, mode]);
+  const branchPage = (id: string) => branchPages[id] ?? (focus?.id === id ||
+    (!focus && children.get('')?.length === 1 && children.get('')?.[0].id === id) ? 1 : 0);
+  const setPage = (id: string, page: number) => setBranchPages(prev => ({ ...prev, [id]: page }));
 
   const viewIds = useMemo(() => new Set(viewResources.map((item) => item.id)), [viewResources]);
   const viewSignals = useMemo(() => signals.filter((s) => viewIds.has(s.resourceId)), [signals, viewIds]);
@@ -370,8 +388,12 @@ export const KnowledgeGraphPage: React.FC = () => {
   const matches = useMemo(() => {
     if (!normalizedQuery) return [];
     const match = catalogSearch(normalizedQuery, resources);
-    return viewResources.filter(r => match(r.originLabel, [r.name, r.code].join(' ')));
-  }, [normalizedQuery, resources, viewResources]);
+    return resources.filter(r => {
+      const path:string[]=[];const seen=new Set<string>();let cur:ResourceNode|undefined=r;
+      while(cur && !seen.has(cur.id)){seen.add(cur.id);path.push(cur.name,cur.code || '');cur=cur.parentId?resourceById.get(cur.parentId):undefined;}
+      return match(r.originLabel,path.join(' '));
+    });
+  }, [normalizedQuery, resources,resourceById]);
   const matchedIds = useMemo(() => new Set(matches.map(r => r.id)), [matches]);
   const [matchId, setMatchId] = useState<string | null>(null);
   const matchIndex = matches.findIndex(r => r.id === matchId);
@@ -381,7 +403,7 @@ export const KnowledgeGraphPage: React.FC = () => {
   // Live value updates do not alter it, so the canvas does not re-layout on every sample.
   const topologyFingerprint = useMemo(() => {
     const rPart = viewResources
-      .map((r) => `${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}:${r.mirrored ? 'm' : ''}:${r.originInstallationId || ''}:${r.originLabel || ''}:${r.linkStatus || ''}`)
+      .map((r) => `${branchPage(r.id)}:${children.get(r.id)?.length ?? 0}:${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}:${r.mirrored ? 'm' : ''}:${r.originInstallationId || ''}:${r.originLabel || ''}:${r.linkStatus || ''}`)
       .sort()
       .join(';');
     const sPart = viewSignals
@@ -393,7 +415,7 @@ export const KnowledgeGraphPage: React.FC = () => {
       .sort()
       .join(';');
     return `${focus?.id || ''}#${rPart}#${sPart}#${ePart}`;
-  }, [viewResources, viewSignals, visibleExpansions, focus]);
+  }, [viewResources, viewSignals, visibleExpansions, focus, children, branchPages]);
 
   useEffect(() => {
     let active = true;
@@ -415,6 +437,10 @@ export const KnowledgeGraphPage: React.FC = () => {
             type: r.type,
             type_key: r.type,
             isCenter: r.id === focus?.id,
+            childCount: children.get(r.id)?.length ?? 0,
+            childLimit: branchPage(r.id) * BRANCH_PAGE,
+            onMore: () => setPage(r.id, branchPage(r.id) + 1),
+            onCollapse: () => setPage(r.id, 0),
             readOnly: Boolean(r.readOnly || r.mirrored),
             mirrored: Boolean(r.mirrored),
             ownerKind: r.ownerKind,
@@ -422,6 +448,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             originInstallationId: r.originInstallationId,
             originLabel: r.originLabel,
             branch: branches.get(r.id),
+            onDoubleClick: () => focusOn(r.id),
             linkStatus: r.linkStatus,
             fleetInstallationId: r.fleetInstallationId,
             mountAlias: r.mountAlias,
@@ -497,7 +524,16 @@ export const KnowledgeGraphPage: React.FC = () => {
         const layouted = await layoutGraph(rawNodes, rawEdges, 'RIGHT');
         if (!active) return;
         appliedLayoutTrigger.current = layoutTrigger;
-        setNodes(layouted.nodes);
+        const saved=restore.current;restore.current=null;
+        const anchors=saved?.positions || (!resetRequested?new Map(current.map(n=>[n.id,n.position])):new Map());
+        const occupied=[...anchors.values()];
+        const placed=layouted.nodes.map(n=>{
+          const pinned=anchors.get(n.id);if(pinned)return {...n,position:pinned};
+          const pos={...n.position};
+          while(occupied.some(other=>Math.abs(pos.x-other.x)<235 && Math.abs(pos.y-other.y)<100))pos.y+=104;
+          occupied.push(pos);return {...n,position:pos};
+        });
+        setNodes(placed);
         setEdges(layouted.edges);
         // Frame the new arrangement once React Flow has measured the nodes. After "Show in graph"
         // the expanded resource and its new neighbours are brought into view instead.
@@ -505,10 +541,12 @@ export const KnowledgeGraphPage: React.FC = () => {
         pendingReveal.current = null;
         window.setTimeout(() => {
           if (!active) return;
-          if (reveal) {
+          if (saved?.viewport) {
+            void flowRef.current?.setViewport(saved.viewport);
+          } else if (reveal) {
             const extra = expansionsRef.current[reveal]?.nodes.map((node) => node.id) || [];
             void revealNodes([reveal, `telemetry-${reveal}`, ...extra]);
-          } else {
+          } else if (resetRequested || !current.length) {
             void frameGraph();
           }
         }, 60);
@@ -546,6 +584,13 @@ export const KnowledgeGraphPage: React.FC = () => {
     const index = matchIndex < 0 ? (step > 0 ? 0 : matches.length - 1) : (matchIndex + step + matches.length) % matches.length;
     const { id } = matches[index];
     setMatchId(id);
+    if (!viewIds.has(id)) {
+      remember();
+      pendingReveal.current = id;
+      setRevealId(id);
+      setSelected(null);
+      return;
+    }
     setSelected(null);
     const canvas = canvasRef.current;
     const group = graph.getNode(`telemetry-${id}`);
@@ -554,22 +599,20 @@ export const KnowledgeGraphPage: React.FC = () => {
   };
 
   // Live quality counts on data nodes, without re-layout.
-  const qualityFingerprint = useMemo(
-    () => `${valuesReady}#` + viewSignals.map((s) => `${s.id}:${normalizeQuality(s.quality)}`).join(';'),
-    [viewSignals, valuesReady],
-  );
+  const currentGroupCounts = useRef({signalsByResource, valuesReady});
+  currentGroupCounts.current = {signalsByResource, valuesReady};
   useEffect(() => {
-    setNodes((prev) =>
-      prev.map((node) => {
-        if (node.type !== 'telemetryGroup') return node;
-        const list = signalsByResource.get(String(node.data?.resourceId || '')) || [];
-        const counts = groupCounts(list, valuesReady);
-        const same = (Object.keys(counts) as Array<keyof typeof counts>).every((key) => node.data?.[key] === counts[key]);
-        if (same) return node;
-        return { ...node, data: { ...node.data, ...counts } };
-      }),
-    );
-  }, [qualityFingerprint, signalsByResource, setNodes, valuesReady]);
+    if(mode!=='Structure')return;
+    const update=()=>setNodes(prev=>prev.map(node=>{
+      if(node.type!=='telemetryGroup')return node;
+      const state=currentGroupCounts.current, list=state.signalsByResource.get(String(node.data?.resourceId || '')) || [];
+      const counts=groupCounts(list,state.valuesReady);
+      if((Object.keys(counts) as Array<keyof typeof counts>).every(key=>node.data?.[key]===counts[key]))return node;
+      return {...node,data:{...node.data,...counts}};
+    }));
+    const timer=window.setInterval(update,1200);
+    return ()=>window.clearInterval(timer);
+  },[mode,setNodes]);
 
   const handleNodeClick = (_: React.MouseEvent, node: Node) => {
     const data = (node.data || {}) as Record<string, unknown>;
@@ -706,10 +749,13 @@ export const KnowledgeGraphPage: React.FC = () => {
   };
 
   const focusOn = (resourceId: string | null) => {
+    remember();
     const next = new URLSearchParams(searchParams);
     if (resourceId) next.set('resourceId', resourceId);
     else next.delete('resourceId');
-    setSearchParams(next, { replace: true });
+    setRevealId('');
+    setBranchPages({});
+    setSearchParams(next);
     setLayoutTrigger((value) => value + 1);
   };
 
@@ -773,7 +819,7 @@ export const KnowledgeGraphPage: React.FC = () => {
         .filter(Boolean) as string[]).join(' › ')
     : '';
   // Historian reads signal series: open the resource's first signal, or the explorer itself.
-  const historianHref = drawerSignals.length
+  const historianHref = drawerSignals.length === 1
     ? `/historian/historian?source_id=${encodeURIComponent(drawerSignals[0].id)}&kind=signal&range=1h`
     : '/historian/historian';
 
@@ -874,6 +920,11 @@ export const KnowledgeGraphPage: React.FC = () => {
             )}
             <span>{viewLine.text}</span>
           </div>
+          {!focus && roots.length > BRANCH_PAGE * (branchPages[''] ?? 1) && (
+            <button type="button" className="fx-btn-secondary" onClick={() => setPage('', (branchPages[''] ?? 1) + 1)}>
+              More roots
+            </button>
+          )}
           {focus && (
             <button
               type="button"
@@ -895,13 +946,20 @@ export const KnowledgeGraphPage: React.FC = () => {
         </div>
       </div>
 
+      <nav aria-label="Graph mode" className="flex flex-wrap gap-2">
+        <button type="button" disabled={!back.length} className="fx-btn-secondary" onClick={goBack}>Back</button>
+        <select aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setBranchPages({});setSelected(null);}}>
+          <option value="">All origins</option>{[...origins].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>{(['Structure','Data flow','Dependencies'] as const).map(m=>
+        <button key={m} type="button" aria-pressed={m===mode} className={m===mode?'fx-btn-primary':'fx-btn-secondary'}
+          onClick={()=>{if(m!==mode){remember();setMode(m);}}}>{m}</button>)}</nav>
+      {mode!=='Structure' && <PointGraph mode={mode} assetId={focus?.id} originId={origin && origin!=='local'?origin:undefined}/>}
       {focusParam && !focus && (
         <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           The requested resource is not in the model (it may have been archived). Showing the whole model.
         </p>
       )}
 
-      <div className="relative h-[560px] md:h-[720px] rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] shadow-sm overflow-hidden flex">
+      <div className={mode==='Structure'?'relative h-[560px] md:h-[720px] rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] shadow-sm overflow-hidden flex':'hidden'}>
         <div ref={canvasRef} className="flex-1 h-full relative">
           {isLoading && (
             <div className="absolute inset-0 bg-white/70 backdrop-blur-xs flex items-center justify-center z-10">
@@ -1218,10 +1276,10 @@ export const KnowledgeGraphPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => navigate(historianHref)}
+                    onClick={() => drawerSignals.length > 1 ? document.getElementById('graph-resource-series')?.focus() : navigate(historianHref)}
                     title={
-                      drawerSignals.length
-                        ? `Open the first signal of ${drawerResource.name} in the Historian`
+                      drawerSignals.length > 1
+                        ? `Choose a signal from ${drawerResource.name} for the Historian`
                         : 'Open the Historian'
                     }
                     className="h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0B2545] inline-flex items-center justify-center gap-1.5"
@@ -1282,16 +1340,17 @@ export const KnowledgeGraphPage: React.FC = () => {
                   {drawerSignals.length === 0 ? (
                     <p className="text-[#94A3B8]">No signals are bound to this resource.</p>
                   ) : (
-                    <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
+                    <div id="graph-resource-series" tabIndex={-1} aria-label="Choose a signal" className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
                       {drawerSignals.map((sig) => {
                         const quality = normalizeQuality(sig.quality);
                         const label = sig.displayName || sig.key || sig.name;
                         return (
                           <div key={sig.id} className="p-2 rounded-lg bg-[#F8FAFC] border border-slate-200 flex items-center justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="font-semibold text-xs text-[#0B2545] truncate" title={label}>
+                              <button className="font-semibold text-xs text-[#0B2545] truncate hover:underline" title={`Open ${label} in Historian`}
+                                onClick={() => navigate(`/historian/historian?source_id=${encodeURIComponent(sig.id)}&kind=signal&range=1h`)}>
                                 {label}
-                              </div>
+                              </button>
                               {sig.key && sig.key !== label && (
                                 <div className="text-[10px] text-slate-500 font-mono truncate">{sig.key}</div>
                               )}

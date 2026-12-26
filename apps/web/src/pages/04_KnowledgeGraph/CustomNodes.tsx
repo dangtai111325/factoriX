@@ -58,6 +58,20 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
       <div className="text-[14px] leading-snug font-bold text-[#0B2545] truncate" title={name}>
         {name}
       </div>
+      {Number(data.childCount) > 0 && (
+        <div className="nodrag flex gap-2 text-[11px] mt-1 text-[#134074]" onDoubleClick={e => e.stopPropagation()}>
+          {Number(data.childLimit) < Number(data.childCount) && (
+            <button type="button" onClick={e => { e.stopPropagation(); if (typeof data.onMore === 'function') data.onMore(); }}>
+              {Number(data.childLimit) ? 'Show more' : 'Expand'} ({Number(data.childCount) - Number(data.childLimit)})
+            </button>
+          )}
+          {Number(data.childLimit) > 0 && (
+            <button type="button" onClick={e => { e.stopPropagation(); if (typeof data.onCollapse === 'function') data.onCollapse(); }}>
+              Collapse
+            </button>
+          )}
+        </div>
+      )}
       <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-[#134074]" />
     </div>
   );

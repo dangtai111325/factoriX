@@ -1,3 +1,5 @@
+import { FunctionReference } from './FunctionReference';
+import { InspectAction } from '../../features/dataSources/InspectAction';
 import { TableFrame } from '../../components/common/DataTable';
 // Model view: live full body (pretty / compact, copy, download), fields table, recent snapshots and the
 // "Outputs — coming soon" placeholder.
@@ -317,7 +319,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
 
       <section aria-label="Fields" className="bg-white border border-[#CBD5E1] rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center">
-          <h2 className="text-[14px] font-bold text-[#111B37]">Fields</h2>
+          <h2 className="text-[14px] font-bold text-[#111B37]">Fields</h2><div className="ml-3"><FunctionReference/></div>
           <span className="ml-2 text-[12px] text-[#657794]">{rows.filter((r) => !isContainer(r.node)).length}</span>
         </div>
         <TableFrame label="Model fields" minWidth={720}>
@@ -348,6 +350,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                 const currentRef = f && f.mode === 'mapping' && f.signalId && !f.missing ? signalRef(index, f.signalId) : null;
                 const ref = f && f.mode === 'mapping' ? currentRef || (f.missing && f.refDisplay ? `Missing: ${missingLabel(f.refDisplay)}` : f.refDisplay) : '';
                 const value = container ? '' : nodeText(nodeAt(parsed, r.segments));
+                const fieldPath = r.segments.map(segment=>String(segment).replace(/~/g,'~0').replace(/\//g,'~1')).join('/');
                 const fq = container ? undefined : qualityByUid.get(n.uid);
                 return (
                   <tr key={n.uid} className={errs.length ? 'bg-red-50/40' : ''}>
@@ -372,7 +375,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                     <td className="px-2 py-1.5 font-mono text-[11px] text-[#334568] max-w-[260px] truncate" title={value}>
                       {value || (container ? '' : '—')}
                     </td>
-                    <td className="px-2 py-1.5">{fq && running ? <QualityDot quality={fq.quality} reason={fq.reason} /> : null}</td>
+                    <td className="px-2 py-1.5">{!container && <InspectAction modelId={modelId} path={fieldPath} revision={detail?.version}/>} {fq && running ? <QualityDot quality={fq.quality} reason={fq.reason} /> : null}</td>
                     <td className="px-4 py-1.5 text-[11px] text-red-700">{errs.map((e: { message: string }) => e.message).join(' · ')}</td>
                   </tr>
                 );

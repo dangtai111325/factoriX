@@ -1,3 +1,5 @@
+import { SharedSourcePicker } from '../../dataSources/SharedSourcePicker';
+import { InspectAction } from '../../dataSources/InspectAction';
 /**
  * Source picker of the Studio and the template role mapping: Data Collector signals from the Asset Model
  * tree and independent Data Models (`models[]` of `GET /dashboards/sources`, each listed once with its own
@@ -106,6 +108,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
   const localNavigation = useSourceNavigation();
   const { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions, queries, setQueries } = navigation ?? localNavigation;
   const query = queries[tab];
+  const [sourceBrowser,setSourceBrowser]=useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   // The first accepted kind of the target is the preferred filter (contract §4).
   const acceptKey = acceptKinds.join(',');
@@ -388,6 +391,13 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
+        <button type="button" className="text-xs underline" onClick={()=>setSourceBrowser(!sourceBrowser)}>Browse source catalog</button>
+        {sourceBrowser && <SharedSourcePicker onChoose={chosen=>{
+          const source=chosen[0],token=source.kind==='signal'?source.point_id:'mod:'+source.model_id+':'+source.field_path;
+          const item=items.find(i=>i.token===token);
+          if(!item || !kindAccepted(itemKind(item),acceptKinds)) throw new Error('Choose a source compatible with this widget binding.');
+          onSelect(item);setSourceBrowser(false);
+        }}/>}
         <SearchInput
           value={query}
           onChange={(value) => setQueries((previous) => ({ ...previous, [tab]: value }))}
@@ -554,6 +564,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <CapabilityChip item={item} />
+          <InspectAction signalId={item.signal_id} modelId={item.model_id} path={item.field_path}/>
           {mirror && (
             <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 whitespace-nowrap">
               Read-only{origin ? ` · ${edgeDisplayName(origin)}` : ''}

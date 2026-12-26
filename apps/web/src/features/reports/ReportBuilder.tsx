@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { SourceInspector } from '../dataSources/SourceInspector';
 import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Card } from '../../components/common/Card';
@@ -89,6 +90,7 @@ function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; 
   </div>;
 }
 function BlockEditor({ block, onChange }: { block: ReportBlock; onChange: (block: ReportBlock) => void }) {
+  const [inspectId, setInspectId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [sources, setSources] = useState<Record<string, ReportSource>>({});
   return <div className="space-y-2">
@@ -114,6 +116,7 @@ function BlockEditor({ block, onChange }: { block: ReportBlock; onChange: (block
     {'bindings' in block && <>
       {block.bindings.map((binding, i) => <div key={binding.source_id + ':' + i} className="space-y-2 rounded-card border border-fx-border p-2">
         <div className="flex flex-wrap items-center gap-2 text-xs"><strong className="break-all">{block.kind === 'kpi' && block.calculation === 'ratio' ? (i === 0 ? 'Numerator' : i === 1 ? 'Denominator' : 'Extra input') : i + 1}. {sources[binding.source_id]?.label || binding.source_id}</strong>
+          {(binding.kind === 'signal' || binding.kind === 'model_field') && <Button size="sm" variant="outline" onClick={() => setInspectId(binding.source_id)}>Inspect data</Button>}
           <Button size="sm" variant="outline" disabled={!i} onClick={() => onChange({ ...block, bindings: moveItem(block.bindings, i, i - 1) })}>Up</Button>
           <Button size="sm" variant="outline" disabled={i === block.bindings.length - 1} onClick={() => onChange({ ...block, bindings: moveItem(block.bindings, i, i + 1) })}>Down</Button>
           <Button size="sm" variant="ghost" onClick={() => onChange({ ...block, bindings: block.bindings.filter((_, n) => n !== i) })}>Remove</Button></div>
@@ -131,6 +134,7 @@ function BlockEditor({ block, onChange }: { block: ReportBlock; onChange: (block
         onChange({ ...block, bindings: [...block.bindings, binding] }); setPicking(false);
       }} /> : <Button size="sm" variant="outline" onClick={() => setPicking(true)}>Add source</Button>}
     </>}
+    {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} />}
   </div>;
 }
 export function ReportBuilder({ existing, info, onSaved, onCancel }: {

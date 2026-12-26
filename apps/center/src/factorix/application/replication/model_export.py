@@ -15,6 +15,20 @@ async def mark_model_fields(session, tenant, origin, trust, revision, models, si
     ctx = await _owner_context(session, tenant)
     if not ctx or ctx["trust"] != trust or ctx["origin"] != origin:
         return
+    # Identity metadata follows the already policy-filtered Edge→Center field catalog.
+    # Separate external_export declarations below control any onward disclosure.
+    identity_rows = await fetch_all(session, """
+        SELECT i.model_id,i.schema_revision,i.field_path,i.field_id,i.unit,i.data_type
+          FROM integration_model_fields i JOIN output_groups g ON g.id=i.model_id AND g.tenant_id=i.tenant_id
+         WHERE i.tenant_id=:tenant AND i.model_id=ANY(CAST(:models AS uuid[])) AND g.status='ACTIVE'
+           AND i.active AND NOT i.replica AND i.schema_revision=g.version
+    """, {"tenant":tenant,"models":[UUID(m["origin_id"]) for m in models]})
+    identities = {(str(r["model_id"]),r["schema_revision"],r["field_path"]):r for r in identity_rows}
+    for model in models:
+        for field in model["fields"]:
+            identity = identities.get((model["origin_id"],model["revision"],field["path"].lstrip("/")))
+            if identity is not None:
+                field.update(field_id=str(identity["field_id"]),unit=identity["unit"],data_type=identity["data_type"])
     rows = await fetch_all(session, """
         WITH RECURSIVE tree(id,ancestry) AS (
             SELECT id,ARRAY[id] FROM resources WHERE tenant_id=:tenant AND parent_id IS NULL AND status='ACTIVE' AND archived_at IS NULL

@@ -46,6 +46,31 @@ def _write(meta: dict, rows: list) -> None:
     sys.stdout.flush()
 
 
+def local_event(tenant: Any, row: dict) -> str | None:
+    """The exact T2 event identity, never a timestamp-only approximation."""
+    try:
+        uid = str(row.get("event_uid") or row.get("observation_id") or "")[:256]
+        received = row.get("received_time")
+        if not uid or not isinstance(received, datetime) or row.get("data_epoch") is None:
+            return None
+        signal = _digest(str(tenant), str(row["signal_id"]))
+        return _digest(signal, row["data_epoch"], _us(received), row.get("source_sequence"), uid)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+def replica_event(origin_tenant: Any, origin_signal: Any, epoch: Any, received: Any, evidence: Any) -> str | None:
+    """The exact T5 identity, only for committed Live evidence."""
+    try:
+        if not isinstance(evidence, dict) or evidence.get("live_version") != 1 or not evidence.get("event_uid"):
+            return None
+        if not isinstance(received, datetime) or not origin_tenant or not origin_signal:
+            return None
+        signal = _digest(str(origin_tenant), str(origin_signal))
+        return _digest(signal, int(epoch), _us(received), evidence.get("source_sequence"), evidence["event_uid"])
+    except (TypeError, ValueError):
+        return None
+
+
 def edge_commit(tenant: Any, rows: list[dict], changed: set) -> None:
     if not ENABLED:
         return

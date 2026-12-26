@@ -154,7 +154,7 @@ async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str], *, replica
     read = load_replica_latest_states if replica else telemetry.latest_states
     async with session_factory()() as session:
         for start in range(0, len(ids), _NOTIFY_FETCH_CHUNK):
-            rows = await read(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK])
+            rows = await read(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK], include_trace=True)
             _seed_live_cache_from_rows(tid, rows)
             hub.dispatch(
                 [{"kind": "latest", "tenant_id": str(tid), "signal_id": str(row["signal_id"]), "payload": _latest_message(row)} for row in rows]

@@ -31,12 +31,14 @@ export { getServerOffsetMs, serverNowMs } from './serverClock'
  * only renders it and computes the displayed age with the server clock offset.
  */
 import { useSyncExternalStore } from 'react'
+import { browserFrameTime, traceFrame } from './browserTrace'
 
 export type StreamStatus = 'connecting' | 'open' | 'closed'
 
 export interface LatestMsg {
   type: 'latest'
   signal_id: string
+  trace_event?: string
   value: unknown
   quality?: string | null
   effective_status?: string | null
@@ -330,11 +332,11 @@ function scheduleResync(): void {
   else queueMicrotask(recover)
 }
 
-function dispatch(raw: unknown): void {
+function dispatch(raw: unknown, frameUs = 0): void {
   // The server coalesces bursts into one frame: {type: "batch", messages: [...]}.
   if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'batch') {
     const messages = (raw as { messages?: unknown }).messages
-    if (Array.isArray(messages)) for (const item of messages) dispatch(item)
+    if (Array.isArray(messages)) for (const item of messages) dispatch(item, frameUs)
     return
   }
   if (!raw || typeof raw !== 'object') return
@@ -357,6 +359,7 @@ function dispatch(raw: unknown): void {
       break
     case 'latest': {
       const id = String(msg.signal_id ?? '')
+      if (frameUs) traceFrame(id, msg.trace_event, frameUs)
       const subs = signalSubs.get(id)
       if (subs) subs.forEach((cb) => cb(msg as unknown as LatestMsg))
       break
@@ -423,7 +426,8 @@ function connect(): void {
   ws.onmessage = (event) => {
     lastFrameAt = Date.now()
     try {
-      dispatch(JSON.parse(String(event.data)))
+      const frameUs = browserFrameTime()
+      dispatch(JSON.parse(String(event.data)), frameUs)
     } catch (error) {
       console.warn('liveStream: invalid message', error)
     }

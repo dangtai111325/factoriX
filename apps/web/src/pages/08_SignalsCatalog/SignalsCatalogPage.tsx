@@ -1,3 +1,5 @@
+import { InspectAction } from '../../features/dataSources/InspectAction';
+import { traceDom } from '../../lib/browserTrace';
 import { clampSignalPage } from './signalPagination';
 import { catalogSearch } from '../../lib/catalogSearch';
 import { exportSelection, indexResources, matchesSignal, signalCsv, sortSignals, type SortKey } from './signalCatalog';
@@ -1046,7 +1048,7 @@ export const SignalsCatalogPage: React.FC = () => {
                         <div
                           className={`text-[22px] font-black font-mono tabular-nums truncate ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                         >
-                          <SignalReading text={formattedVal} unit={sig.unit} />
+                          <SignalReading text={formattedVal} unit={sig.unit} traceEvent={sig.traceEvent} />
                         </div>
                         <DelayNote sig={sig} />
                       </div>
@@ -1194,7 +1196,7 @@ export const SignalsCatalogPage: React.FC = () => {
                             <td
                               className={`py-2.5 px-3 font-mono font-black text-xs tabular-nums ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                             >
-                              <SignalReading text={formattedVal} unit={sig.unit} />
+                              <SignalReading text={formattedVal} unit={sig.unit} traceEvent={sig.traceEvent} />
                               <DelayNote sig={sig} />
                             </td>
                             <td className="py-2.5 px-3">
@@ -1305,6 +1307,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onConfirm={handleDisable}
         onCancel={() => setDisableTarget(null)}
       >
+        {impactTarget && <InspectAction signalId={impactTarget.id}/>}
         <ModelUsageList
           state={usage}
           onRetry={retryUsage}
@@ -1333,6 +1336,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
       >
+        {impactTarget && <InspectAction signalId={impactTarget.id}/>}
         <ModelUsageList
           state={usage}
           onRetry={retryUsage}
@@ -1410,12 +1414,20 @@ const SortHeader: React.FC<{
 
 /** "Delayed 34 s": the value is current at the source but late in the pipeline (kept visible). */
 // Keep the full precision provided by the source in both the live grid and table.
-const SignalReading: React.FC<{ text: string; unit?: string | null }> = ({ text, unit }) => (
-  <span title={unit && text !== '—' ? `${text} ${unit}` : text}>
+const SignalReading: React.FC<{ text: string; unit?: string | null; traceEvent?: string }> = ({ text, unit, traceEvent }) => {
+  const ref = React.useRef<HTMLSpanElement>(null);
+  React.useLayoutEffect(() => {
+    if (!traceEvent || !ref.current) return;
+    const rect = ref.current.getBoundingClientRect();
+    const visible = document.visibilityState === 'visible' && rect.width > 0 && rect.height > 0 &&
+      rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+    traceDom(traceEvent, visible);
+  }, [traceEvent, text, unit]);
+  return <span ref={ref} title={unit && text !== '—' ? `${text} ${unit}` : text}>
     {text}
     {unit && text !== '—' && <span className="ml-1 text-[0.85em] font-medium">{unit}</span>}
-  </span>
-);
+  </span>;
+};
 
 const DelayNote: React.FC<{ sig: SignalItem }> = ({ sig }) => {
   const label = delayLabel(sig.freshness, sig.lastAcquiredAt || sig.receivedTime, sig.deliveryLagMs);

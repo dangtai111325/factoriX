@@ -94,3 +94,37 @@ Khi hai mã phiên bản khác nhau, thông tin từ Agent chỉ mô tả bản 
 ### Làm việc với nhiều tab
 
 Khi đăng xuất, luồng dữ liệu của cùng phiên sẽ đóng ở lần kiểm tra tiếp theo. Thao tác này có thể để lại số liệu cuối trên màn hình cũ trong giây lát. Đăng nhập lại trước khi dùng số liệu đó. Nếu mất phản hồi khi lưu dashboard, kiểm tra bản nháp và phiên bản đã công bố trước khi lưu lại. Nếu có người khác vừa lưu, đối chiếu thay đổi của họ trước khi sửa tiếp.
+
+
+## Quản trị, cảnh báo và báo cáo
+
+### Tài khoản và quyền
+
+Trong Administration, mở Users & Roles để xem tài khoản và quyền của từng vai trò cố định. Quản trị viên có thể tạo tài khoản, đổi vai trò, vô hiệu hóa hoặc đặt lại mật khẩu theo các điều khiển được cấp. Kiểm tra vai trò và tài khoản đích trước khi xác nhận. Chỉ dùng kết nối HTTPS khi nhập mật khẩu. Các thao tác quản trị được kiểm tra quyền ở máy chủ và ghi audit.
+
+Audit Log hỗ trợ lọc theo thời gian và sự kiện. Chi tiết hiển thị bản tóm tắt giới hạn, tránh đưa mật khẩu, khóa truy cập và nội dung nhạy cảm vào ghi chú. Dùng System Settings để xem múi giờ của installation và thông tin hệ thống. System Health cung cấp tình trạng và bằng chứng chẩn đoán theo quyền hiện có.
+
+### Cảnh báo
+
+Alarms hiển thị sự cố đang hoạt động và các sự cố đã hết điều kiện nhưng còn chờ ACK. Mở chi tiết để xem nguồn, chất lượng, thời điểm, diễn biến và ghi chú. ACK ghi người thực hiện và không tự xóa điều kiện cảnh báo. Rules cho phép người có quyền chỉnh quy tắc tại installation sở hữu. Dùng Preview với mẫu thử trước khi lưu và nhập lý do khi thay đổi quy tắc đang có sự cố. Lịch sử giữ thời điểm phát sinh và thời điểm nhận riêng biệt.
+
+Với Signal hoặc Model field, chọn Inspect data để xem nguồn và bằng chứng hiện có. Các nguồn hệ thống và kết nối có thông tin riêng trong chi tiết cảnh báo.
+
+### Báo cáo
+
+Reports gồm thư viện mẫu, báo cáo đã tạo và lịch chạy. Chọn nguồn có lịch sử phù hợp khi cấu hình khối. Nguồn chỉ có giá trị mới nhất không đáp ứng báo cáo lịch sử. Với KPI tỷ lệ, chọn tử số rồi mẫu số, kiểm tra đơn vị, cửa sổ và phương pháp tích phân hoặc chênh lệch bộ đếm. Preview dùng dữ liệu mẫu và không tạo tệp báo cáo. Mở Generated Reports để kiểm tra trạng thái, độ bao phủ, lỗi và tải PDF hoặc CSV khi tệp sẵn có và tài khoản có quyền. Lịch chạy và ca sản xuất dùng múi giờ đã chọn, có thể xem trước các cửa sổ trước khi lưu.
+
+### Đo thời gian hiển thị trong đợt thử
+
+Browser timing capture trong System Settings chỉ dùng khi được phép thử nghiệm và máy chủ đã bật live trace. Chọn các Signal cần đo, bắt đầu phiên rồi mở Signals trong cùng tab. T6 ghi thời điểm trình duyệt nhận frame và T7 ghi lúc ô DOM cập nhật. Đây là thời điểm cập nhật DOM, chưa xác nhận thời điểm pixel xuất hiện. Phiên tự hết hạn, có thể gia hạn trong giới hạn tối đa của đợt thử. Dừng và xuất metadata sau khi đo. Phiên không lưu giá trị nghiệp vụ. Xem runbook edge-center-acceptance để đối chiếu digest và kiểm tra mất mẫu.
+
+
+### Chọn nguồn và kiểm tra một giá trị
+
+Trong **Browse source catalog**, gõ tên Edge, khu vực, máy hoặc trường. Ví dụ, `dong bac nhiet do` tìm được “Đông Bắc” và “Nhiệt độ”. Đọc cả tên origin và đường dẫn thiết bị trước khi chọn hai điểm cùng tên. Dùng bộ lọc kiểu dữ liệu, giao thức, chất lượng hoặc lịch sử khi cần. **Show more** tải trang kế tiếp. Nút **Choose** kiểm lại ID, phiên bản, kiểu và đơn vị trên máy chủ. Nếu nguồn thay đổi hoặc bị thu hồi, hãy tải lại và chọn lại trong phạm vi hiện tại.
+
+Mở **Data Inspector** ở bảng Signals, **ƒx · Calculation** trong bảng Fields của Data Models, hoặc **Inspect** ở picker hay Dashboard. **History** đọc tối đa 100 mẫu trong giờ vừa qua từ Historian theo quyền hiện tại. **Diagnostics** hiển thị thời gian thu, thời gian nhận và độ trễ khi máy chủ có bằng chứng. **Functions** trong bảng Fields lấy danh mục hàm từ máy chủ đang phục vụ.
+
+Trong **Calculation**, kiểm tra evaluation ID và revision. Với Model tổng hợp nhiều Edge, bảng input và biểu thức thay số dùng các giá trị evaluator đã lưu cùng kết quả. Ngày giờ thu và trạng thái giải thích vì sao một input thiếu. Khi chỉ giữ output hoặc quyền nguồn đã thay đổi, drawer giới hạn phần bằng chứng tương ứng.
+
+Trong **Knowledge Graph**, chọn **Structure**, mở từng nhánh và dùng **Show more** cho 20 mục tiếp. Tìm một thiết bị rồi nhấn Enter để mở đường dẫn tổ tiên. **Back** trở về phạm vi trước. Chuyển sang **Data flow** để mở nhóm Connection, Model hoặc nơi lưu trữ; dùng **Dependencies** để xem các liên kết một bước của điểm đã chọn. Trên máy có nhiều Signal, chọn tên Signal trong drawer trước khi mở Historian.

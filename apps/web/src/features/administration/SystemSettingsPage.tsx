@@ -1,3 +1,4 @@
+import { BrowserTracePanel } from './BrowserTracePanel';
 import { TextInput, Select, DateTimePicker, Checkbox } from '../../components/common/FormControls';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -48,6 +49,7 @@ export function SystemSettingsPage() {
         ['Schema version', profile.schema_version], ['Settings revision', profile.version]] as const).map(([label, value]) =>
         <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}</dl>
     </Card>
+    <BrowserTracePanel />
     <Card title="System Health"><Link to="/administration/health" className="text-[#1D63BD] underline text-[13px]">Open health and capacity</Link></Card>
     <Card title="Software Updates"><Link to="/administration/software-updates" className="text-[#1D63BD] underline text-[13px]">View software update status</Link></Card>
   </div>;

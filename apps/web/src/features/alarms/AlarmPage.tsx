@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SourceInspector } from '../dataSources/SourceInspector';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../api/client';
 import { Badge, type BadgeVariant } from '../../components/common/Badge';
@@ -56,6 +57,7 @@ function Pages({ count, next, onPrevious, onNext }: { count: number; next: strin
 
 function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
   const [item, setItem] = useState<Incident | null>(null);
+  const [inspectId, setInspectId] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
@@ -90,6 +92,9 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
           ['Activated', time(item.activated_at)], ['Cleared', time(item.cleared_at)], ['Acknowledged', time(item.acked_at) + ' · ' + (item.ack_by || '—')],
         ].map(([label, value]) => <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
+      {(item.source_kind === 'signal' || item.source_kind === 'model_field') &&
+        <Button size="sm" variant="outline" onClick={() => setInspectId(item.source_id)}>Inspect data</Button>}
+      {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} />}
       {item.ack_note && <p>ACK note · {item.ack_note}</p>}
       {item.can_ack && <div className="space-y-2">
         <label className="block">Acknowledgement note
