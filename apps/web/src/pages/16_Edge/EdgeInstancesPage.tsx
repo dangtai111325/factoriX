@@ -1,3 +1,4 @@
+import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Search } from 'lucide-react';
@@ -26,6 +27,7 @@ function linkBadgeVariant(status: string): 'good' | 'warning' | 'error' | 'neutr
 }
 
 export const EdgeInstancesPage: React.FC = () => {
+  const { manageFleet } = useReplicationAccess();
   const navigate = useNavigate();
   const { capabilities } = useInstallation();
 
@@ -87,14 +89,16 @@ export const EdgeInstancesPage: React.FC = () => {
         <div>
           <h1 className="fx-page-title">Edge Instances</h1>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>
-            Generate Center pairing code
-          </Button>
-          <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
-            Add Edge
-          </Button>
-        </div>
+        {manageFleet && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>
+              Generate Center pairing code
+            </Button>
+            <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
+              Add Edge
+            </Button>
+          </div>
+        )}
       </div>
 
       {refreshStatus}
@@ -181,14 +185,14 @@ export const EdgeInstancesPage: React.FC = () => {
         {items.length === 0 && !loading ? (
           <div className="p-10 text-center space-y-3">
             <div className="text-[15px] font-bold text-[#111B37]">No Edge installations match</div>
-            <p className="text-[13px] text-[#657794]">Add your first Edge node over LAN or reset your active filters.</p>
+            <p className="text-[13px] text-[#657794]">{manageFleet ? 'Add your first Edge node over LAN or reset your active filters.' : 'Check your active filters or contact an administrator.'}</p>
             <div className="flex justify-center gap-2">
               {(search || linkFilter !== 'ALL' || syncFilter !== 'ALL') && (
                 <Button variant="secondary" onClick={() => { setSearch(''); setLinkFilter('ALL'); setSyncFilter('ALL'); }}>
                   Clear filters
                 </Button>
               )}
-              <Button variant="primary" onClick={() => setAddOpen(true)}>Add Edge</Button>
+              {manageFleet && <Button variant="primary" onClick={() => setAddOpen(true)}>Add Edge</Button>}
             </div>
           </div>
         ) : (
@@ -252,7 +256,7 @@ export const EdgeInstancesPage: React.FC = () => {
         </div>
       )}
 
-      <AddEdgeDialog open={addOpen} onClose={() => setAddOpen(false)} onPaired={load} />
+      <AddEdgeDialog open={manageFleet && addOpen} onClose={() => setAddOpen(false)} onPaired={load} />
 
       {inviteOpen && invite && (
         <ModalPortal>
