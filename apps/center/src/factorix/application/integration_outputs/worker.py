@@ -349,7 +349,7 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
         session,
         """
         UPDATE integration_outputs SET last_error=CASE WHEN :status='SUCCESS' THEN NULL ELSE :reason END,
-            last_baseline=CASE WHEN :clear_baseline THEN NULL ELSE COALESCE(:baseline,last_baseline) END,
+            last_baseline=CASE WHEN :clear_baseline THEN NULL ELSE COALESCE(CAST(:baseline AS bytea),last_baseline) END,
             last_fingerprint=CASE WHEN :reset THEN NULL ELSE last_fingerprint END,
             last_success_at=CASE WHEN :status='SUCCESS' THEN now() ELSE last_success_at END
          WHERE id=:id

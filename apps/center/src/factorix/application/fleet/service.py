@@ -1892,7 +1892,7 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         SET last_seen_at = :now,
             link_status = 'ONLINE',
             runtime_health = :rh,
-            software_version = COALESCE(:version, software_version),
+            software_version = COALESCE(CAST(:version AS text), software_version),
             health_summary_json = CAST(:summary AS jsonb),
             updated_at = :now
         WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
