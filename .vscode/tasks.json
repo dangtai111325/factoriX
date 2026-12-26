@@ -49,7 +49,7 @@
       "problemMatcher": []
     },
     {
-      "label": "FactoriX: Initialize Release Signing (OTA deferred; Windows local)",
+      "label": "FactoriX: Initialize Release Signing (Windows local)",
       "type": "process",
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
@@ -62,7 +62,7 @@
       "problemMatcher": []
     },
     {
-      "label": "FactoriX: Publish Release (OTA deferred; Windows local)",
+      "label": "FactoriX: Publish Release (Windows local)",
       "type": "process",
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
@@ -76,7 +76,7 @@
       "presentation": {"panel": "dedicated", "reveal": "always", "focus": true, "clear": false}
     },
     {
-      "label": "FactoriX: Refresh OTA Metadata (OTA deferred; Windows local)",
+      "label": "FactoriX: Refresh OTA Metadata (Windows local)",
       "type": "process",
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
@@ -90,7 +90,7 @@
     }
   ],
   "inputs": [
-    {"id": "factoriXVersion", "type": "promptString", "description": "New local release version", "default": "0.1.0-demo.1"},
+    {"id": "factoriXVersion", "type": "promptString", "description": "Release version (SemVer without the v prefix)"},
     {"id": "factoriXZip", "type": "promptString", "description": "Path to a FactoriX installer ZIP (VPS path on Remote SSH, local Windows path on Windows)"},
     {"id": "factoriXProfile", "type": "pickString", "description": "Signing profile (demo = internal/public root; staging = private test root)", "options": ["demo", "staging"], "default": "demo"},
     {"id": "factoriXRef", "type": "promptString", "description": "Git commit to build (HEAD resolves the clean VPS checkout, or pass a full 40-character SHA)", "default": "HEAD"},
