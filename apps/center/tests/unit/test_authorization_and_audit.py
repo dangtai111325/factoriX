@@ -568,7 +568,7 @@ def test_rbac_migration_is_single_head_and_round_trip_sane() -> None:
         migrations[values["revision"]] = values
     parents = {item["down_revision"] for item in migrations.values()}
     heads = [rev for rev in migrations if rev not in parents]
-    assert heads == ["0030_outbox_dispatch"]
+    assert heads == ["0032_edge_external_export"]
     assert all(len(rev) <= 32 for rev in migrations)
     assert migrations["0027_rbac_roles"]["down_revision"] == "0026_archive_retention"
     source = (versions / "0027_rbac_roles.py").read_text(encoding="utf-8")

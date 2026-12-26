@@ -101,6 +101,12 @@ GRANT DELETE ON TABLE
     public.storage_field_state, public.storage_physical_registry, public.storage_record_outbox
 TO :"app_user";
 
+-- Keys are retained for audit. Only their use and revocation timestamps may change.
+GRANT INSERT ON TABLE public.integration_applications, public.integration_credentials TO :"app_user";
+GRANT UPDATE (scope_json, scope_revision, enabled, updated_at) ON public.integration_applications TO :"app_user";
+GRANT UPDATE (last_used_at, revoked_at) ON public.integration_credentials TO :"app_user";
+GRANT INSERT, DELETE ON TABLE public.edge_external_export_grants, public.replica_external_export_grants TO :"app_user";
+
 -- Append-only / protected tables: explicit least privilege overrides.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.audit_events FROM :"app_user";
 GRANT SELECT, INSERT ON TABLE public.audit_events TO :"app_user";
