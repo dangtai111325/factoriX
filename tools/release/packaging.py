@@ -114,7 +114,7 @@ def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dic
         text = (templates / name).read_text(encoding="utf-8")
         guidance = (
             "In Administration → Software Updates, an administrator can check for signed application "
-            "updates and approve a restart. Keep the host Update Agent running. Plan for a short "
+            "updates and approve a restart. Only a compatible release with the same database schema can be applied. Keep the host Update Agent running. Plan for a short "
             "interruption to collection and the web interface. Storage services are not replaced."
             if ota else "This package does not include an Update Agent. Use the installer for a new installation."
         )

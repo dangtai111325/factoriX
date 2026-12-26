@@ -1,6 +1,6 @@
 # FactoriX Demo V1 — build, cài và phát hành bộ cài
 
-Bản online mới là mốc đầu tiên hỗ trợ OTA trên Linux và Windows x64. Đối chiếu SHA-256, mã commit và `capabilities.ota` trong manifest. Bộ cài cũ cùng số phiên bản (`ef5e46b`, SHA-256 `882a020ea551d781ac83590ff40c0482cf0622cfd35bcabb515078d6942f0020`) không có Agent. Giữ đúng ZIP cũ nếu cần Repair. Dùng [runbook OTA](ota-release.md) để phân phối, theo dõi hạn ký và phục hồi.
+Dòng bộ cài online có Agent hỗ trợ OTA trên Linux và Windows x64. Đối chiếu SHA-256, mã commit và `capabilities.ota` trong manifest. Bộ cài cũ cùng số phiên bản (`ef5e46b`, SHA-256 `882a020ea551d781ac83590ff40c0482cf0622cfd35bcabb515078d6942f0020`) không có Agent. Giữ đúng ZIP cũ nếu cần Repair. Dùng [runbook OTA](ota-release.md) để phân phối, theo dõi hạn ký và phục hồi.
 
 ## 1. Chuẩn bị máy build và laptop một lần
 
@@ -9,6 +9,10 @@ Bản online mới là mốc đầu tiên hỗ trợ OTA trên Linux và Windows
 - Không cần khóa ký, PAT GHCR, TUF hoặc Pages để build/verify. Chạy Docker Desktop trên laptop (Linux containers) khi cài/kiểm thử artifact, không phải khi build VPS.
 
 ## 2. Build và kiểm tra
+
+Bản nguồn v1.1.0 dùng Alembic head \`0039_integration_metrics\`. Đối chiếu head với \`infrastructure/distribution/clean-state-allowlist.json\` và \`release/manifest.json\`. Kiểm tra các phiên bản package và lockfile trong \`tests/distribution/test_distribution_contracts.py\`. CI kiểm hai launcher trên cùng nguồn bằng \`apps/bootstrap/Dockerfile.builder\`. Kết quả build launcher và kiểm thử Windows ACL bằng fixture là bằng chứng kỹ thuật riêng, chưa đủ điều kiện nghiệm thu bộ cài trên hai hệ điều hành.
+
+Bộ cài mới cần được kiểm trên instance trống. Với instance cũ có schema khác, lập kế hoạch migration và kiểm thử restore riêng trước khi cập nhật. Giữ bản ZIP gốc để Repair hoặc Resume.
 
 1. Phát triển, commit và kiểm thử theo [workflow mặc định](../rules/workflow.md) trên VPS. Chọn SemVer **chưa dùng**, bảo đảm worktree nguồn đúng. `HEAD` là HEAD VPS lúc bắt đầu; có thể chọn SHA đầy đủ (40 hex), trường hợp release chính thức là SHA đã merge lên default. Luồng thường từ chối cùng phiên bản khác SHA; chỉ luồng rebuild tường minh bên dưới mới thay được gói qualified tại VPS.
 2. Từ VS Code local: **Tasks: Run Task → FactoriX: Build Installer** → nhập ref và version. Build frontend/backend và cả hai launcher từ cùng source, tạo gói online, chạy nghiệm thu Linux, tải gói về laptop và kiểm phiên bản, SHA, checksum/report trước khi xuất. Task tương đương từ terminal Windows, trong thư mục snapshot:

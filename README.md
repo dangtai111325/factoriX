@@ -4,14 +4,13 @@ FactoriX là nền tảng IIoT dạng **appliance tại nhà máy**: thu thập 
 
 ## Triển khai phân tán từ mã nguồn hiện tại
 
-Xem [vận hành Edge và Center](wiki/van-hanh-edge-center.md) để chọn vai trò, quản lý cây tài sản và so sánh nhiều nguồn trên một dashboard. Xem [quy trình nghiệm thu](harness/runbooks/edge-center-acceptance.md) để kiểm tra sau khi thay đổi phiên bản. Các liên kết tải bên dưới thuộc bản Demo Preview đã phát hành trước đây. Khi đóng gói bản mới, ghi lại commit và kiểm tra image đang chạy trên từng máy.
+Xem [vận hành Edge và Center](wiki/van-hanh-edge-center.md) để chọn vai trò, quản lý cây tài sản và so sánh nhiều nguồn trên một dashboard. Xem [quy trình nghiệm thu](harness/runbooks/edge-center-acceptance.md) để kiểm tra sau khi thay đổi phiên bản. Mã nguồn đang phát triển cho v1.1.0. Xem mục tải bên dưới để kiểm tra bản Demo Preview đã phát hành và SHA của từng gói.
 
-## Tải bộ cài · v1.0.0 Demo Preview
+## Tải bộ cài · Demo Preview
 
-[![Tải Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4)](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-windows-x64.zip)
-[![Tải Linux x64](https://img.shields.io/badge/Download-Linux%20x64-218739)](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-linux-x64.zip)
+[Tải bản mới nhất đã phát hành](https://github.com/dangtai111325/factoriX/releases/latest) · [Lịch sử phát hành](https://github.com/dangtai111325/factoriX/releases) · [Bản v1.0.0](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0)
 
-[SHA-256 Windows](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-windows-x64.zip.sha256) · [SHA-256 Linux](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-linux-x64.zip.sha256) · [Hướng dẫn cài đặt](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-install.md) · [Release notes](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0) · [Tất cả bản phát hành](https://github.com/dangtai111325/factoriX/releases)
+Trong mục **Assets**, chọn \`FactoriX-IIoT-Platform-<version>-windows-x64.zip\` hoặc \`FactoriX-IIoT-Platform-<version>-linux-x64.zip\` và tải tệp \`.sha256\` cùng tên. Hai ZIP chứa cùng bộ cài đa nền tảng. Đọc hướng dẫn \`-install.md\` của đúng phiên bản.
 
 1. Windows: chuẩn bị Docker Desktop ở chế độ Linux containers. Linux: chuẩn bị Docker Engine và Compose v2.
 2. Tải đúng bộ cài, đối chiếu SHA-256, giải nén toàn bộ ZIP. Chạy `Setup-Windows.exe` hoặc `bash setup-linux.sh`. Cần Internet để tải ba image phụ thuộc chính thức.

@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,20 @@ def test_defaults_fit_the_configuration_schema() -> None:
     assert defaults["access_mode"] in properties["access_mode"]["enum"]
     assert defaults["restart_policy"] in properties["restart_policy"]["enum"]
     assert defaults["access_mode"] == "local_only", "the shipped default must stay local-only"
+
+
+def test_project_versions_and_lockfiles_agree() -> None:
+    bootstrap = ROOT / "apps/bootstrap"
+    version = tomllib.loads((bootstrap / "Cargo.toml").read_text())["package"]["version"]
+    lock = tomllib.loads((bootstrap / "Cargo.lock").read_text())
+    assert [item["version"] for item in lock["package"] if item["name"] == "factorixctl"] == [version]
+    for name in ("center", "acquisition"):
+        project = tomllib.loads((ROOT / "apps" / name / "pyproject.toml").read_text())
+        assert project["project"]["version"] == version
+    web = ROOT / "apps/web"
+    assert json.loads((web / "package.json").read_text())["version"] == version
+    npm = json.loads((web / "package-lock.json").read_text())
+    assert npm["version"] == npm["packages"][""]["version"] == version
 
 
 def test_clean_state_baseline_matches_the_shipped_migration_head() -> None:

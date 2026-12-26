@@ -882,6 +882,10 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
         assert alias.parent == export and alias.name.endswith(f"-{platform}-x64.zip")
         assert packaging.verify(alias)["source_commit"] == COMMIT
         assert packaging.digest(alias) == sha
+        assert alias.with_suffix(".zip.sha256").read_text() == f"{sha}  {alias.name}\n"
+    build = json.loads(next(export.glob("*-build.json")).read_text())
+    assert build["alembic_head"] == manifest.alembic_head(ROOT)
+    assert build["manifest_sha256"] == owner._verify_qualified_zip_for_owner(zip_path).manifest_sha256
     assert len(list(export.iterdir())) == 6
     assert build_calls and build_calls[0][:3] == ["build", "--ref", COMMIT]
     assert "--output-root" in build_calls[0] and remote_root in build_calls[0]
@@ -1153,8 +1157,9 @@ def _publish_setup(monkeypatch, tmp_path, profile, *, windows_pass=False, wrong_
     release = _fake_release(tmp_path)
     from types import SimpleNamespace
     verified = SimpleNamespace(
-        zip_length=release.length, zip_sha256=release.sha256,
-        manifest={"version": VERSION, "source_commit": COMMIT, "capabilities": {"ota": True}},
+        zip_length=release.length, zip_sha256=release.sha256, manifest_sha256="d" * 64,
+        manifest={"version": VERSION, "source_commit": COMMIT, "alembic_head": manifest.alembic_head(ROOT),
+                  "capabilities": {"ota": True}},
     )
     monkeypatch.setattr(owner, "_verify_qualified_zip_for_owner", lambda path: verified)
     root_sha = "a" * 64
