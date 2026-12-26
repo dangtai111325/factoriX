@@ -6,7 +6,7 @@
 //! only before the durable `COMMIT_INTENT` point.
 
 use crate::{
-    docker::Docker,
+    docker::{Docker, SiteOverlay},
     journal::Journal,
     lifecycle,
     registry::{self, Installation, Registry},
@@ -863,6 +863,36 @@ fn inspect_project_raw(
     Ok(containers)
 }
 
+fn verify_site_environment(info: &Value, site: Option<&SiteOverlay>) -> Result<()> {
+    let environment = info["Config"]["Env"].as_array();
+    let settings = environment.into_iter().flatten().filter_map(Value::as_str);
+    let mut relays = settings.clone().filter_map(|value|
+        value.strip_prefix("FACTORIX_INTEGRATION_LOOPBACK_RELAYS="));
+    let relay = site.and_then(|site| site.local_relay).map(|value| value.to_string());
+    ensure!(
+        relays.next() == relay.as_deref() && relays.next().is_none(),
+        "Application local relay changed"
+    );
+    if relay.is_some() {
+        let ports = &info["HostConfig"]["PortBindings"];
+        ensure!(
+            ["8080/tcp", "8443/tcp"].iter().all(|port| {
+                ports[*port].as_array().is_some_and(|bindings|
+                    bindings.len() == 1 && bindings[0]["HostIp"] == "127.0.0.1")
+            }),
+            "Application local relay requires loopback port bindings"
+        );
+    }
+    if let Some(endpoints) = site.and_then(|site| site.bridge.ot_endpoints.as_deref()) {
+        let mut configured = settings.filter_map(|value| value.strip_prefix("FACTORIX_OT_ALLOWLIST="));
+        ensure!(
+            configured.next() == Some(endpoints) && configured.next().is_none(),
+            "Application site endpoints changed"
+        );
+    }
+    Ok(())
+}
+
 fn verify_project_network(
     d: &Docker,
     root: &Path,
@@ -902,7 +932,7 @@ fn verify_project_network(
         attached == expected,
         "Managed application network has an unexpected endpoint"
     );
-    let site = d.site_bridge(root, &installation.plan.project)?;
+    let site = d.site_overlay(root, &installation.plan.project, Some(&network))?;
     for (service, container) in containers {
         let networks = container.info["NetworkSettings"]["Networks"]
             .as_object()
@@ -914,16 +944,12 @@ fn verify_project_network(
                 }),
             "Project container is attached to an unexpected network"
         );
+        if service == "app" {
+            verify_site_environment(&container.info, site.as_ref())?;
+        }
         if let Some(site) = site.as_ref().filter(|_| service == "app") {
+            let site = &site.bridge;
             let endpoint = networks.get(&site.name).context("Site bridge is missing")?;
-            if let Some(endpoints) = &site.ot_endpoints {
-                let expected = format!("FACTORIX_OT_ALLOWLIST={endpoints}");
-                ensure!(container.info["Config"]["Env"].as_array().is_some_and(|items| {
-                    let mut configured = items.iter().filter_map(Value::as_str)
-                        .filter(|s| s.starts_with("FACTORIX_OT_ALLOWLIST="));
-                    configured.next() == Some(expected.as_str()) && configured.next().is_none()
-                }), "Application site endpoints changed");
-            }
             ensure!(endpoint["NetworkID"] == site.id && endpoint["Aliases"].as_array()
                 .is_some_and(|aliases| aliases.iter().any(|a| a == &site.alias)),
                 "Application site bridge or alias changed");
@@ -2408,6 +2434,40 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use uuid::Uuid;
+
+    #[test]
+    fn apply_checks_exact_local_relay_and_published_loopback_ports() -> Result<()> {
+        let site = SiteOverlay {
+            bridge: crate::docker::SiteBridge {
+                name: "site-lan".into(), id: "a".repeat(64), alias: "edge-01".into(),
+                ot_endpoints: Some("line-a:1102".into()),
+            },
+            local_relay: Some("10.90.1.1".parse()?),
+        };
+        let mut info = json!({
+            "Config": {"Env": ["FACTORIX_OT_ALLOWLIST=line-a:1102", "FACTORIX_INTEGRATION_LOOPBACK_RELAYS=10.90.1.1"]},
+            "HostConfig": {"PortBindings": {
+                "8080/tcp": [{"HostIp": "127.0.0.1"}], "8443/tcp": [{"HostIp": "127.0.0.1"}]
+            }}
+        });
+        verify_site_environment(&info, Some(&site))?;
+        assert!(verify_site_environment(&info, None).is_err());
+        for port in ["8080/tcp", "8443/tcp"] {
+            let mut changed = info.clone();
+            changed["HostConfig"]["PortBindings"][port][0]["HostIp"] = json!("0.0.0.0");
+            assert!(verify_site_environment(&changed, Some(&site)).is_err());
+        }
+        for relays in [
+            json!([]),
+            json!(["FACTORIX_INTEGRATION_LOOPBACK_RELAYS=10.90.2.1"]),
+            json!(["FACTORIX_INTEGRATION_LOOPBACK_RELAYS=10.90.1.1", "FACTORIX_INTEGRATION_LOOPBACK_RELAYS=10.90.1.1"]),
+        ] {
+            info["Config"]["Env"] = relays;
+            info["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_OT_ALLOWLIST=line-a:1102"));
+            assert!(verify_site_environment(&info, Some(&site)).is_err());
+        }
+        Ok(())
+    }
 
     #[derive(Clone)]
     struct MockContainer {
