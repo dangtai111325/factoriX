@@ -24,11 +24,13 @@ class PointReader:
         if "values.read" not in app.scope.permissions:
             raise AppError(403, "INTEGRATION_FORBIDDEN", "Application access denied.")
         kinds = {grant.source_kind for grant in app.scope.grants}
+        # One application snapshot for this batch. Readers still fence source visibility
+        # and epochs around provider I/O. Recheck the credential before exposing any rows.
         batches = []
         if kinds & {"signal", "asset"}:
-            batches.append(await self.signals.latest(principal, request))
+            batches.append(await self.signals._project_latest(app, request))
         if kinds & {"model", "model_field"}:
-            batches.append(await self.models.point_latest(principal, request))
+            batches.append(await self.models._project_latest(app, request))
         await self.access.revalidate(principal)
         if len(batches) == 1:
             return batches[0]

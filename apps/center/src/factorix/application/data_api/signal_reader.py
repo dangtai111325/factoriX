@@ -238,6 +238,11 @@ class SignalReader:
 
     async def latest(self, principal: Principal, request: LatestBatchRequest) -> LatestBatch:
         app = await self.access.revalidate(principal)
+        result = await self._project_latest(app, request)
+        await self.access.revalidate(principal)
+        return result
+
+    async def _project_latest(self, app: Application, request: LatestBatchRequest) -> LatestBatch:
         ids = list(dict.fromkeys(sid for raw in request.point_ids if (sid := _uuid(raw)) is not None))
         rows = await self._rows(app, "values.read", ids=ids, count=max(1, len(ids)))
         local_ids = [r["id"] for r in rows if not r["replica"]]
@@ -261,7 +266,6 @@ class SignalReader:
                 if sample and not sample.get("read_only") and sample.get("data_epoch") == row["epoch"]:
                     result = _local_value(row, sample, now)
             visible[str(sid)] = result
-        await self.access.revalidate(principal)
         return LatestBatch.from_visible(request, visible)
 
 

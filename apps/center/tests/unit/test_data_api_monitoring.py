@@ -107,3 +107,21 @@ async def test_connection_fields_are_sanitized_and_no_other_peers_appear(monkeyp
     assert select.await_args.args[2] == {"tenant": TENANT, "ids": [SIGNAL]}
     assert not (await reader.edges(PRINCIPAL))[0]
     select.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_point_batch_rechecks_after_projection_even_when_no_samples_are_visible(monkeypatch):
+    from factorix.application.data_api import signal_reader
+    from factorix.application.data_api.points import LatestBatchRequest, PointReader
+
+    auth = access({"values.read"})
+    app = auth.revalidate.return_value
+    auth.revalidate.side_effect = [app, AppError(401, "UNAUTHORIZED", "Revoked")]
+    reader = PointReader(object(), auth)
+    reader.signals._rows = AsyncMock(return_value=[])
+    monkeypatch.setattr(signal_reader, "latest_states", AsyncMock(return_value=[]))
+    with pytest.raises(AppError) as error:
+        await reader.latest(PRINCIPAL, LatestBatchRequest(point_ids=[str(SIGNAL)]))
+    assert error.value.status == 401
+    assert reader.signals._rows.await_count == 2
+    assert auth.revalidate.await_count == 2

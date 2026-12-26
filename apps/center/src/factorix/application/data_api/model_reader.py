@@ -315,13 +315,11 @@ class ModelReader:
             data_type=r["data_type"],unit=r["unit"],expected_interval_ms=r["sample_ms"],schema_revision=r["version"],
             capabilities=PointCapabilities(latest="values.read" in app.scope.permissions,history=history,history_modes=["snapshot"] if history else []))
 
-    async def point_latest(self,principal,request: LatestBatchRequest) -> LatestBatch:
-        app = await self.access.revalidate(principal)
+    async def _project_latest(self, app: Application, request: LatestBatchRequest) -> LatestBatch:
         ids = list({sid for raw in request.point_ids if (sid:=_uuid(raw))})
         rows = await self._read(app,"values.read",points=ids,count=max(1,len(ids)))
         states = await self._states(rows)
         rows = await self._read(app,"values.read",points=[r["point_id"] for r in rows],count=max(1,len(rows)))
-        await self.access.revalidate(principal)
         grouped=defaultdict(list)
         for row in rows:
             grouped[row["model_id"]].append(row)
