@@ -189,7 +189,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
             {onDuplicateToMachines && <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines?.(info)}>
               Duplicate to resources…
             </Button>}
-            {onDelete && <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!onDelete} title={onDelete ? undefined : "Permanent deletion unavailable"} onClick={() => onDelete?.(info)}>
+            {onDelete && <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => onDelete(info)}>
               Delete
             </Button>}
             {onEdit && <Button variant="primary" size="sm" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
