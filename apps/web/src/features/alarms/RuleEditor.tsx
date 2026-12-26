@@ -12,14 +12,12 @@ import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { SearchField } from '../../components/common/SearchPicker';
 import { listOutputs, type Output } from '../integrations/outputsApi';
 import { alarmGet, alarmWrite, alarmUrl, type AlarmKind, type AlarmSource, type Condition, type Page, type Rule, type Severity } from './alarmApi';
+import { alarmSourceLabels, alarmStateLabel, conditionLabels, severityLabels, transitionLabel } from './alarmLabels';
 import { conditionChoices, conditionDefaults, ruleInitial, rulePayload, type RuleInput } from './ruleModel';
 
 type Preview = { transitions: { transition: string; at: string }[]; state: string };
-const kinds: { value: AlarmKind; label: string }[] = [
-  { value: 'signal', label: 'Signal' }, { value: 'model_field', label: 'Model field' },
-  { value: 'connection', label: 'Connection' }, { value: 'edge', label: 'Edge' }, { value: 'system', label: 'System' },
-];
-const severities: Severity[] = ['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const kinds = Object.keys(alarmSourceLabels) as AlarmKind[];
+const severities = Object.keys(severityLabels) as Severity[];
 
 type RuleRevision = { revision: number; spec: RuleInput; actor: string; reason: string | null; occurred_at: string };
 function RuleRevisions({ id }: { id: string }) {
@@ -42,7 +40,7 @@ function RuleRevisions({ id }: { id: string }) {
     <ol className="divide-y divide-fx-border">{rows?.map(row => <li key={row.revision} className="py-2 text-xs">
       <strong>Revision {row.revision}</strong> · <time dateTime={row.occurred_at}>{formatTimestamp(row.occurred_at)} (local)</time>
       <p className="break-all text-fx-muted">Actor · {row.actor} · {row.reason || 'No reason recorded'}</p>
-      <p>{row.spec.condition} · {row.spec.severity} · {row.spec.enabled ? 'Enabled' : 'Disabled'}</p>
+      <p>{conditionLabels[row.spec.condition]} · {severityLabels[row.spec.severity]} · {row.spec.enabled ? 'Enabled' : 'Disabled'}</p>
     </li>)}</ol>
   </details>;
 }
@@ -134,7 +132,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
             const kind = e.target.value as AlarmKind;
             setSource(null); setQuery(''); setPages([null]);
             update({ source_kind: kind, source_id: '', ...conditionDefaults(conditionChoices(kind)[0]) });
-          }}>{kinds.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</Select>
+          }}>{kinds.map(kind => <option key={kind} value={kind}>{alarmSourceLabels[kind]}</option>)}</Select>
         </label>
         <SearchField label="Search alarm sources" placeholder="Name or path" value={query} onChange={value => { setQuery(value); setPages([null]); }} />
         {sourceError && <InlineNotice className="my-2">{sourceError}</InlineNotice>}
@@ -160,7 +158,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
       </fieldset>
       <label className="text-xs block font-semibold">Condition
         <Select className="mt-1" value={draft.condition} onChange={e => changeCondition(e.target.value as Condition)}>
-          {options.map(option => <option key={option}>{option}</option>)}
+          {options.map(option => <option key={option} value={option}>{conditionLabels[option]}</option>)}
         </Select>
       </label>
       {numeric && <div className="grid gap-3 sm:grid-cols-2">
@@ -189,7 +187,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
             onChange={e => update({ [field]: Number(e.target.value) })} />
         </label>)}
         <label className="text-xs">Severity<Select className="mt-1" value={draft.severity} onChange={e => update({ severity: e.target.value as Severity })}>
-          {severities.map(value => <option key={value}>{value}</option>)}
+          {severities.map(value => <option key={value} value={value}>{severityLabels[value]}</option>)}
         </Select></label>
         <label className="text-xs">Group<TextInput className="mt-1" value={draft.group} onChange={e => update({ group: e.target.value })} /></label>
         <label className="text-xs">Group display<Select className="mt-1" value={draft.group_mode}
@@ -215,7 +213,14 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
         <p>Enter test samples as JSON with at, value, quality and freshness.</p>
         <textarea aria-label="Preview samples (JSON)" className="fx-input min-h-24 py-2 font-mono" value={samples} onChange={e => { setSamples(e.target.value); setPreview(null); }} />
         <Button icon={<Play size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={busy} onClick={() => void previewRule()}>Run preview</Button>
-        {preview && <pre className="overflow-auto text-xs">{JSON.stringify(preview, null, 2)}</pre>}
+        {preview && <div className="space-y-2 text-[13px]" role="status">
+          <p>Final state · <strong>{alarmStateLabel(preview.state)}</strong></p>
+          {preview.transitions.length ? <ol className="divide-y divide-fx-border">
+            {preview.transitions.map((row, index) => <li key={index} className="py-1">
+              {transitionLabel(row.transition)} · <time dateTime={row.at}>{formatTimestamp(row.at)} (local)</time>
+            </li>)}
+          </ol> : <p className="text-fx-muted">No transitions in these samples.</p>}
+        </div>}
       </fieldset>
       {error && !confirm && <InlineNotice className="my-2">{error}</InlineNotice>}
       <div className="flex flex-wrap gap-2">
@@ -228,7 +233,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
     </div>
     {confirm && <ConfirmDialog isOpen title="Save alarm rule?" message="Changing an active rule may close its incidents administratively."
       confirmLabel="Save rule" error={error || null} onConfirm={save} onCancel={() => { setConfirm(false); setError(''); }}>
-      <p>{draft.name} · {draft.condition} · {draft.severity}</p>
+      <p>{draft.name} · {conditionLabels[draft.condition]} · {severityLabels[draft.severity]}</p>
       {rule && <label className="text-xs block mt-2">Change reason<TextInput className="mt-1" maxLength={500} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
     </ConfirmDialog>}
     {discard && <ConfirmDialog isOpen title="Discard rule edits?" message="Unsaved changes will be lost."

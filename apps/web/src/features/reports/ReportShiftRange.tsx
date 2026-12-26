@@ -1,3 +1,4 @@
+import { issueLabel } from './reportLabels';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { Button } from '../../components/common/Button';
@@ -81,7 +82,7 @@ export function ShiftRangeInputs({ shiftId, onRange }: { shiftId: string; onRang
     }} /></label>
     <Button size="sm" variant="outline" disabled={!shift || !date || busy} onClick={() => void load()}>Show shift windows</Button>
     {error && <InlineNotice>{error}</InlineNotice>}
-    {preview?.issues.map((issue, i) => <p key={i} className="text-xs text-amber-800">{issue}</p>)}
+    {preview?.issues.map((issue, i) => <p key={i} className="text-xs text-amber-800">{issueLabel(issue)}</p>)}
     {preview?.windows.map((window, i) => <button type="button" key={i} className="block w-full rounded border p-2 text-left text-xs"
       aria-pressed={selected === window.range.from} onClick={() => { setSelected(window.range.from); callback.current(window.range); }}>{window.name} · {window.production_date} · <RangeText range={window.range} /> · Select</button>)}
   </fieldset>;

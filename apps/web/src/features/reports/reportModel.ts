@@ -1,4 +1,4 @@
-import type { ReportBlock, ReportSource, Scope, SourceBinding, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
+import type { Coverage, SourceKind, ReportBlock, ReportSource, Scope, SourceBinding, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
 
 export const emptyScope = (): Scope => ({ origin_ids: [], factory_ids: [], area_ids: [], line_ids: [], equipment_ids: [], model_ids: [] });
 export const blockKinds: ReportBlock['kind'][] = ['header', 'text', 'kpi', 'trend', 'bar', 'table', 'alarm_table', 'footer'];
@@ -77,7 +77,7 @@ export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSource
       if (block.kind === 'kpi' && block.calculation === 'ratio') {
         if (block.bindings.length !== 2) return 'A ratio requires exactly two ordered sources.';
         if (block.bindings.some(b => b.method !== 'integral' && b.method !== 'counter_delta'))
-          return 'Ratio inputs must use integral or counter_delta over the same report window.';
+          return 'Ratio inputs must use integral or counter change over the same report window.';
       }
       for (const binding of block.bindings) {
         if (block.kind === 'alarm_table' && binding.kind !== 'alarm_journal') return 'Alarm tables require an alarm journal source.';
@@ -146,7 +146,7 @@ export function mappingAdvice(source: ReportSource, title: string): { method: So
   if (['kw','mw','w','t/h','kg/h','m3/h','m³/h'].includes(unit))
     return { method: 'integral', note: 'Integrate the rate over time. Confirm unit, interpolation and maximum gap.' };
   if (['kwh','mwh','wh','t','kg','ton'].includes(unit))
-    return { method: 'counter_delta', note: 'Use counter delta only if this is a cumulative counter. For batch quantities, select batch_sum with verified batch IDs.' };
+    return { method: 'counter_delta', note: 'Use counter delta only if this is a cumulative counter. For batch quantities, select Batch total with verified batch IDs.' };
   return { method: suggestedMethod(source), note: 'Confirm the method and units for this source.' };
 }
 
@@ -157,4 +157,22 @@ export function displayedRange(rows: Record<string, unknown>[]) {
   const identities = new Set(rows.filter(row => row.metric === 'observation').map(row =>
     JSON.stringify([row.source_id, row.origin_id, row.unit])));
   return values.length && identities.size === 1 ? { min: Math.min(...values), max: Math.max(...values), count: values.length } : null;
+}
+
+export function coverageFields(c: Coverage, kinds: SourceKind[]) {
+  if (!c.required_sources) return [];
+  const fields = [['Valid sources', c.valid_sources + ' / ' + c.required_sources]];
+  const samples = kinds.some(kind => kind === 'signal' || kind === 'model_field');
+  const minutes = kinds.includes('operational_metric');
+  const journal = kinds.includes('alarm_journal');
+  // Only like units can be combined. A journal's incidents are independent of sample cadence.
+  if (!journal && samples !== minutes) {
+    fields.push([samples ? 'Valid samples' : 'Measured minutes',
+      c.valid_samples + ' / ' + (c.expected_samples ?? 'Unknown')]);
+  }
+  if (samples || minutes || !kinds.length) {
+    fields.push(['Time coverage', c.time_fraction == null ? 'Unknown' : (100 * c.time_fraction).toFixed(1) + '%']);
+    fields.push(['Longest gap', c.longest_gap_ms == null ? 'Unknown' : c.longest_gap_ms + ' ms']);
+  }
+  return fields;
 }

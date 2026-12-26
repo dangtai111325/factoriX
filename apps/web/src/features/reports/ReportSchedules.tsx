@@ -1,3 +1,4 @@
+import { frequencyLabels, issueLabel } from './reportLabels';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
@@ -47,7 +48,7 @@ function ScheduleEditor({ existing, info, onSave, onCancel }: {
       <label>Name<input className="fx-input mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
       <label>Timezone (IANA)<input className="fx-input mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
       <label>Frequency<select className="fx-input mt-1" value={draft.frequency} onChange={e => patch({ frequency: e.target.value as ScheduleDraft['frequency'] })}>
-        {['manual', 'daily', 'weekly', 'monthly', 'shift'].map(f => <option key={f}>{f}</option>)}</select></label>
+        {(Object.keys(frequencyLabels) as ScheduleDraft['frequency'][]).map(f => <option key={f} value={f}>{frequencyLabels[f]}</option>)}</select></label>
       {draft.frequency !== 'manual' && draft.frequency !== 'shift' && <label>Local time<input type="time" className="fx-input mt-1" value={draft.local_time} onChange={e => patch({ local_time: e.target.value })} /></label>}
       {draft.frequency === 'monthly' && <label>Day of month<input type="number" min={1} max={31} className="fx-input mt-1" value={draft.month_day ?? ''} onChange={e => patch({ month_day: e.target.value ? Number(e.target.value) : null })} /></label>}
       {draft.frequency === 'shift' && <label>Shift<select className="fx-input mt-1" value={draft.shift_id || ''} onChange={e => patch({ shift_id: e.target.value || null })}>
@@ -71,7 +72,7 @@ function ScheduleEditor({ existing, info, onSave, onCancel }: {
     {error && <InlineNotice>{error}</InlineNotice>}
     {preview && <div className="rounded border border-fx-border p-2"><strong>Next runs</strong>
       {preview.next.map(n => <p key={n.scheduled_at}>{displayUtc(n.scheduled_at)} · <RangeText range={n.range} /></p>)}
-      {preview.issues.map((issue, i) => <p key={i}>{issue}</p>)}</div>}
+      {preview.issues.map((issue, i) => <p key={i}>{issueLabel(issue)}</p>)}</div>}
     <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => void submit(true)}>Preview next runs</Button>
       <Button disabled={busy || !info.capabilities.includes('reports.schedule')} onClick={() => void submit(false)}>Save schedule</Button>
       <Button variant="ghost" onClick={onCancel}>Cancel</Button></div>
@@ -103,7 +104,7 @@ function ShiftEditor({ existing, onSave, onCancel }: { existing?: Shift; onSave:
         <option value="">All factories</option>{draft.factory_id && !factories.some(r => r.id === draft.factory_id) && <option value={draft.factory_id}>{draft.factory_id}</option>}
         {factories.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label></div>
     {draft.periods.map((period, i) => <div key={i} className="grid gap-2 rounded border border-fx-border p-2 sm:grid-cols-4">
-      {(['name', 'start_local', 'end_local'] as const).map(field => <label key={field}>{field.replace('_', ' ')}
+      {(['name', 'start_local', 'end_local'] as const).map(field => <label key={field}>{field === 'name' ? 'Name' : field === 'start_local' ? 'Start (local)' : 'End (local)'}
         <input type={field === 'name' ? 'text' : 'time'} className="fx-input mt-1" value={period[field]}
           onChange={e => patch({ periods: draft.periods.map((p, n) => n === i ? { ...p, [field]: e.target.value } : p) })} /></label>)}
       <Button size="sm" variant="ghost" onClick={() => patch({ periods: draft.periods.filter((_, n) => n !== i) })}>Remove</Button>
@@ -112,7 +113,7 @@ function ShiftEditor({ existing, onSave, onCancel }: { existing?: Shift; onSave:
     <label className="block">Production date<input type="date" className="fx-input mt-1" value={date} onChange={e => { setDate(e.target.value); setPreview(null); }} /></label>
     {error && <InlineNotice>{error}</InlineNotice>}
     {preview && <div><strong>Production windows</strong>{preview.windows.map((w, i) => <p key={i}>{w.name} · {w.production_date} · <RangeText range={w.range} /></p>)}
-      {preview.issues.map((issue, i) => <p key={i}>{issue}</p>)}</div>}
+      {preview.issues.map((issue, i) => <p key={i}>{issueLabel(issue)}</p>)}</div>}
     <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy || !date} onClick={() => void submit(true)}>Preview windows</Button>
       <Button disabled={busy} onClick={() => void submit(false)}>Save shifts</Button><Button variant="ghost" onClick={onCancel}>Cancel</Button></div>
   </div></Card>;
@@ -153,7 +154,7 @@ export function ReportSchedules({ info }: { info: ReportInfo }) {
       {(tab === 'schedules' ? schedules.loading : shifts.loading) && <p role="status">Loading…</p>}
       {page && !page.items.length && <p>No {tab} configured.</p>}
       {tab === 'schedules' ? schedules.page?.items.map(s => <div key={s.id} className="space-y-1 border-b border-fx-border py-2">
-        <strong>{s.name}</strong> · {s.enabled ? 'Enabled' : 'Paused'} · {s.frequency}
+        <strong>{s.name}</strong> · {s.enabled ? 'Enabled' : 'Paused'} · {frequencyLabels[s.frequency]}
         <p className="text-xs text-fx-muted">{s.timezone} · Next {displayUtc(s.next_run_at)} · Last success {displayUtc(s.last_success_at)} · r{s.revision}</p>
         {s.can_edit && canManage && <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setEditing(s)}>Edit</Button>
           {s.frequency !== 'manual' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void toggle(s)}>{s.enabled ? 'Pause' : 'Resume'}</Button>}</div>}

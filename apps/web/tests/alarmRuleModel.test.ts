@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { alarmSourceLabels, alarmStateLabel, conditionLabels, qualityLabel, severityLabels, transitionLabel } from '../src/features/alarms/alarmLabels';
 import { conditionChoices, conditionDefaults, ruleInitial, rulePayload } from '../src/features/alarms/ruleModel';
 
 test('alarm conditions follow the selected source type', () => {
@@ -32,4 +33,20 @@ test('changing source submits the visible Boolean choice and enforces server lim
   assert.throws(() => rulePayload({ ...draft, group: 'a'.repeat(101) }));
   assert.throws(() => rulePayload({ ...draft, destination_ids: ['a', 'a'] }));
   assert.throws(() => rulePayload({ ...draft, condition: 'STATE', threshold: 'a'.repeat(129) }));
+});
+
+
+test('alarm display labels are contextual and do not change wire values', () => {
+  const rule = rulePayload({ ...ruleInitial(), name: 'My_ALARM_name', source_id: 'point',
+    source_kind: 'model_field', condition: 'MODEL_INVALID' });
+  assert.equal(conditionLabels[rule.condition], 'Invalid model field');
+  assert.equal(conditionLabels.BAD_QUALITY, 'Bad or uncertain quality');
+  assert.equal(alarmSourceLabels[rule.source_kind], 'Model field');
+  assert.equal(severityLabels[rule.severity], 'Medium');
+  assert.equal(alarmStateLabel('ACTIVATE_PENDING'), 'Pending activation');
+  assert.equal(transitionLabel('ADMIN_CLOSE'), 'Closed by administrator');
+  assert.equal(qualityLabel('NO_DATA'), 'No data');
+  assert.equal(qualityLabel('PARTIAL'), 'Partial');
+  assert.equal(rule.condition, 'MODEL_INVALID');
+  assert.equal(rule.name, 'My_ALARM_name');
 });

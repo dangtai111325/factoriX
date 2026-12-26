@@ -2,6 +2,7 @@ import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { alarmStateLabel, severityLabels } from './alarmLabels';
 import { alarmGet, type Counts, type Incident, type Page } from './alarmApi';
 
 export function AlarmBell() {
@@ -49,7 +50,7 @@ export function AlarmBell() {
       {items?.length === 0 && <p className="p-3 text-xs text-fx-muted">No alarms need action.</p>}
       <ul className="max-h-72 overflow-auto divide-y divide-fx-border">
         {items?.map(item => <li key={item.id} className="p-3 text-[13px]">
-          <strong>{item.rule_name}</strong><p className="text-xs text-fx-muted">{item.severity} · {item.state} · {item.source_label}</p>
+          <strong>{item.rule_name}</strong><p className="text-xs text-fx-muted">{severityLabels[item.severity]} · {alarmStateLabel(item.state)} · {item.source_label}</p>
         </li>)}
       </ul>
     </div>}

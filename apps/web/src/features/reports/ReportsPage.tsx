@@ -9,6 +9,7 @@ import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
 import { ReportBuilder, ScopeEditor } from './ReportBuilder';
+import { issueLabel, stateLabels } from './reportLabels';
 import { ReportSchedules } from './ReportSchedules';
 import { downloadReport, generateReport, reportError, reportUrl, reportWrite, useReportAccess } from './reportApi';
 import { displayUtc, scopeIsNarrower, templateLabels } from './reportModel';
@@ -133,14 +134,14 @@ function Runs({ info }: { info: ReportInfo }) {
     <div className="space-y-3 text-[13px]">
       <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,24rem)_12rem]"><SearchField label="Search reports" placeholder="Report name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
         <label className="text-xs">State<select className="fx-input mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
-          <option value="">All states</option>{['QUEUED', 'GENERATING', 'COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].map(s => <option key={s}>{s}</option>)}</select></label></div>
+          <option value="">All states</option>{(Object.keys(stateLabels) as ReportRun['state'][]).map(s => <option key={s} value={s}>{stateLabels[s]}</option>)}</select></label></div>
       {(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}{notice && <InlineNotice tone="success">{notice}</InlineNotice>}
       {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}{page && !page.items.length && <p className="py-5 text-center text-fx-muted">No generated reports match.</p>}
       {selected && <div className="space-y-2 rounded-card border border-fx-border p-3">
         <div className="flex justify-between"><strong>{selected.template_name} · v{selected.version}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
         <p className="break-all font-mono text-xs text-fx-muted">{selected.id} · template revision {selected.template_revision}</p><RangeText range={selected.range} />
         {selected.coverage && <p>Coverage · {selected.coverage.valid_sources}/{selected.coverage.required_sources} sources · {selected.coverage.time_fraction === null ? 'Time coverage unknown' : Math.round(selected.coverage.time_fraction * 100) + '%'}</p>}
-        {selected.issues.map((issue, i) => <p key={i}>{issue.code} · {issue.message}</p>)}
+        {selected.issues.map((issue, i) => <p key={i}>{issueLabel(issue.code)} · {issue.message}</p>)}
         {selected.previous_run_id && <p className="break-all">Previous run · {selected.previous_run_id}</p>}
         {selected.artifacts.map(a => <p key={a.format} className="break-all font-mono text-xs text-fx-muted">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 {a.sha256}</p>)}
       </div>}
@@ -148,7 +149,7 @@ function Runs({ info }: { info: ReportInfo }) {
           columns={[
             { key: 'title', label: 'Report', className: 'max-w-sm [overflow-wrap:anywhere]', render: run => <><strong className="font-semibold text-fx-ink">{run.template_name}</strong><p className="text-xs text-fx-muted">v{run.version} · {displayUtc(run.created_at)}</p></> },
             { key: 'range', label: 'Range', className: 'whitespace-nowrap text-xs tabular-nums', render: run => <RangeText range={run.range} /> },
-            { key: 'state', label: 'State', render: run => <Badge variant={run.state === 'FAILED' ? 'error' : run.state === 'PARTIAL' ? 'warning' : run.state === 'COMPLETED' ? 'good' : 'neutral'}>{run.state}</Badge> },
+            { key: 'state', label: 'State', render: run => <Badge variant={run.state === 'FAILED' ? 'error' : run.state === 'PARTIAL' ? 'warning' : run.state === 'COMPLETED' ? 'good' : 'neutral'}>{stateLabels[run.state]}</Badge> },
             { key: 'actions', label: 'Actions', render: run => <div className="flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => setSelected(run)}>Details</Button>
             {run.can_download && info.capabilities.includes('reports.download') && run.artifacts.filter(a => a.available).map(a =>

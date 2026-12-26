@@ -16,10 +16,11 @@ import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { SearchField } from '../../components/common/SearchPicker';
 import { serverNowMs } from '../../lib/serverClock';
 import { alarmGet, alarmUrl, alarmWrite, useAlarmAccess, type Incident, type Page, type Rule, type Severity, type Transition } from './alarmApi';
+import { alarmSourceLabels, alarmStateLabel, conditionLabels, qualityLabel, severityLabels, transitionLabel } from './alarmLabels';
 import { RuleEditor } from './RuleEditor';
 import { ruleInitial, rulePayload } from './ruleModel';
 
-const severities: Severity[] = ['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const severities = Object.keys(severityLabels) as Severity[];
 const severityStyle: Record<Severity, BadgeVariant> = { INFO: 'info', LOW: 'neutral', MEDIUM: 'warning', HIGH: 'error', CRITICAL: 'error' };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -86,12 +87,12 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
     {!item && !error && <RemoteLoadingState subject="incident" className="!py-5" />}
     {item && <div className="space-y-3 text-[13px] text-fx-body">
       <h3 className="font-bold">{item.rule_name}</h3>
-      <div className="flex flex-wrap gap-2"><Badge variant={severityStyle[item.severity]}>{item.severity}</Badge>
-        <Badge>{item.state}</Badge>{item.link_state && <Badge variant="info">{item.link_state}</Badge>}</div>
+      <div className="flex flex-wrap gap-2"><Badge variant={severityStyle[item.severity]}>{severityLabels[item.severity]}</Badge>
+        <Badge>{alarmStateLabel(item.state)}</Badge>{item.link_state && <Badge variant="info">{alarmStateLabel(item.link_state)}</Badge>}</div>
       <dl className="grid gap-2 sm:grid-cols-2">
         {[
           ['Source', item.source_label + ' · ' + item.source_id], ['Origin', item.origin_id], ['Incident', item.id],
-          ['Rule revision', item.rule_revision], ['Condition', item.condition], ['Value / quality', JSON.stringify(item.value) + ' · ' + item.quality],
+          ['Rule revision', item.rule_revision], ['Condition', conditionLabels[item.condition]], ['Value / quality', JSON.stringify(item.value) + ' · ' + qualityLabel(item.quality)],
           ['Activated', time(item.activated_at)], ['Cleared', time(item.cleared_at)], ['Acknowledged', time(item.acked_at) + ' · ' + (item.ack_by || '—')],
         ].map(([label, value]) => <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
@@ -110,7 +111,7 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
       {history.error && <InlineNotice className="my-2">{history.error}</InlineNotice>}
       {history.loading && <RemoteLoadingState subject="timeline" className="!py-5" />}
       <ol className="divide-y divide-fx-border">{history.page?.items.map(row => <li key={row.id} className="py-2">
-        <strong>{row.transition}</strong> · {time(row.occurred_at)}
+        <strong>{transitionLabel(row.transition)}</strong> · {time(row.occurred_at)}
         <p className="text-xs text-fx-muted">Received {time(row.received_at)} · {row.actor || 'System'} · sequence {row.sequence}</p>
         {row.note && <p>{row.note}</p>}
       </li>)}</ol>
@@ -147,10 +148,10 @@ function Incidents() {
     return <li key={item.id} className="grid min-w-0 gap-2 border-b border-fx-border px-3 py-2.5 text-[13px] sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)]">
       <div className="min-w-0">
         <button type="button" className="break-words text-left font-bold text-[#1D63BD] hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
-        <p className="break-words text-xs text-fx-muted">{item.source_label} · {item.condition} · {JSON.stringify(item.value)} · {item.quality}</p>
-        <p className="mt-1 break-all text-xs text-fx-muted">Owner {item.origin_id} · {item.link_state || 'Unknown link state'}</p>
+        <p className="break-words text-xs text-fx-muted">{item.source_label} · {conditionLabels[item.condition]} · {JSON.stringify(item.value)} · {qualityLabel(item.quality)}</p>
+        <p className="mt-1 break-all text-xs text-fx-muted">Owner {item.origin_id} · {item.link_state ? alarmStateLabel(item.link_state) : 'Unknown link state'}</p>
       </div>
-      <div><div className="flex flex-wrap gap-1"><Badge variant={severityStyle[item.severity]}>{item.severity}</Badge><Badge>{item.state}</Badge></div>
+      <div><div className="flex flex-wrap gap-1"><Badge variant={severityStyle[item.severity]}>{severityLabels[item.severity]}</Badge><Badge>{alarmStateLabel(item.state)}</Badge></div>
         <p className="mt-1 text-xs text-fx-muted">{item.acked_at ? 'Acknowledged' : 'Unacknowledged'}</p>
       </div>
       <div className="tabular-nums"><time dateTime={item.activated_at}>{time(item.activated_at)}</time>
@@ -165,7 +166,7 @@ function Incidents() {
           <option value="active">Active</option><option value="needs_action">Needs action</option><option value="all">All</option>
         </Select></label>
         <label className="text-xs font-semibold">Severity<Select className="mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
-          <option value="">All severities</option>{severities.map(s => <option key={s}>{s}</option>)}
+          <option value="">All severities</option>{severities.map(s => <option key={s} value={s}>{severityLabels[s]}</option>)}
         </Select></label>
         <label className="text-xs font-semibold">Origin ID<TextInput className="mt-1" value={origin} placeholder="All origins" onChange={e => { setOrigin(e.target.value); resetPage(); }} /></label>
         <div><span className="text-xs font-semibold">Search</span><SearchField label="Search alarms" placeholder="Rule or source" value={query}
@@ -211,7 +212,7 @@ function History() {
       {loading && <RemoteLoadingState subject="history" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
       {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No transitions match this incident filter.</p>}
       {!!page?.items.length && <DataTable label="Alarm history" minWidth={720} rows={page.items} rowKey={row => row.id} columns={[
-        { key: 'transition', label: 'Transition', render: row => <><Badge>{row.transition}</Badge><p className="mt-1 break-words text-xs text-fx-muted">{row.note}</p></> },
+        { key: 'transition', label: 'Transition', render: row => <><Badge>{transitionLabel(row.transition)}</Badge><p className="mt-1 break-words text-xs text-fx-muted">{row.note}</p></> },
         { key: 'times', label: 'Occurred / received (local)', render: row => <div className="tabular-nums"><time dateTime={row.occurred_at}>{time(row.occurred_at)}</time><p className="text-xs text-fx-muted">{time(row.received_at)}</p></div> },
         { key: 'actor', label: 'Actor / origin', render: row => <div className="max-w-56 break-all">{row.actor || 'System'}<p className="text-xs text-fx-muted">{row.origin_id}</p></div> },
         { key: 'sequence', label: 'Sequence', className: 'text-right tabular-nums', render: row => row.sequence },
@@ -248,9 +249,9 @@ function Rules({ canManage }: { canManage: boolean }) {
     {loading && <RemoteLoadingState subject="rules" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
     {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No rules match this search.</p>}
     {!!page?.items.length && <DataTable label="Alarm rules" minWidth={560} rows={page.items} rowKey={rule => rule.id} columns={[
-      { key: 'name', label: 'Rule / source', render: rule => <div className="max-w-xs break-all"><strong>{rule.name}</strong><p className="text-xs text-fx-muted">{rule.source_kind} · {rule.source_id}</p></div> },
-      { key: 'condition', label: 'Condition', render: rule => <>{rule.condition}<p className="text-xs text-fx-muted">Revision {rule.revision}</p></> },
-      { key: 'severity', label: 'Severity', render: rule => <Badge variant={severityStyle[rule.severity]}>{rule.severity}</Badge> },
+      { key: 'name', label: 'Rule / source', render: rule => <div className="max-w-xs break-all"><strong>{rule.name}</strong><p className="text-xs text-fx-muted">{alarmSourceLabels[rule.source_kind]} · {rule.source_id}</p></div> },
+      { key: 'condition', label: 'Condition', render: rule => <>{conditionLabels[rule.condition]}<p className="text-xs text-fx-muted">Revision {rule.revision}</p></> },
+      { key: 'severity', label: 'Severity', render: rule => <Badge variant={severityStyle[rule.severity]}>{severityLabels[rule.severity]}</Badge> },
       { key: 'state', label: 'State', render: rule => <Badge>{rule.read_only ? 'Mirrored' : rule.enabled ? 'Enabled' : 'Disabled'}</Badge> },
       ...(canManage ? [{ key: 'actions', label: 'Actions', render: (rule: Rule) => !rule.read_only && <div className="flex flex-wrap gap-1">
         <Button size="sm" variant="outline" icon={<Pencil size={14} />} onClick={() => setEditing(rule)}>Edit</Button>

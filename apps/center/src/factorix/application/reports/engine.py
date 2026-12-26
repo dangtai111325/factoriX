@@ -367,10 +367,14 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
         ):
             (x, a), (y, b) = evidence
             value, intervals = ratio(a, b, x.method, y.method)
-            fraction, gap = coverage(intervals, period)
-            combined.update(time_fraction=fraction, longest_gap_ms=gap)
-            if gap:
-                issues.append(issue(block, None, "PARTIAL_COVERAGE"))
+            # Unknown validity policy stays unknown; counter deltas may also
+            # require stricter boundaries than the raw source overlap.
+            if common is not None:
+                common = common_spans([intervals])
+                fraction, gap = coverage(common, period)
+                combined.update(time_fraction=fraction, longest_gap_ms=gap)
+                if gap:
+                    issues.append(issue(block, None, "PARTIAL_COVERAGE"))
             if value is not None:
                 rows = [
                     row_for(

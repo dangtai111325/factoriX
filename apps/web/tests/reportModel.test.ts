@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindSource, displayedRange, displayUtc, emptyScope, mappingAdvice, makeBlock, moveItem, scopeIsNarrower, templateSkeleton, utcRange, validateTemplate } from '../src/features/reports/reportModel';
+import { coverageFields, bindSource, displayedRange, displayUtc, emptyScope, mappingAdvice, makeBlock, moveItem, scopeIsNarrower, templateSkeleton, utcRange, validateTemplate } from '../src/features/reports/reportModel';
+import { blockLabels, methodLabels, metricLabel, qualityPolicyLabels, sourceLabels } from '../src/features/reports/reportLabels';
 import type { ReportSource } from '../src/features/reports/reportTypes';
 
 const source: ReportSource = { id: 'point', kind: 'signal', origin_id: 'origin', label: 'Power', path: '/power',
@@ -85,4 +86,38 @@ test('fixed sources outside selected origins are rejected before preview', () =>
   draft.name = 'Production'; draft.scope.origin_ids = ['other'];
   for (const block of draft.blocks) if ('bindings' in block) block.bindings = [bindSource(source)];
   assert.match(validateTemplate(draft) || '', /outside/);
+});
+
+
+test('journal coverage does not present events as missing samples', () => {
+  const coverage = { valid_sources: 1, required_sources: 1, valid_samples: 0, expected_samples: null,
+    time_fraction: null, longest_gap_ms: null };
+  assert.deepEqual(coverageFields(coverage, ['alarm_journal']), [['Valid sources', '1 / 1']]);
+  assert.deepEqual(coverageFields({ ...coverage, required_sources: 0 }, []), []);
+  const signal = Object.fromEntries(coverageFields(coverage, ['signal']));
+  assert.equal(signal['Valid samples'], '0 / Unknown');
+  assert.equal(signal['Time coverage'], 'Unknown');
+  assert.equal(signal['Longest gap'], 'Unknown');
+  const mixed = Object.fromEntries(coverageFields(coverage, ['signal', 'operational_metric']));
+  assert.equal(mixed['Valid samples'], undefined);
+  assert.equal(mixed['Measured minutes'], undefined);
+  assert.equal(mixed['Time coverage'], 'Unknown');
+  const metrics = Object.fromEntries(coverageFields({ ...coverage, valid_samples: 12, expected_samples: 15,
+    time_fraction: 0.8, longest_gap_ms: 180000 }, ['operational_metric']));
+  assert.equal(metrics['Measured minutes'], '12 / 15');
+  assert.equal(metrics['Time coverage'], '80.0%');
+  assert.equal(metrics['Longest gap'], '180000 ms');
+});
+
+test('report display labels preserve API method, source and user text', () => {
+  const binding = bindSource({ ...source, kind: 'alarm_journal', label: 'My_ALARM_name' });
+  assert.equal(methodLabels[binding.method], 'Alarm summary');
+  assert.equal(sourceLabels[binding.kind], 'Alarm journal');
+  assert.equal(blockLabels.alarm_table, 'Alarm table');
+  assert.equal(qualityPolicyLabels[binding.quality_policy], 'Valid only');
+  assert.equal(metricLabel('active_duration'), 'Active duration');
+  assert.equal(metricLabel('mqtt.attempt.p95_upper_ms'), 'MQTT · Attempt · P95 upper bound');
+  assert.equal(binding.method, 'alarm_summary');
+  assert.equal(binding.kind, 'alarm_journal');
+  assert.equal(binding.quality_policy, 'valid_only');
 });

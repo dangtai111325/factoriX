@@ -12,6 +12,8 @@ import { useReportPage, PageControls, RangeInputs } from './reportUi';
 import { ReportPreviewPanel } from './ReportPreviewPanel';
 import { ShiftPicker, ShiftRangeInputs } from './ReportShiftRange';
 import { previewTemplate, reportError, reportUrl, saveTemplate } from './reportApi';
+import { severityLabels } from '../alarms/alarmLabels';
+import { blockLabels, interpolationLabels, methodLabels, modeLabels, qualityPolicyLabels, resetPolicyLabels, sourceLabels } from './reportLabels';
 import { bindSource, blockKinds, displayUtc, makeBlock, mappingAdvice, methodOptions, moveItem, templateLabels, templateSkeleton, validateTemplate } from './reportModel';
 import type { ReportBlock, ReportInfo, ReportPreview, ReportSource, ReportTemplate, Scope, SourceBinding, SourceKind, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
 
@@ -58,7 +60,7 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
   return <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
     <legend className="px-1 font-semibold">Select a source</legend>
     <label className="text-xs">Source type<select className="fx-input mt-1" value={kind} onChange={e => { setKind(e.target.value as SourceKind); setCursors([null]); }}>
-      {(['signal', 'model_field', 'alarm_journal', 'operational_metric'] as SourceKind[]).map(k => <option key={k} disabled={blockKind === 'alarm_table' && k !== 'alarm_journal'}>{k}</option>)}
+      {(['signal', 'model_field', 'alarm_journal', 'operational_metric'] as SourceKind[]).map(k => <option key={k} value={k} disabled={blockKind === 'alarm_table' && k !== 'alarm_journal'}>{sourceLabels[k]}</option>)}
     </select></label>
     <SearchField label="Search report sources" placeholder="Name or path" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
     {loading && <p role="status">Loading sources…</p>}{error && <InlineNotice>{error}</InlineNotice>}
@@ -66,10 +68,13 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
     <div className="max-h-48 overflow-auto divide-y divide-fx-border">{page?.items.map(source =>
       <button key={source.id} type="button" disabled={source.latest_only || ((source.kind === 'signal' || source.kind === 'model_field') && !source.history_modes.length)}
         className="block w-full p-2 text-left text-xs hover:bg-fx-bg-soft disabled:opacity-60" onClick={() => onSelect(source)}>
-        <strong>{source.label}</strong><span className="block text-fx-muted">{source.path} · {source.data_type} · {source.unit || 'No unit'} · {source.origin_id}</span>
-        <span className="block text-fx-muted">{source.latest_only ? 'Latest only · unavailable for historical reports. Choose a source with history.' : source.history_modes.join(', ') || 'No history mode'} · {displayUtc(source.available_from)} – {displayUtc(source.available_to)}</span>
+        <strong>{source.label}</strong><span className="block text-fx-muted">{source.path} · {sourceLabels[source.kind]} · {source.origin_id}</span>
+        {(source.kind === 'signal' || source.kind === 'model_field') && <span className="block text-fx-muted">
+          {source.data_type} · {source.unit || 'No unit'} · {source.latest_only ? 'Latest only · unavailable for historical reports. Choose a source with history.' : source.history_modes.map(mode => modeLabels[mode]).join(', ') || 'No history mode'}
+          {(source.available_from || source.available_to) && ' · ' + displayUtc(source.available_from) + ' – ' + displayUtc(source.available_to)}
+        </span>}
         {mappingAdvice(source, blockTitle) && <span className="block text-[#1D63BD]">Suggested · {mappingAdvice(source, blockTitle)?.note}</span>}
-        {source.expected_interval_ms !== null && <span className="block text-fx-muted">Expected interval · {source.expected_interval_ms} ms</span>}
+        {(source.kind === 'signal' || source.kind === 'model_field') && source.expected_interval_ms !== null && <span className="block text-fx-muted">Expected interval · {source.expected_interval_ms} ms</span>}
       </button>)}</div>
     <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
     <Button size="sm" variant="outline" onClick={onClose}>Close source picker</Button>
@@ -77,25 +82,26 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
 }
 function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; source?: ReportSource; onChange: (binding: SourceBinding) => void }) {
   const modes = source ? (source.latest_only ? [] : source.history_modes) : (binding.mode ? [binding.mode] : []);
-  const methods = binding.kind === 'alarm_journal' ? ['alarm_summary'] :
+  const methods: SourceBinding['method'][] = binding.kind === 'alarm_journal' ? ['alarm_summary'] :
     binding.kind === 'operational_metric' ? ['metric_summary', 'quality_summary'] : methodOptions.filter(m => !['alarm_summary', 'metric_summary'].includes(m));
   const patch = (p: Partial<SourceBinding>) => onChange({ ...binding, ...p });
   return <div className="grid gap-2 sm:grid-cols-2 text-xs">
     <label>Method<select className="fx-input mt-1" value={binding.method} onChange={e => patch({ method: e.target.value as SourceBinding['method'] })}>
-      {Array.from(new Set([...methods, binding.method])).map(m => <option key={m}>{m}</option>)}</select></label>
-    <label>History mode<select className="fx-input mt-1" value={binding.mode || ''} onChange={e => patch({ mode: (e.target.value || null) as SourceBinding['mode'] })}>
-      {!modes.length && <option value="">None</option>}{modes.map(m => <option key={m}>{m}</option>)}</select></label>
-    {(binding.kind === 'signal' || binding.kind === 'model_field') && <><label>Quality policy<select className="fx-input mt-1" value={binding.quality_policy} onChange={e => patch({ quality_policy: e.target.value as SourceBinding['quality_policy'] })}>
-      <option value="valid_only">Valid only</option><option value="include_uncertain">Include uncertain</option></select></label>
-    <label>Interpolation<select className="fx-input mt-1" value={binding.interpolation} onChange={e => patch({ interpolation: e.target.value as SourceBinding['interpolation'] })}>
-      {['none', 'step', 'linear'].map(m => <option key={m}>{m}</option>)}</select></label>
-    <label>Maximum gap (ms)<input type="number" min={1} className="fx-input mt-1" value={binding.max_gap_ms ?? ''} onChange={e => patch({ max_gap_ms: e.target.value ? Number(e.target.value) : null })} /></label>
-    <label>Reset policy<select className="fx-input mt-1" value={binding.reset_policy} onChange={e => patch({ reset_policy: e.target.value as SourceBinding['reset_policy'], rollover_value: null })}>
-      {['none', 'declared_reset', 'declared_rollover'].map(m => <option key={m}>{m}</option>)}</select></label>
-    {binding.reset_policy === 'declared_rollover' && <label>Rollover value<input type="number" step="any" min={0} className="fx-input mt-1"
-      value={binding.rollover_value ?? ''} onChange={e => patch({ rollover_value: e.target.value ? Number(e.target.value) : null })} /></label>}
+      {Array.from(new Set([...methods, binding.method])).map(m => <option key={m} value={m}>{methodLabels[m]}</option>)}</select></label>
+    {(binding.kind === 'signal' || binding.kind === 'model_field') && <>
+      <label>History mode<select className="fx-input mt-1" value={binding.mode || ''} onChange={e => patch({ mode: (e.target.value || null) as SourceBinding['mode'] })}>
+        {!modes.length && <option value="">None</option>}{modes.map(m => <option key={m} value={m}>{modeLabels[m]}</option>)}</select></label>
+      <label>Quality policy<select className="fx-input mt-1" value={binding.quality_policy} onChange={e => patch({ quality_policy: e.target.value as SourceBinding['quality_policy'] })}>
+        <option value="valid_only">{qualityPolicyLabels.valid_only}</option><option value="include_uncertain">{qualityPolicyLabels.include_uncertain}</option></select></label>
+      <label>Interpolation<select className="fx-input mt-1" value={binding.interpolation} onChange={e => patch({ interpolation: e.target.value as SourceBinding['interpolation'] })}>
+        {(Object.keys(interpolationLabels) as SourceBinding['interpolation'][]).map(m => <option key={m} value={m}>{interpolationLabels[m]}</option>)}</select></label>
+      <label>Maximum gap (ms)<input type="number" min={1} className="fx-input mt-1" value={binding.max_gap_ms ?? ''} onChange={e => patch({ max_gap_ms: e.target.value ? Number(e.target.value) : null })} /></label>
+      <label>Reset policy<select className="fx-input mt-1" value={binding.reset_policy} onChange={e => patch({ reset_policy: e.target.value as SourceBinding['reset_policy'], rollover_value: null })}>
+        {(Object.keys(resetPolicyLabels) as SourceBinding['reset_policy'][]).map(m => <option key={m} value={m}>{resetPolicyLabels[m]}</option>)}</select></label>
+      {binding.reset_policy === 'declared_rollover' && <label>Rollover value<input type="number" step="any" min={0} className="fx-input mt-1"
+        value={binding.rollover_value ?? ''} onChange={e => patch({ rollover_value: e.target.value ? Number(e.target.value) : null })} /></label>}
+      <p className="text-fx-muted">Unit · {binding.unit || 'None'} · revision {binding.schema_revision ?? '—'}</p>
     </>}
-    <p className="text-fx-muted">Unit · {binding.unit || 'None'} · revision {binding.schema_revision ?? '—'}</p>
   </div>;
 }
 function BlockEditor({ block, scope, templateKind, onChange }: {
@@ -122,8 +128,8 @@ function BlockEditor({ block, scope, templateKind, onChange }: {
     {block.kind === 'table' && <label className="block text-xs">Sort<select className="fx-input mt-1" value={block.sort}
       onChange={e => onChange({ ...block, sort: e.target.value as typeof block.sort })}><option value="time_desc">Newest first</option><option value="time_asc">Oldest first</option></select></label>}
     {block.kind === 'alarm_table' && <fieldset className="flex flex-wrap gap-2 text-xs"><legend>Severity (empty means all)</legend>
-      {['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(s => <label key={s}><input type="checkbox" checked={block.severity.includes(s)}
-        onChange={e => onChange({ ...block, severity: e.target.checked ? [...block.severity, s] : block.severity.filter(x => x !== s) })} /> {s}</label>)}</fieldset>}
+      {(Object.keys(severityLabels) as (keyof typeof severityLabels)[]).map(s => <label key={s}><input type="checkbox" checked={block.severity.includes(s)}
+        onChange={e => onChange({ ...block, severity: e.target.checked ? [...block.severity, s] : block.severity.filter(x => x !== s) })} /> {severityLabels[s]}</label>)}</fieldset>}
     {'bindings' in block && <>
       {block.bindings.map((binding, i) => <div key={binding.source_id + ':' + i} className="space-y-2 rounded-card border border-fx-border p-2">
         <div className="flex flex-wrap items-center gap-2 text-xs"><strong className="break-all">{block.kind === 'kpi' && block.calculation === 'ratio' ? (i === 0 ? 'Numerator' : i === 1 ? 'Denominator' : 'Extra input') : i + 1}. {sources[binding.source_id]?.label || binding.source_id}</strong>
@@ -237,7 +243,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
       <ScopeEditor scope={draft.scope} onChange={scope => update({ scope })} />
       <fieldset className="space-y-2"><legend className="font-semibold">Report blocks</legend>
         {draft.blocks.map((block, i) => <details key={block.id} className="rounded-card border border-fx-border p-3" open={undefined}>
-          <summary className="cursor-pointer font-semibold">{i + 1}. {block.title || block.kind} · {block.kind}</summary>
+          <summary className="cursor-pointer font-semibold">{i + 1}. {block.title && block.title + ' · '}{blockLabels[block.kind]}</summary>
           <div className="mt-2 space-y-2">
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" disabled={!i} onClick={() => update({ blocks: moveItem(draft.blocks, i, i - 1) })}>Up</Button>
@@ -252,7 +258,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
         </details>)}
         <div className="flex flex-wrap items-end gap-2">
           <label className="text-xs">Block type<select className="fx-input mt-1" value={addKind} onChange={e => setAddKind(e.target.value as ReportBlock['kind'])}>
-            {blockKinds.map(k => <option key={k}>{k}</option>)}</select></label>
+            {blockKinds.map(k => <option key={k} value={k}>{blockLabels[k]}</option>)}</select></label>
           <Button size="sm" variant="outline" disabled={draft.blocks.length >= info.limits.max_blocks} onClick={() => update({ blocks: [...draft.blocks, makeBlock(addKind)] })}>Add block</Button>
         </div>
       </fieldset>
