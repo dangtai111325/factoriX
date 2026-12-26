@@ -76,14 +76,23 @@ async def test_dispatch_only_starts_due_work_and_wakes_at_next_deadline(monkeypa
     assert second not in active
 
 
+@pytest.fixture
+def scheduler_session(monkeypatch):
+    # AsyncSession.begin() returns a context manager synchronously.
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = MagicMock()
+    monkeypatch.setattr(worker, "session_factory", lambda: factory)
+    purge = AsyncMock()
+    monkeypatch.setattr(worker, "_purge", purge)
+    yield
+    purge.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("during_dispatch", [True, False])
-async def test_completed_attempt_wakes_scheduler_even_when_completion_races_dispatch(monkeypatch, during_dispatch):
+async def test_completed_attempt_wakes_scheduler_even_when_completion_races_dispatch(monkeypatch, during_dispatch, scheduler_session):
     changed, dispatched, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
     output_id = uuid4()
-    factory = MagicMock()
-    monkeypatch.setattr(worker, "session_factory", lambda: factory)
-    monkeypatch.setattr(worker, "_purge", AsyncMock())
     monkeypatch.setattr(worker, "_POLL_SECONDS", 10)
 
     async def work(oid, _factory):
@@ -120,12 +129,9 @@ async def test_completed_attempt_wakes_scheduler_even_when_completion_races_disp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [True, False])
-async def test_no_progress_does_not_spin_scheduler(monkeypatch, failed):
+async def test_no_progress_does_not_spin_scheduler(monkeypatch, failed, scheduler_session):
     output_id = uuid4()
     attempted = asyncio.Event()
-    factory = MagicMock()
-    monkeypatch.setattr(worker, "session_factory", lambda: factory)
-    monkeypatch.setattr(worker, "_purge", AsyncMock())
     monkeypatch.setattr(worker, "_POLL_SECONDS", 10)
 
     async def work(oid, _factory):
@@ -152,13 +158,11 @@ async def test_no_progress_does_not_spin_scheduler(monkeypatch, failed):
 
 
 @pytest.mark.asyncio
-async def test_scheduler_failure_preserves_backoff(monkeypatch):
-    factory = MagicMock()
-    monkeypatch.setattr(worker, "session_factory", lambda: factory)
-    monkeypatch.setattr(worker, "_purge", AsyncMock())
+async def test_scheduler_failure_preserves_backoff(monkeypatch, scheduler_session):
     monkeypatch.setattr(worker, "_dispatch", AsyncMock(side_effect=RuntimeError("fixture scheduler error")))
     backoff = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr(worker.asyncio, "sleep", backoff)
     with pytest.raises(asyncio.CancelledError):
         await worker.run_outputs()
+    worker._dispatch.assert_awaited_once()
     backoff.assert_awaited_once_with(5)
