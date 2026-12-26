@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.modules.common import execute, execute_rowcount, fetch_all, fetch_one, jsonb
 from factorix.platform.errors import AppError
 
-from .contracts import Application, Credential, Scope
-from .service import IntegrationAccess
+from .contracts import Application, Credential, Principal, Scope
+from .service import IntegrationAccess, require_active_credential
 
 
 def _application(row: dict) -> Application:
@@ -166,6 +166,26 @@ async def access_for_admin(session: AsyncSession, tenant_id: UUID) -> Integratio
     if not row:
         raise AppError(403, "FORBIDDEN", "An active installation and tenant are required.")
     return _service(session, row)
+
+
+async def revalidate_stream(session: AsyncSession, principal: Principal) -> None:
+    """Recheck an authenticated principal in one snapshot, without caching a grant or reading its payload.
+
+    The point reader owns source authorization. A change in application scope invalidates the
+    entire previous projection. Check time after the query so pool waits count towards expiry.
+    """
+    row = await fetch_one(session, """
+        SELECT a.enabled, k.issued_at, k.expires_at, k.revoked_at
+        FROM integration_credentials k JOIN integration_applications a ON a.id=k.application_id
+        JOIN installation_profile p ON p.installation_id=a.installation_id AND p.singleton_id=1
+        JOIN tenants t ON t.id=a.tenant_id AND t.status='ACTIVE'
+        WHERE k.id=:key AND a.id=:app AND a.tenant_id=:tenant
+          AND a.installation_id=:installation AND a.scope_revision=:revision
+    """, dict(key=principal.key_id, app=principal.application_id, tenant=principal.tenant_id,
+              installation=principal.installation_id, revision=principal.scope_revision))
+    if not row:
+        raise AppError(401, "INTEGRATION_UNAUTHORIZED", "Invalid or inactive application credential.")
+    require_active_credential(**row, now=datetime.now(timezone.utc))
 
 
 async def access_for_key(session: AsyncSession, key_id: UUID) -> IntegrationAccess:

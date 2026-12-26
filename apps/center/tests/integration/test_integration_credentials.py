@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from factorix.application.integration_access import Grant, Scope
-from factorix.application.integration_access.postgres import access_for_admin, access_for_key
+from factorix.application.integration_access.postgres import access_for_admin, access_for_key, revalidate_stream
 from factorix.platform.errors import AppError
 
 
@@ -45,6 +45,13 @@ async def test_application_identity_lifecycle_is_tenant_bound_and_atomic():
             assert not await outsider.repository.revoke(app_id, issued.key_id, datetime.now(timezone.utc))
             api = await access_for_key(session, issued.key_id)
             principal = await api.authenticate(issued.token)
+            await revalidate_stream(session, principal)
+            for invalid in (
+                replace(principal, tenant_id=other), replace(principal, installation_id=uuid4()),
+                replace(principal, application_id=uuid4()), replace(principal, key_id=uuid4()),
+            ):
+                with pytest.raises(AppError, match="Invalid or inactive"):
+                    await revalidate_stream(session, invalid)
             stored = await api.repository.get_credential(issued.key_id)
             assert stored.last_used_at and stored.verifier != issued.token
             app = await api.revalidate(principal)
@@ -55,25 +62,36 @@ async def test_application_identity_lifecycle_is_tenant_bound_and_atomic():
             assert not await owner.repository.update_scope(app, 1)
             with pytest.raises(AppError, match="Invalid or inactive"):
                 await api.revalidate(principal)
-            assert (await api.authenticate(issued.token)).scope_revision == 2
+            with pytest.raises(AppError, match="Invalid or inactive"):
+                await revalidate_stream(session, principal)
+            current = await api.authenticate(issued.token)
+            assert current.scope_revision == 2
+            await revalidate_stream(session, current)
             rotated = await owner.rotate(app_id, issued.key_id, expiry)
             with pytest.raises(AppError):
                 await api.authenticate(issued.token)
-            await api.authenticate(rotated.token)
+            with pytest.raises(AppError, match="Invalid or inactive"):
+                await revalidate_stream(session, current)
+            rotated_principal = await api.authenticate(rotated.token)
             with pytest.raises(AppError):
                 await owner.rotate(app_id, issued.key_id, expiry)
             assert len(await owner.repository.list_credentials(app_id)) == 2
             concurrent = await owner.issue(app_id, expiry)
             await owner.set_enabled(app_id, False)
+            with pytest.raises(AppError, match="Invalid or inactive"):
+                await revalidate_stream(session, rotated_principal)
             await owner.set_enabled(app_id, True)
             for key in (rotated, concurrent):
                 with pytest.raises(AppError):
                     await api.authenticate(key.token)
             fresh = await owner.issue(app_id, expiry)
-            await api.authenticate(fresh.token)
+            renewed = await api.authenticate(fresh.token)
+            await revalidate_stream(session, renewed)
             await owner.revoke(app_id, fresh.key_id)
             with pytest.raises(AppError):
                 await api.authenticate(fresh.token)
+            with pytest.raises(AppError, match="Invalid or inactive"):
+                await revalidate_stream(session, renewed)
             assert all(key.revoked_at for key in await owner.repository.list_credentials(app_id))
             await session.rollback()
     finally:

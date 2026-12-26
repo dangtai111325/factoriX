@@ -20,6 +20,14 @@ def _unauthorized() -> AppError:
     return AppError(401, "INTEGRATION_UNAUTHORIZED", "Invalid or inactive application credential.")
 
 
+def require_active_credential(
+    *, enabled: bool, issued_at: datetime, expires_at: datetime, revoked_at: datetime | None, now: datetime,
+) -> None:
+    """Apply the same inclusive start and exclusive expiry at login and immediately before disclosure."""
+    if enabled is not True or revoked_at is not None or not issued_at <= now < expires_at:
+        raise _unauthorized()
+
+
 def token_key_id(token: str) -> UUID:
     """Extract only the lookup identifier; authentication still requires the current credential."""
     match = _TOKEN.fullmatch(token) if isinstance(token, str) else None
@@ -127,12 +135,10 @@ class IntegrationAccess:
 
     async def _current(self, credential: Credential) -> Application:
         app = await self._application(credential.application_id)
-        now = self._now()
-        if (
-            app.enabled is not True or credential.revoked_at is not None
-            or not credential.issued_at <= now < credential.expires_at
-        ):
-            raise _unauthorized()
+        require_active_credential(
+            enabled=app.enabled, issued_at=credential.issued_at, expires_at=credential.expires_at,
+            revoked_at=credential.revoked_at, now=self._now(),
+        )
         return app
 
     async def authenticate(self, token: str) -> Principal:

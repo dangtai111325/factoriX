@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from factorix.application import live_trace
 from factorix.application.data_api.contracts_v1 import Contract, LatestBatchRequest, LatestValue
 from factorix.application.integration_access import Principal
-from factorix.application.integration_access.postgres import access_for_key
+from factorix.application.integration_access.postgres import access_for_key, revalidate_stream
 from factorix.application.integration_access.service import token_key_id
 from factorix.platform.after_commit import listen, unlisten
 from factorix.platform.db import session_factory
@@ -119,10 +119,10 @@ async def _read(principal: Principal, ids: list[str]) -> dict[str, LatestValue]:
     from factorix.application.data_api.points import PointReader
 
     async with session_factory()() as session:
-        access = await access_for_key(session, principal.key_id)
         if not ids:
-            await access.revalidate(principal)
+            await revalidate_stream(session, principal)
             return {}
+        access = await access_for_key(session, principal.key_id)
         # PointReader revalidates on both sides of its authorized projection.
         result = await PointReader(session, access).latest(principal, LatestBatchRequest(point_ids=ids))
         return {item.point_id: item for item in result.items if item.status == "OK"}
