@@ -106,6 +106,9 @@ GRANT INSERT ON TABLE public.integration_applications, public.integration_creden
 GRANT UPDATE (scope_json, scope_revision, enabled, updated_at) ON public.integration_applications TO :"app_user";
 GRANT UPDATE (last_used_at, revoked_at) ON public.integration_credentials TO :"app_user";
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.integration_model_fields, public.integration_model_publications, public.replica_external_model_latest TO :"app_user";
+GRANT SELECT,INSERT,UPDATE ON TABLE public.alarm_rules, public.alarm_incidents, public.alarm_journal_heads, public.alarm_replica_checkpoints TO :"app_user";
+GRANT SELECT,INSERT ON TABLE public.alarm_rule_revisions, public.alarm_transitions, public.alarm_delivery_intents TO :"app_user";
+GRANT SELECT,INSERT,DELETE ON TABLE public.alarm_pending_samples TO :"app_user";
 GRANT SELECT, INSERT, DELETE ON TABLE public.edge_model_result_consents, public.replica_model_result_consents TO :"app_user";
 GRANT SELECT, INSERT, DELETE ON TABLE public.integration_model_receipts TO :"app_user";
 GRANT INSERT, DELETE ON TABLE public.edge_external_export_grants, public.replica_external_export_grants TO :"app_user";
