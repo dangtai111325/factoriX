@@ -37,7 +37,7 @@ export function StreamGuide({ limits }: { limits: Record<string, number> }) {
       <p>Up to {limits.stream_points} unique points · {limits.stream_groups} subscription groups ·
         {' '}{limits.stream_points_per_group} points per group · interval {limits.stream_min_interval_ms}–{limits.stream_max_interval_ms} ms.</p>
       <p>Subscribe with canonical point IDs. Snapshot and delta frames include a subscription ID and sequence. Send ping for a heartbeat, or unsubscribe with the request ID and subscription ID.</p>
-      <p className="text-xs text-[#657794]">Python example using the websockets asyncio client. Replace the point ID and set FACTORIX_API_KEY in the client environment.</p>
+      <p className="text-xs text-fx-muted">Python example using the websockets asyncio client. Replace the point ID and set FACTORIX_API_KEY in the client environment.</p>
       <pre className="max-h-80 overflow-auto rounded-lg bg-[#F6F8FC] p-3 text-xs">{example}</pre>
       <Button size="sm" variant="outline" icon={<Copy size={14} />} onClick={() => void copy()}>Copy example</Button>
       {status && <p role="status">{status}</p>}

@@ -48,7 +48,7 @@ function Guide({ canSearch, canRead, canHistory, onBrowse }: { canSearch: boolea
         {canSearch && <Button variant="secondary" size="sm" icon={<Search size={14} />} onClick={onBrowse}>Browse points</Button>}
         <Link className="text-[13px] font-semibold text-[#D9141D] hover:underline" to="/integrations/applications">Manage applications</Link>
       </div>
-      <p className="mt-3 text-[12px] text-[#657794]">Copied examples redact values and identifiers. Never paste credentials into a URL or example.</p>
+      <p className="mt-3 text-[12px] text-fx-muted">Copied examples redact values and identifiers. Never paste credentials into a URL or example.</p>
     </Card>
   );
 }
@@ -68,7 +68,7 @@ function HistoryResult({ payload }: { payload: unknown }) {
     })}
     {samples === 0 && <p>No samples returned for this window. Check the selected mode, retention and scope.</p>}
     {more && <p>More results are available. Reuse each series cursor with the same window, limit and application.</p>}
-    <p className="text-[#657794]">Review reported coverage and gaps before using the result.</p>
+    <p className="text-fx-muted">Review reported coverage and gaps before using the result.</p>
   </div>;
 }
 
@@ -408,13 +408,13 @@ export function ExplorerPage() {
               <SearchField label="Filter endpoints" value={filter} onChange={setFilter} placeholder="Filter endpoints" />
               <div className="mt-3 max-h-[420px] space-y-1 overflow-y-auto">
                 {groups.map(([group, items]) => <section key={group}>
-                  <h4 className="px-2 py-1 text-[12px] font-bold uppercase text-[#657794]">{group}</h4>
+                  <h4 className="px-2 py-1 text-[12px] font-bold uppercase text-fx-muted">{group}</h4>
                   {items.map(endpoint => <button type="button" key={endpoint.key} onClick={() => selectEndpoint(endpoint.key)} aria-pressed={selected === endpoint.key}
                     className={'block w-full rounded-lg border p-2 text-left text-[12px] ' + (selected === endpoint.key ? 'border-[#F5B6B9] bg-[#FEF2F2]' : 'border-transparent hover:bg-[#F1F5FA]')}>
                     <span className="mr-2 font-bold">{endpoint.method}</span><code className="break-all">{endpoint.path}</code>
                   </button>)}
                 </section>)}
-                {!groups.length && <p className="p-2 text-[12px] text-[#657794]">No endpoints match this filter.</p>}
+                {!groups.length && <p className="p-2 text-[12px] text-fx-muted">No endpoints match this filter.</p>}
               </div>
             </div>
             <div className="min-w-0 space-y-3">
@@ -452,8 +452,8 @@ export function ExplorerPage() {
                     <InputControl className="mt-1 w-full" maxLength={2048} value={singleCursor}
                       onChange={e => { resetResult(); setSingleCursor(e.target.value); }} />
                   </label>
-                  {availabilityMessage && <p role="status" className="text-xs text-[#657794]">{availabilityMessage}</p>}
-                  <p className="text-xs text-[#657794]">Use a mode from the point's history availability. Cursors belong to the original window.</p>
+                  {availabilityMessage && <p role="status" className="text-xs text-fx-muted">{availabilityMessage}</p>}
+                  <p className="text-xs text-fx-muted">Use a mode from the point's history availability. Cursors belong to the original window.</p>
                 </fieldset>}
                 {current.method === 'POST' && ['/history/query', '/history/aggregate'].includes(current.path) &&
                   <HistoryEditor value={history} onChange={value => { resetResult(); setHistory(value); }} />}

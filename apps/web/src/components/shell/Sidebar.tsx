@@ -339,7 +339,7 @@ export const Sidebar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSidebarOpen(false)}
-                className="p-2 -mr-2 rounded-lg text-[#657794] hover:bg-[#F1F5FA] hover:text-[#111B37]"
+                className="p-2 -mr-2 rounded-lg text-fx-muted hover:bg-[#F1F5FA] hover:text-[#111B37]"
                 aria-label="Close navigation"
               >
                 <X className="w-5 h-5" aria-hidden="true" />
@@ -365,12 +365,12 @@ export const Sidebar: React.FC = () => {
                     className={() =>
                       `flex items-center gap-3.5 px-3 py-2.5 rounded-lg text-[14px] font-medium transition-all ${
                         active
-                          ? 'bg-[#FEF2F2] text-[#EF1B24] font-semibold border-l-4 border-[#EF1B24]'
-                          : 'text-[#334568] hover:bg-[#FFF5F5] hover:text-[#EF1B24]'
+                          ? 'bg-[#FEF2F2] text-fx-primary font-semibold border-l-4 border-fx-primary'
+                          : 'text-[#334568] hover:bg-[#FFF5F5] hover:text-fx-primary'
                       }`
                     }
                   >
-                    <Icon className={`w-5 h-5 ${active ? 'text-[#EF1B24]' : 'text-[#657794]'}`} />
+                    <Icon className={`w-5 h-5 ${active ? 'text-fx-primary' : 'text-fx-muted'}`} />
                     <span>{group.label}</span>
                   </NavLink></React.Fragment>
                 );
@@ -384,17 +384,17 @@ export const Sidebar: React.FC = () => {
                     aria-expanded={isOpen}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[14px] font-medium transition-colors ${
                       active
-                        ? 'text-[#EF1B24] font-semibold bg-[#FEF2F2]/60'
-                        : 'text-[#334568] hover:bg-[#FFF5F5] hover:text-[#EF1B24]'
+                        ? 'text-fx-primary font-semibold bg-[#FEF2F2]/60'
+                        : 'text-[#334568] hover:bg-[#FFF5F5] hover:text-fx-primary'
                     }`}
                   >
                     <div className="flex items-center gap-3.5">
-                      <Icon className={`w-5 h-5 ${active ? 'text-[#EF1B24]' : 'text-[#657794]'}`} />
+                      <Icon className={`w-5 h-5 ${active ? 'text-fx-primary' : 'text-fx-muted'}`} />
                       <span>{group.label}</span>
                     </div>
                     <ChevronDown
-                      className={`w-4 h-4 text-[#94A3B8] transition-transform duration-200 ${
-                        isOpen ? 'rotate-180 text-[#EF1B24]' : ''
+                      className={`w-4 h-4 text-fx-placeholder transition-transform duration-200 ${
+                        isOpen ? 'rotate-180 text-fx-primary' : ''
                       }`}
                     />
                   </button>
@@ -410,8 +410,8 @@ export const Sidebar: React.FC = () => {
                             aria-current={childActive ? 'page' : undefined}
                             className={`flex items-center justify-between px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
                               childActive
-                                ? 'text-[#EF1B24] font-bold bg-[#FEF2F2]'
-                                : 'text-[#657794] hover:text-[#EF1B24] hover:bg-[#FFF5F5]'
+                                ? 'text-fx-primary font-bold bg-[#FEF2F2]'
+                                : 'text-fx-muted hover:text-fx-primary hover:bg-[#FFF5F5]'
                             }`}
                           >
                             <div className="flex items-center gap-2.5">
@@ -423,7 +423,7 @@ export const Sidebar: React.FC = () => {
                               <span className="whitespace-nowrap">{child.label}</span>
                             </div>
                             {child.soon && (
-                              <span className="text-[9px] font-medium px-1.5 py-0.2 rounded bg-[#FEF2F2] text-[#EF1B24] border border-[#FECACA] flex-shrink-0">
+                              <span className="text-[9px] font-medium px-1.5 py-0.2 rounded bg-[#FEF2F2] text-fx-primary border border-[#FECACA] flex-shrink-0">
                                 Soon
                               </span>
                             )}
@@ -441,8 +441,8 @@ export const Sidebar: React.FC = () => {
 
         {/* Footer Actions */}
         <div className="p-3 border-t border-[#E3EAF3] bg-[#F9FAFD] shrink-0">
-          <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-[#657794]">
-            <span className="font-medium text-[#94A3B8]">FactoriX {profile?.release_version || "—"}</span>
+          <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-fx-muted">
+            <span className="font-medium text-fx-placeholder">FactoriX {profile?.release_version || "—"}</span>
             <button
               type="button"
               onClick={() => {
@@ -450,7 +450,7 @@ export const Sidebar: React.FC = () => {
                   window.location.assign('/login');
                 });
               }}
-              className="flex items-center gap-1 hover:text-[#EF1B24] transition-colors font-medium"
+              className="flex items-center gap-1 hover:text-fx-primary transition-colors font-medium"
             >
               <LogOut className="w-3 h-3" />
               <span>Sign out</span>

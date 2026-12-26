@@ -84,7 +84,7 @@ export const RemoteErrorState: React.FC<RemoteErrorStateProps> = ({
         Failed to load {subject}
       </h3>
 
-      <p className="text-[13px] text-[#657794] mb-3 max-w-md">
+      <p className="text-[13px] text-fx-muted mb-3 max-w-md">
         {info.message}
       </p>
 
@@ -101,7 +101,7 @@ export const RemoteErrorState: React.FC<RemoteErrorStateProps> = ({
           </span>
         )}
         {info.correlationId && (
-          <span className="px-2 py-0.5 rounded bg-[#F8FAFC] text-[#657794] border border-[#E3EAF3]">
+          <span className="px-2 py-0.5 rounded bg-[#F8FAFC] text-fx-muted border border-[#E3EAF3]">
             Trace: {info.correlationId}
           </span>
         )}
@@ -134,7 +134,7 @@ export const RemoteLoadingState: React.FC<RemoteLoadingStateProps> = ({
   return (
     <div
       role="status"
-      className={`flex flex-col items-center justify-center gap-3 py-16 text-[13px] text-[#657794] ${className}`}
+      className={`flex flex-col items-center justify-center gap-3 py-16 text-[13px] text-fx-muted ${className}`}
     >
       <RefreshCw className="w-5 h-5 animate-spin text-[#EF1B24]" />
       <span>Loading {subject}…</span>
@@ -164,10 +164,10 @@ export const RemoteEmptyState: React.FC<RemoteEmptyStateProps> = ({
       className={`p-8 bg-white border border-[#E3EAF3] rounded-xl text-center flex flex-col items-center justify-center max-w-lg mx-auto my-6 ${className}`}
     >
       <div className="w-12 h-12 rounded-full bg-[#F1F5FA] flex items-center justify-center mb-3">
-        <Icon className="w-6 h-6 text-[#657794]" />
+        <Icon className="w-6 h-6 text-fx-muted" />
       </div>
       <h3 className="text-[15px] font-bold text-[#111B37] mb-1">{title}</h3>
-      <p className="text-[13px] text-[#657794] mb-4 max-w-md">{description}</p>
+      <p className="text-[13px] text-fx-muted mb-4 max-w-md">{description}</p>
       {actionLabel && onAction && (
         <Button type="button" variant="primary" onClick={onAction}>
           {actionLabel}

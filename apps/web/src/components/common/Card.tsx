@@ -32,7 +32,7 @@ export const Card: React.FC<CardProps> = ({
             ) : (
               title
             )}
-            {subtitle && <p className="text-[12px] text-[#657794] mt-0.5">{subtitle}</p>}
+            {subtitle && <p className="text-[12px] text-fx-muted mt-0.5">{subtitle}</p>}
           </div>
           {action && <div className="flex items-center gap-2">{action}</div>}
         </div>

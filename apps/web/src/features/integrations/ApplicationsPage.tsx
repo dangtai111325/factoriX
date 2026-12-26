@@ -73,7 +73,7 @@ function ApplicationRow({ app, edit, confirm, now }: {
           </div>
           <div className="space-y-1">
             <h4 className="font-semibold">Sources</h4>
-            <ul className="space-y-1 text-xs text-[#657794]">
+            <ul className="space-y-1 text-xs text-fx-muted">
               {app.scope.grants.map((grant, index) => (
                 <li className="break-words" key={index}>
                   {grant.source_kind.replace('_', ' ')} · <code>{grant.source_id}</code>
@@ -103,10 +103,10 @@ function ApplicationRow({ app, edit, confirm, now }: {
                       label={key.revoked_at ? 'Revoked' : expired ? 'Expired' : active ? 'Active' : app.enabled ? 'Not yet active' : 'Disabled'} />
                   </div>
                   <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
-                    <div><dt className="text-[#657794]">Issued</dt><dd>{timestamp(key.issued_at)}</dd></div>
-                    <div><dt className="text-[#657794]">Expires</dt><dd>{timestamp(key.expires_at)}</dd></div>
-                    <div><dt className="text-[#657794]">Last used</dt><dd>{timestamp(key.last_used_at)}</dd></div>
-                    {key.revoked_at && <div><dt className="text-[#657794]">Revoked</dt><dd>{timestamp(key.revoked_at)}</dd></div>}
+                    <div><dt className="text-fx-muted">Issued</dt><dd>{timestamp(key.issued_at)}</dd></div>
+                    <div><dt className="text-fx-muted">Expires</dt><dd>{timestamp(key.expires_at)}</dd></div>
+                    <div><dt className="text-fx-muted">Last used</dt><dd>{timestamp(key.last_used_at)}</dd></div>
+                    {key.revoked_at && <div><dt className="text-fx-muted">Revoked</dt><dd>{timestamp(key.revoked_at)}</dd></div>}
                   </dl>
                   {active && (
                     <div className="flex gap-2 flex-wrap">

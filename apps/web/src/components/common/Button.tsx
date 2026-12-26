@@ -35,9 +35,9 @@ export const Button: React.FC<ButtonProps> = ({
     outline:
       'bg-white text-[#334568] hover:bg-[#F9FAFD] hover:text-[#111B37] border border-[#D4DFEC] disabled:hover:bg-white disabled:hover:text-[#334568]',
     danger:
-      'bg-white text-[#F2343B] hover:bg-[#FFF0F1] border border-[#FAC6C9] disabled:hover:bg-white',
+      'bg-white text-fx-primary hover:bg-[#FFF0F1] border border-[#FAC6C9] disabled:hover:bg-white',
     ghost:
-      'bg-transparent text-[#657794] hover:bg-[#F1F5FA] hover:text-[#111B37]',
+      'bg-transparent text-fx-muted hover:bg-[#F1F5FA] hover:text-[#111B37]',
     icon:
       'h-9 w-9 p-0 bg-white text-[#334568] hover:bg-[#F9FAFD] hover:text-[#111B37] border border-[#D4DFEC]',
   };

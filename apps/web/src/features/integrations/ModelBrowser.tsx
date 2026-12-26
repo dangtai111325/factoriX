@@ -94,7 +94,7 @@ export function ModelBrowser({ applicationId, canReadValues, onDenied, onSchema,
     {loading && <p role="status" className="mt-2">Loading models…</p>}
     {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
     {page && <>
-      {!page.items.length && <p className="mt-2 text-[#657794]">No published models match this scope.</p>}
+      {!page.items.length && <p className="mt-2 text-fx-muted">No published models match this scope.</p>}
       <ul className="mt-2 divide-y divide-[#E3EAF3]">
         {page.items.map(model => <li key={model.id} className="py-2">
           <button type="button" className="text-left text-[13px] font-semibold text-[#D9141D] hover:underline"

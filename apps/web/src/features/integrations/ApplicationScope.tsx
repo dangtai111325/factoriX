@@ -86,7 +86,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
         </SelectControl>
         <label htmlFor="app-source-filter" className="fx-field-label mt-2 block">Sources</label>
         <div className="relative mt-1">
-          <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
+          <Search className="absolute left-3 top-2.5 text-fx-muted" size={16} aria-hidden="true" />
           <InputControl id="app-source-filter" type="search" className="!pl-9" value={query}
             maxLength={256} onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); }}
             onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} placeholder="Search by source or path" />
@@ -125,12 +125,12 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
         {status === 'ready' && (cursors.length > 1 || nextCursor) && <div className="mt-2 flex items-center gap-2">
           <Button type="button" size="sm" variant="outline" disabled={cursors.length < 2}
             onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
-          <span className="text-xs text-[#657794]">Page {cursors.length}</span>
+          <span className="text-xs text-fx-muted">Page {cursors.length}</span>
           <Button type="button" size="sm" variant="outline" disabled={!nextCursor}
             onClick={() => { if (nextCursor) setCursors(old => [...old, nextCursor]); }}>Next</Button>
         </div>}
         {status === 'ready' && results.length === 50 && !nextCursor && (
-          <p className="text-xs mt-1 text-[#657794]">Refine the search to find additional sources.</p>
+          <p className="text-xs mt-1 text-fx-muted">Refine the search to find additional sources.</p>
         )}
       </div>
       {scope.grants.length >= 1000 && <p role="status">This application has reached the limit of 1,000 sources.</p>}

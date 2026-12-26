@@ -114,7 +114,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
       <p>Allow the paired Center to grant access to an individual {kind === 'model_field' ? 'published model field' : kind}. Each application needs its own grant. Asset consent excludes children and signals.</p>
       <div className="flex gap-2 flex-wrap items-center">
         <label className="relative flex-1 min-w-[12rem]">
-          <Search className="absolute left-3 top-2.5 text-[#657794]" size={16} aria-hidden="true" />
+          <Search className="absolute left-3 top-2.5 text-fx-muted" size={16} aria-hidden="true" />
           <InputControl type="search" className="!pl-9" aria-label={'Search ' + kind + 's for Center export'}
             value={query} maxLength={256} placeholder={'Search by ' + (kind === 'model_field' ? 'field' : kind) + ' or path'}
             onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); setNotice(''); setLoading(true); }} />

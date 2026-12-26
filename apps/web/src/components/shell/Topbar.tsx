@@ -195,7 +195,7 @@ export const Topbar: React.FC = () => {
       <ConnectivityBanner />
       {/* Offline banner if an enrolled edge is offline (EDGE mode only) */}
       {capabilities.can_collect_ot && offlineEdge && (
-        <div className="bg-[#EF1B24] text-white text-[12px] font-semibold px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 shadow-xs">
+        <div className="bg-fx-primary text-white text-[12px] font-semibold px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 shadow-xs">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>
@@ -233,7 +233,7 @@ export const Topbar: React.FC = () => {
             <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
           {/* Breadcrumbs */}
-          <div className="flex items-center gap-2 text-[13px] text-[#657794] min-w-0">
+          <div className="flex items-center gap-2 text-[13px] text-fx-muted min-w-0">
             {breadcrumb.group && (
               <>
                 <span className="hidden md:inline font-medium text-[#475569] whitespace-nowrap">{breadcrumb.group}</span>
@@ -283,16 +283,16 @@ export const Topbar: React.FC = () => {
             aria-label="Search resources, signals, connections and data models (Ctrl+K)"
             aria-keyshortcuts="Control+K Meta+K"
             title="Search resources, signals, connections and data models (Ctrl+K)"
-            className="w-9 lg:w-[200px] xl:w-[260px] 2xl:w-[340px] h-[36px] px-0 lg:px-3 shrink-0 whitespace-nowrap rounded-lg border border-[#D4DFEC] bg-white flex items-center justify-center lg:justify-between gap-2 text-[13px] text-[#94A3B8] hover:border-[#0B2545] hover:text-[#334568] transition-colors shadow-2xs"
+            className="w-9 lg:w-[200px] xl:w-[260px] 2xl:w-[340px] h-[36px] px-0 lg:px-3 shrink-0 whitespace-nowrap rounded-lg border border-[#D4DFEC] bg-white flex items-center justify-center lg:justify-between gap-2 text-[13px] text-fx-placeholder hover:border-[#0B2545] hover:text-[#334568] transition-colors shadow-2xs"
           >
             {/* R4-UI-02: one line at every width; the label names data models too. */}
             <div className="flex items-center gap-2 min-w-0">
-              <Search className="w-4 h-4 shrink-0 text-[#657794]" />
+              <Search className="w-4 h-4 shrink-0 text-fx-muted" />
               <span className="hidden lg:inline xl:hidden truncate">Search…</span>
               <span className="hidden xl:inline 2xl:hidden truncate">Search signals, models…</span>
               <span className="hidden 2xl:inline truncate">Search resources, signals, models…</span>
             </div>
-            <kbd className="hidden lg:inline shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-[#F1F5FA] border border-[#CBD5E1] rounded text-[#657794]">
+            <kbd className="hidden lg:inline shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-[#F1F5FA] border border-[#CBD5E1] rounded text-fx-muted">
               Ctrl K
             </kbd>
           </button>
@@ -332,11 +332,11 @@ export const Topbar: React.FC = () => {
                   </button>
                 </div>
                 {bellRows === null ? (
-                  <div className="px-3.5 py-4 text-[12px] text-[#657794]">Loading…</div>
+                  <div className="px-3.5 py-4 text-[12px] text-fx-muted">Loading…</div>
                 ) : bellError ? (
-                  <div className="px-3.5 py-4 text-[12px] text-[#657794]">{bellError}</div>
+                  <div className="px-3.5 py-4 text-[12px] text-fx-muted">{bellError}</div>
                 ) : activityEntries.length === 0 ? (
-                  <div className="px-3.5 py-4 text-[12px] text-[#657794]">No faults or changes recorded.</div>
+                  <div className="px-3.5 py-4 text-[12px] text-fx-muted">No faults or changes recorded.</div>
                 ) : (
                   <ol className="max-h-[320px] overflow-y-auto divide-y divide-[#F1F5F9]">
                     {activityEntries.map(({ row, text: entry }) => (
@@ -357,7 +357,7 @@ export const Topbar: React.FC = () => {
                           <p className="text-[12px] text-[#111B37] break-words">
                             <span className="font-semibold">{entry.actor}</span> {entry.action}
                           </p>
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#657794] mt-0.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-fx-muted mt-0.5">
                             <span className="truncate" title={entry.detail}>
                               {entry.detail || ''}
                             </span>
@@ -393,7 +393,7 @@ export const Topbar: React.FC = () => {
                 <span className="text-[12px] font-bold text-[#111B37] leading-tight">
                   {operatorName}
                 </span>
-                <span className="text-[10px] text-[#657794]">{operatorRole}</span>
+                <span className="text-[10px] text-fx-muted">{operatorRole}</span>
               </div>
               <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-[#64748B]" />
             </button>
@@ -440,9 +440,9 @@ export const Topbar: React.FC = () => {
                         window.location.assign('/login');
                       });
                     }}
-                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-[#EF1B24] hover:bg-[#FFF5F5]"
+                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-fx-primary hover:bg-[#FFF5F5]"
                   >
-                    <LogOut className="w-4 h-4 text-[#EF1B24]" />
+                    <LogOut className="w-4 h-4 text-fx-primary" />
                     <span>Sign out</span>
                   </button>
                 </div>

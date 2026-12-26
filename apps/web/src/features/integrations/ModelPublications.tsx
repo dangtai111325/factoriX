@@ -75,7 +75,7 @@ export function ModelPublications() {
       onClick={() => setOpened(value => !value)}>
       <ChevronDown size={16} className={opened ? 'rotate-180' : ''} />
       <span><strong className="block text-[14px]">Model field publication</strong>
-        <span className="text-xs text-[#657794]">Review the exact local schema revision before publishing.</span></span>
+        <span className="text-xs text-fx-muted">Review the exact local schema revision before publishing.</span></span>
     </button>
     {opened && <div className="space-y-3 border-t border-[#E3EAF3] p-5 text-[13px] text-[#334568]">
       <p>Publication makes a field eligible for application grants. Sharing a replica through a Center requires separate owner consent.</p>
@@ -89,8 +89,8 @@ export function ModelPublications() {
         {items.map(item => <li key={item.model_id + ':' + item.field_id} className="flex flex-wrap items-center gap-2 py-2">
           <div className="min-w-0 flex-1 break-words">
             <strong>{item.name} · {item.field_path}</strong>
-            <p className="text-xs text-[#657794]">{item.data_type} · {item.unit || 'No unit'} · revision {item.schema_revision}</p>
-            <p className="break-all text-xs text-[#657794]">Point {item.point_id}</p>
+            <p className="text-xs text-fx-muted">{item.data_type} · {item.unit || 'No unit'} · revision {item.schema_revision}</p>
+            <p className="break-all text-xs text-fx-muted">Point {item.point_id}</p>
             <p className="text-xs">{item.enabled ? (item.allow_aggregate_only ? 'Published for aggregates only' : 'Published') : 'Unpublished'}</p>
           </div>
           <Button size="sm" variant="outline" onClick={() => setDecision({ item, enabled: !item.enabled, aggregate: item.allow_aggregate_only })}>

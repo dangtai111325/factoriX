@@ -17,7 +17,7 @@ export function HistoryEditor({ value, onChange }: { value: HistoryDraft; onChan
   return (
     <fieldset className="space-y-3 rounded-lg border border-[#E3EAF3] p-3">
       <legend className="px-1 text-[13px] font-semibold text-[#334568]">History request</legend>
-      <p className="text-[12px] text-[#657794]">Enter both times in UTC. The end is exclusive.</p>
+      <p className="text-[12px] text-fx-muted">Enter both times in UTC. The end is exclusive.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         {(['from', 'to'] as const).map(field => (
           <label key={field} className="fx-field-label block">{field === 'from' ? 'From (UTC)' : 'To (UTC)'}
@@ -30,7 +30,7 @@ export function HistoryEditor({ value, onChange }: { value: HistoryDraft; onChan
         <TextAreaControl className="mt-1 min-h-28 w-full" value={value.series}
           onChange={e => onChange({ ...value, series: e.target.value })} />
       </label>
-      <p className="text-[12px] text-[#657794]">Use point IDs from the scoped browser and a mode advertised by the source. Model fields may support snapshots within the current revision. A cursor belongs to its original query.</p>
+      <p className="text-[12px] text-fx-muted">Use point IDs from the scoped browser and a mode advertised by the source. Model fields may support snapshots within the current revision. A cursor belongs to its original query.</p>
       <label className="fx-field-label block">Limit per series
         <InputControl type="number" min={1} max={1000} className="mt-1 w-28" value={value.limit}
           onChange={e => onChange({ ...value, limit: e.target.value })} />

@@ -80,7 +80,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
         {(cursors.length > 1 || page.next_cursor) && <div className="mt-3 flex items-center justify-end gap-2">
           <Button size="sm" variant="secondary" disabled={cursors.length < 2}
             onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
-          <span className="text-[13px] text-[#657794]">Page {cursors.length}</span>
+          <span className="text-[13px] text-fx-muted">Page {cursors.length}</span>
           <Button size="sm" variant="secondary" disabled={!page.next_cursor}
             onClick={() => { if (page.next_cursor) setCursors(old => [...old, page.next_cursor]); }}>Next</Button>
         </div>}
