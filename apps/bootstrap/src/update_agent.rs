@@ -1,4 +1,5 @@
 //! Per-installation updater. The web application never gets access to Docker.
+pub mod maintenance;
 use crate::{apply_update, docker::Docker, lifecycle, registry::{self, Installation, Registry}, release_channel::{self, Channel}};
 use anyhow::{ensure, Context, Result};
 use jiff::Timestamp;

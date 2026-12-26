@@ -295,6 +295,21 @@ impl Package {
         hash(&self.root.join(CHECKSUMS_PATH))
     }
 
+    /// Bind the exact launcher bytes to the same checksum buffer whose fingerprint
+    /// the signed channel authorizes, even if the extraction directory changes.
+    pub fn launcher_bytes(&self) -> Result<(Vec<u8>, String)> {
+        let name = if cfg!(windows) { "Setup-Windows.exe" } else { "bin/factorixctl-linux-amd64" };
+        let path = self.root.join(name);
+        ensure!(path.canonicalize()? == std::env::current_exe()?.canonicalize()?, "Run the launcher inside the extracted installer");
+        ensure!(fs::symlink_metadata(&path)?.len() <= 64 * 1024 * 1024, "Oversized launcher");
+        let bytes = fs::read(path)?;
+        let checksums = checksum_bytes(&self.root)?;
+        let entries = parse_checksums(&checksums)?;
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        ensure!(entries == self.files && entries.get(name) == Some(&hash), "Launcher checksum mismatch");
+        Ok((bytes, format!("{:x}", Sha256::digest(&checksums))))
+    }
+
     /// Re-hash the image archive and re-inspect its tags/config IDs.
     ///
     /// Call this immediately before [`Package::load`] (which also calls it) so a package modified
@@ -532,12 +547,22 @@ fn read_manifest(root: &Path) -> Result<Manifest> {
 }
 
 fn read_checksums(root: &Path) -> Result<BTreeMap<String, String>> {
+    parse_checksums(&checksum_bytes(root)?)
+}
+
+fn checksum_bytes(root: &Path) -> Result<Vec<u8>> {
     let path = root.join(CHECKSUMS_PATH);
     let meta = fs::symlink_metadata(&path)
         .with_context(|| format!("Package is missing {CHECKSUMS_PATH}"))?;
     ensure!(meta.file_type().is_file(), "{CHECKSUMS_PATH} is not a regular file");
     ensure!(meta.len() > 0 && meta.len() <= CHECKSUMS_LIMIT, "{CHECKSUMS_PATH} has an unexpected size");
-    let file = File::open(&path)?;
+    let mut bytes = Vec::new();
+    File::open(path)?.take(CHECKSUMS_LIMIT + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 == meta.len(), "Package checksum file changed");
+    Ok(bytes)
+}
+
+fn parse_checksums(file: &[u8]) -> Result<BTreeMap<String, String>> {
     let mut sums = BTreeMap::new();
     for (index, line) in BufReader::new(file).lines().enumerate() {
         let line = line?;
@@ -546,7 +571,7 @@ fn read_checksums(root: &Path) -> Result<BTreeMap<String, String>> {
             continue;
         }
         let number = index + 1;
-        ensure!(line.len() > 66, "Malformed {CHECKSUMS_PATH} line {number}");
+        ensure!(line.len() > 66 && line.is_char_boundary(64), "Malformed {CHECKSUMS_PATH} line {number}");
         let (digest, rest) = line.split_at(64);
         ensure!(
             digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),

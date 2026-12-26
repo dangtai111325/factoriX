@@ -85,6 +85,8 @@ enum UpdateCommand {
     Check(UpdateCheck),
     /// Read local installation structure without authorizing an update
     InspectInstalled(Target),
+    /// Refresh only the registered host Agent from the pending signed installation package
+    RefreshAgent(Target),
     /// Report the compile-time public root pin without granting update authority
     TrustAnchor,
     /// Compare local installation metadata and runtime identity with a supplied pinned signed source (read-only)
@@ -296,6 +298,9 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                         current_channel: c.current_channel.map(Into::into),
                     },
                 )?,
+                UpdateCommand::RefreshAgent(t) => {
+                    crate::update_agent::maintenance::refresh(t.instance, &package(p)?)?
+                }
                 UpdateCommand::InspectInstalled(t) => {
                     let r = Registry::open()?;
                     let d = Docker::local()?;
