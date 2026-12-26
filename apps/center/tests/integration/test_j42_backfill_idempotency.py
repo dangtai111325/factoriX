@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from apps.center.tests.integration.test_edge_review_integration import _map_signal, _seed_replica_peer
 from factorix.modules import history_repository
-from factorix.platform.security import hash_password, new_token
+from factorix.platform.security import encrypt_secret, hash_password, new_token
+from factorix.platform.settings import get_settings
 from factorix.transport.app import app
 from factorix.transport.http import deps
 from factorix.transport.http.routers import sync
@@ -52,6 +53,14 @@ async def seed(session, fixture, signals):
             await _map_signal(session, *args, source, uuid4())
         return
 
+    # The Edge intentionally defers local production when it has no active peer.
+    await session.execute(text("""
+        INSERT INTO peer_trust(id, tenant_id, direction, peer_installation_id, peer_tenant_id,
+                               peer_role, peer_endpoint, peer_tls_fingerprint, credential_id, encrypted_token)
+        VALUES (:trust, :tenant, 'EDGE_TO_CENTER', :remote, :remote_tenant, 'CENTER',
+                'https://center.invalid', :pin, :credential, :encrypted)
+    """), {**fixture, "trust": uuid4(), "credential": uuid4(), "pin": "a"*64,
+           "encrypted": encrypt_secret(get_settings().data_key, new_token())})
     await session.execute(text("""
         INSERT INTO resource_types(id,tenant_id,key,name,category)
         VALUES(:kind,:tenant,'machine','Machine','ASSET')
