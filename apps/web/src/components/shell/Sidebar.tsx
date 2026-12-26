@@ -269,6 +269,8 @@ function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
     if (path === '/factory/structure') {
       return location.pathname === '/factory/structure' || location.pathname === '/assets/structure';
     }
+    if (path === '/alarms/active' && location.pathname === '/alarms/history') return true;
+    if (path === '/reports/library' && location.pathname === '/reports/schedules') return true;
     if (path === '/factory/graph') {
       return location.pathname === '/factory/graph' || location.pathname === '/assets/graph';
     }

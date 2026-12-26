@@ -141,7 +141,9 @@ Mở **Data Inspector** ở bảng Signals, **ƒx · Calculation** sau khi mở 
 
 Trong **Calculation**, kiểm tra evaluation ID và revision. Với Model tổng hợp nhiều Edge, bảng input và biểu thức thay số dùng các giá trị evaluator đã lưu cùng kết quả. Ngày giờ thu và trạng thái giải thích vì sao một input thiếu. Khi chỉ giữ output hoặc quyền nguồn đã thay đổi, drawer giới hạn phần bằng chứng tương ứng.
 
-Trong **Knowledge Graph**, chọn **Structure**, mở từng nhánh và dùng **Show more** cho 20 mục tiếp. Tìm một thiết bị rồi nhấn Enter để mở đường dẫn tổ tiên. **Back** trở về phạm vi trước. Chuyển sang **Data flow** để mở nhóm Connection, Model hoặc nơi lưu trữ; dùng **Dependencies** để xem các liên kết một bước của điểm đã chọn. Trên máy có nhiều Signal, chọn tên Signal trong drawer trước khi mở Historian.
+**Knowledge Graph** mở sẵn cây tài sản theo quyền. Bấm **Signals** trên Zone, Line, Machine hoặc bất kỳ tài sản có tín hiệu để mở nhóm và đọc giá trị. Bấm lại để thu gọn. Từ chi tiết **Signals**, chọn **View in graph** để tới đúng tài sản và xem tín hiệu được tô sáng ở đầu danh sách. Tìm thiết bị rồi nhấn Enter để định vị, chọn **Focus here** để thu hẹp phạm vi và **Back** để trở lại. Dùng **Source details** và **Diagnostics** trong **Overview** của Data Inspector để kiểm nguồn và độ trễ.
+
+Trong **Alarms & Events**, mở **Alarm History** từ **Active Alarms**. Quy tắc ở **Alarm Rules**. Trong **Reports**, tài khoản có quyền lập lịch mở **Schedules** từ **Report Library**. Các tệp đã tạo nằm ở **Generated Reports**. Khi tải PDF hoặc CSV, máy chủ kiểm lại quyền và phiên sau khi đọc tệp.
 
 ## Data Analyst
 

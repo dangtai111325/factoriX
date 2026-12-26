@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from factorix.application.data_sources import inspect_source, source_page
 from factorix.platform.errors import AppError
-from factorix.platform.permissions import ADMINISTRATOR, METADATA_READ, permissions_for_role
+from factorix.platform.permissions import METADATA_READ
 
 
 @pytest.mark.asyncio
@@ -35,81 +35,16 @@ async def test_source_page_search_revalidation_and_inspection():
             second = await page(after=first["next_cursor"], limit=1)
             assert first["items"][0]["point_id"] != second["items"][0]["point_id"]
             assert second["next_cursor"] is None
-            dashboard, actor = uuid4(), uuid4()
-            for stmt in (
-                """INSERT INTO admin_accounts(id,tenant_id,login,email,password_hash,disabled_at,created_at)
-                   VALUES(:actor,:tenant,'fixture','fixture@example.invalid','unused',now(),now())""",
-                """INSERT INTO dashboards(id,tenant_id,name,owner_admin_id,created_at,updated_at,published_revision)
-                   VALUES(:dashboard,:tenant,'Older dashboard',:actor,now(),now(),1)""",
-                """INSERT INTO dashboard_revisions(id,dashboard_id,revision,breakpoints_json,widget_configs_json,created_at)
-                   VALUES(gen_random_uuid(),:dashboard,1,'{}','{}',now())""",
-            ):
-                await session.execute(text(stmt), dict(args, dashboard=dashboard, actor=actor))
             evidence = await inspect_source(
                 session,
                 args["tenant"],
                 args["node"],
                 args["sid"],
                 node_label="Edge 01",
-                permissions=permissions_for_role(ADMINISTRATOR),
+                permissions={METADATA_READ},
             )
             assert evidence["source"]["asset_path"] == ["Đông Bắc"]
-            assert evidence["dependencies"] == []
-            import json
-
-            document = {
-                "widgets": [
-                    {
-                        "id": key,
-                        "title": "Reading",
-                        "bindings": [{"source": {"kind": "signal", "signal_id": str(args["sid"])}}],
-                    }
-                    for key in ("w1", "w2")
-                ]
-                + [{"id": "bad", "bindings": None}]
-            }
-            await session.execute(
-                text("UPDATE dashboard_revisions SET document_json=CAST(:doc AS jsonb) WHERE dashboard_id=:id"),
-                {"doc": json.dumps(document), "id": dashboard},
-            )
-            visible = await inspect_source(
-                session,
-                args["tenant"],
-                args["node"],
-                args["sid"],
-                node_label="Edge 01",
-                permissions=permissions_for_role(ADMINISTRATOR),
-            )
-            assert visible["dependency_counts"] == {"dashboard_widget": 2}
-
-            await session.execute(
-                text("""INSERT INTO alarm_rules(id,tenant_id,origin_id,name,source_kind,source_id,source_label,enabled,revision,spec)
-                SELECT gen_random_uuid(),:tenant,:node,'Rule ' || num,'signal',:sid,'Nhiệt độ',true,1,'{}'::jsonb
-                  FROM generate_series(1,24) num"""),
-                args,
-            )
-            part = await inspect_source(
-                session,
-                args["tenant"],
-                args["node"],
-                args["sid"],
-                node_label="Edge 01",
-                permissions={METADATA_READ},
-                dependency_limit=20,
-            )
-            assert part["dependency_counts"] == {"alarm_rule": 24} and part["next_dependency_offset"] == 20
-            rest = await inspect_source(
-                session,
-                args["tenant"],
-                args["node"],
-                args["sid"],
-                node_label="Edge 01",
-                permissions={METADATA_READ},
-                dependency_offset=20,
-                dependency_limit=20,
-            )
-            assert len(rest["dependencies"]) == 4 and not rest["has_more_dependencies"]
-            assert not ({d["id"] for d in part["dependencies"]} & {d["id"] for d in rest["dependencies"]})
+            assert set(evidence) == {"source", "latest", "calculation"}
 
             from fastapi import FastAPI
             from httpx import ASGITransport, AsyncClient

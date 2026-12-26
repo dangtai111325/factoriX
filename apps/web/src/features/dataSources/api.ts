@@ -18,8 +18,6 @@ export interface Evidence {
     coverage?: string; substituted?:string|null; inputs?: {point_id:string;label:string;origin_label:string;role:string;value:unknown;unit:string|null;
       quality:string|null;source_time:string|null;reason:string|null;valid:boolean}[];
     evaluation_id?: string; evaluated_at?: string; schema_revision?: number} | null;
-  dependencies: {id: string; kind: string; label: string; relation: string}[];
-  has_more_dependencies: boolean; dependency_counts:Record<string,number>; next_dependency_offset:number|null;
 }
 export function bindingOf({point_id,origin_id,kind,revision,data_type,unit}: Source): Binding {
   return {point_id,origin_id,kind,revision,data_type,unit};

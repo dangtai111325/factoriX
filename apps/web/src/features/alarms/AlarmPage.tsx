@@ -3,7 +3,7 @@ import { InlineNotice } from '../../components/common/InlineNotice';
 import { formatTimestamp as time } from '../../lib/format';
 import { DataTable } from '../../components/common/DataTable';
 import { FeaturePage } from '../../components/common/FeaturePage';
-import { Check, ChevronLeft, ChevronRight, Copy, FilterX, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
+import { History as HistoryIcon, Check, ChevronLeft, ChevronRight, Copy, FilterX, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { TextInput, Select } from '../../components/common/FormControls';
 import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import React, { useEffect, useState } from 'react';
@@ -11,7 +11,7 @@ import { SourceInspector } from '../dataSources/SourceInspector';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../api/client';
 import { Badge, type BadgeVariant } from '../../components/common/Badge';
-import { Button } from '../../components/common/Button';
+import { Button, buttonClassName } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { SearchField } from '../../components/common/SearchPicker';
@@ -210,7 +210,10 @@ function Incidents() {
   }
   return <div className="space-y-4">
     {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
-    <Card title="Alarms" subtitle="Active incidents and cleared incidents that still need acknowledgement.">
+    <Card title="Active Alarms" subtitle="Active incidents and cleared incidents that still need acknowledgement."
+      action={<Link to="/alarms/history" className={buttonClassName('outline', 'sm')}>
+        <HistoryIcon size={14} aria-hidden="true" />Alarm History
+      </Link>}>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <label className="fx-field-label">State<Select className="mt-1" value={state} onChange={e => { setState(e.target.value as typeof state); resetPage(); }}>
           <option value="active">Active</option><option value="needs_action">Needs action</option><option value="all">All</option>
@@ -331,12 +334,11 @@ function Rules({ canManage }: { canManage: boolean }) {
 
 export function AlarmPage({ view }: { view: 'active' | 'history' | 'rules' }) {
   const access = useAlarmAccess();
-  const tabs = [
-    { path: '/alarms/active', label: 'Active Alarms' },
-    { path: '/alarms/history', label: 'Alarm History' },
-    { path: '/alarms/rules', label: 'Alarm Rules' },
-  ];
-  return <FeaturePage title="Alarms & Events" tabs={tabs}>
+  return <FeaturePage title="Alarms & Events" action={view === 'history' && (
+    <Link to="/alarms/active" className={buttonClassName('outline', 'sm')}>
+      <ChevronLeft size={14} aria-hidden="true" />Back to Active Alarms
+    </Link>
+  )}>
     {access.loading ? <RemoteLoadingState subject="alarm permissions" /> :
       !access.capabilities.includes('alarms.read') ? <Card><InlineNotice className="my-2">Alarm access is unavailable for this account.</InlineNotice></Card> :
       view === 'active' ? <Incidents /> : view === 'history' ? <History /> : <Rules canManage={access.capabilities.includes('alarms.manage')} />}

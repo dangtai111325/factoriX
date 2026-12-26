@@ -1,16 +1,16 @@
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import { Button } from '../../components/common/Button';
-import { X, ClipboardList, Database, Calculator, History, Network, Activity } from 'lucide-react';
-import { DependencyLinks } from './DependencyLinks';
+import { X, ClipboardList, Calculator, History, Network } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RecentHistory } from './RecentHistory';
 import { api } from '../../api/client';
 import { sourcePath, type Evidence } from './api';
 
-const tabs = ['Overview','Source','Calculation','History','Dependencies','Diagnostics'] as const;
-const tabIcons = { Overview: ClipboardList, Source: Database, Calculation: Calculator, History, Dependencies: Network, Diagnostics: Activity };
+const tabs = ['Overview', 'Calculation', 'History'] as const;
+const tabIcons = { Overview: ClipboardList, Calculation: Calculator, History };
 function detail(label:string, value:unknown) {
   const display = value == null ? 'Unavailable' : typeof value === 'object' ? JSON.stringify(value) : String(value);
   return <div key={label} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 border-b border-fx-border py-2 text-[13px]">
@@ -46,17 +46,22 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
       </header>
     {active?.error && <InlineNotice className="my-3">{active.error}</InlineNotice>}
     {!active && <RemoteLoadingState subject="source" className="!py-3" />}
-    {e && s && <><p className="my-3 text-[12px] text-fx-muted">{sourcePath(s)}</p>
-      <nav aria-label="Inspector sections" className="my-3 flex flex-wrap gap-1 border-b border-fx-border-strong pb-3">{tabs.map(t=>{
+    {e && s && <><p className="my-3 break-words text-xs text-fx-muted">{sourcePath(s)}</p>
+      {s.kind === 'signal' && s.resource_id && <Link className="inline-flex items-center gap-1.5 font-semibold text-fx-primary hover:underline"
+        to={'/factory/graph?pointId=' + encodeURIComponent(s.point_id)}><Network size={14} />View in graph</Link>}
+      <nav aria-label="Inspector sections" className="my-3 flex flex-wrap gap-1 border-b border-fx-border-strong pb-3">{tabs.filter(t => t !== 'Calculation' || s.kind === 'model_field').map(t=>{
         const Icon=tabIcons[t];
         return <Button key={t} type="button" size="sm" variant={t===tab?'secondary':'ghost'} aria-pressed={t===tab}
           icon={<Icon size={14}/>} onClick={()=>setTab(t)} className={t===tab?'!border-fx-primary !bg-fx-primary-tint !text-fx-ink':''}>{t}</Button>;
       })}</nav>
-      {tab==='Overview' && <dl>{detail('Value',latest?.value_json)}{detail('Unit',s.unit)}{detail('Quality',latest?.quality)}
-        {detail('Freshness',latest?.freshness)}{detail('Source time',latest?.source_time)}</dl>}
-      {tab==='Source' && <dl>{detail('Origin',s.origin_label)}{s.replica && detail('Origin link',s.link_status)}{detail('Protocol',s.protocol)}{detail('Asset',s.asset_path.join(' › '))}
+      {tab==='Overview' && <><dl>{detail('Value',latest?.value_json)}{detail('Unit',s.unit)}{detail('Quality',latest?.quality)}
+        {detail('Freshness',latest?.freshness)}{detail('Source time',latest?.source_time)}</dl>
+      <details className="mt-3"><summary className="cursor-pointer font-semibold text-fx-ink">Source details</summary><dl>{detail('Origin',s.origin_label)}{s.replica && detail('Origin link',s.link_status)}{detail('Protocol',s.protocol)}{detail('Asset',s.asset_path.join(' › '))}
         {detail('Type',s.data_type)}{detail('Revision',s.revision)}{detail('Point ID',s.point_id)}
-        {detail('Source ID',s.source_id)}{s.field_path && detail('Field path',s.field_path)}</dl>}
+        {detail('Source ID',s.source_id)}{s.field_path && detail('Field path',s.field_path)}</dl></details>
+      <details className="mt-3"><summary className="cursor-pointer font-semibold text-fx-ink">Diagnostics</summary><dl>{detail('Reason',latest?.reason_code)}{detail('Delivery lag (ms)',latest?.delivery_lag_ms)}{detail('Connection health',latest?.connection_health)}{detail('Received',latest?.received_time)}
+        {detail('Last acquired',latest?.last_acquired_at)}{detail('Last changed',latest?.last_value_changed_at)}
+        {detail('Expected interval (ms)',latest?.expected_interval_ms)}</dl></details></>}
       {tab==='Calculation' && (e.calculation ? <><dl>{detail('Mode',e.calculation.strict_mode || e.calculation.mode)}
         {detail('Expression',e.calculation.expression)}{e.calculation.substituted && detail('At evaluation',e.calculation.substituted)}{detail('Evaluation',e.calculation.evaluation_id)}
         {detail('Evaluated at',e.calculation.evaluated_at)}</dl><p className="py-2 text-[13px]">
@@ -70,11 +75,6 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
         {s.capabilities.historical && <RecentHistory source={s}/>}
         {s.capabilities.historical && <a className="text-fx-primary underline" href={'/historian/historian?source_id='+encodeURIComponent(
           s.kind==='signal'?s.point_id:'mod:'+s.model_id+':'+s.field_path)+'&kind='+s.kind}>Open Historian</a>}</>}
-      {tab==='Dependencies' && <><a className="inline-block py-2 text-fx-primary underline" href={'/factory/graph?pointId='+encodeURIComponent(pointId)}>Open in Knowledge Graph</a>
-        <DependencyLinks key={pointId} pointId={pointId} initial={e}/></>}
-      {tab==='Diagnostics' && <dl>{detail('Reason',latest?.reason_code)}{detail('Delivery lag (ms)',latest?.delivery_lag_ms)}{detail('Connection health',latest?.connection_health)}{detail('Received',latest?.received_time)}
-        {detail('Last acquired',latest?.last_acquired_at)}{detail('Last changed',latest?.last_value_changed_at)}
-        {detail('Expected interval (ms)',latest?.expected_interval_ms)}</dl>}
     </>}
     </dialog>, document.body,
   );

@@ -1,6 +1,6 @@
-# Shared operator source lookup, Data Inspector and dependency graph
+# Shared operator source lookup, Data Inspector and Knowledge Graph
 
-UUID-keyset search and save-time re-resolution, committed model evidence and permission-filtered consumers. Structure pages twenty children per expansion. Data Flow and Dependencies traverse the selected point; legacy or unverifiable evidence stays explicitly unknown.
+UUID-keyset search and save-time re-resolution, committed model evidence and permission-filtered source details. Knowledge Graph shows all visible assets, expands signal groups on demand and locates a signal by serving ID.
 
 ## Investigating a change
 
@@ -21,7 +21,7 @@ Model search paginates server-side. Check the selected resource scope and origin
 - [test_source_evaluation_explanation.py](../../../apps/center/tests/unit/test_source_evaluation_explanation.py)
 - [test_operator_source_inspector.py](../../../apps/center/tests/integration/test_operator_source_inspector.py)
 - [test_data_api_model_identity.py](../../../apps/center/tests/integration/test_data_api_model_identity.py)
-- [progressiveTree.test.ts](../../../apps/web/tests/progressiveTree.test.ts)
+- [assetView.test.ts](../../../apps/web/tests/assetView.test.ts)
 - [sourceSelection.test.ts](../../../apps/web/tests/sourceSelection.test.ts)
 
 ## Evidence boundary

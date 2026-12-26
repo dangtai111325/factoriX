@@ -154,31 +154,21 @@ async def describe(session, tenant, items):
     ]
 
 
-async def inspect_source(
-    session, tenant, node, point, *, node_label, permissions, dependency_offset=0, dependency_limit=50
-):
+async def inspect_source(session, tenant, node, point, *, node_label, permissions):
     from factorix.application.data_api.model_contracts import _body
     from factorix.application.live.latest_api import latest_states
     from factorix.domain.body import iter_fields, pointer, spec_refs
     from factorix.modules.common import fetch_one
     from factorix.modules.storage_bindings import extract_field
     from factorix.platform.errors import AppError
-    from factorix.platform.permissions import (
-        ADMIN_SYSTEM,
-        CONFIG_WRITE,
-        DASHBOARD_READ,
-        HISTORY_READ,
-        STORAGE_READ,
-        METADATA_READ,
-    )
+    from factorix.platform.permissions import METADATA_READ
 
     page = await source_page(session, tenant, node, node_label=node_label, ids=[point], limit=1)
     items = await describe(session, tenant, page["items"])
     if not items:
         raise AppError(404, "SOURCE_UNAVAILABLE", "Source is unavailable.")
     row = items[0]
-    args = dict(tenant=tenant, id=point, kind=row["kind"], model=row["model_id"], path=row["field_path"])
-    result = {"source": row, "latest": None, "calculation": None, "dependencies": [], "has_more_dependencies": False}
+    result = {"source": row, "latest": None, "calculation": None}
     if row["kind"] == "signal" and METADATA_READ in permissions:
         current = await latest_states(session, tenant, [point])
         if current:
@@ -201,7 +191,6 @@ async def inspect_source(
             result["latest"]["value_json"] = (
                 latest.get("v") if isinstance(latest, dict) and set(latest) == {"v"} else latest
             )
-    upstream = []
     if row["kind"] == "model_field" and row["replica"]:
         remote = (await preview_readings(session, tenant, [row], installation=node)).get(point)
         if remote:
@@ -226,7 +215,7 @@ async def inspect_source(
             FROM output_groups g LEFT JOIN model_state m ON m.group_id=g.id AND m.tenant_id=g.tenant_id
             LEFT JOIN telemetry_generations e ON e.tenant_id=g.tenant_id WHERE g.tenant_id=:tenant AND g.id=:model
                 AND g.status='ACTIVE' AND g.version=:revision""",
-            {**args, "revision": row["revision"]},
+            dict(tenant=tenant, model=row["model_id"], revision=row["revision"]),
         )
         if not model:
             raise AppError(409, "SOURCE_CHANGED", "Reload the source after its model changed.")
@@ -246,9 +235,6 @@ async def inspect_source(
             matches = await source_page(session, tenant, node, node_label=node_label, ids=batch, limit=len(batch))
             for source in matches["items"]:
                 seen[str(source["point_id"])] = source
-                upstream.append(
-                    {"id": source["point_id"], "kind": source["kind"], "label": source["label"], "relation": "input"}
-                )
         expression = field.get("expr") if set(seen) == dependencies and not resources else None
         calculation = {
             "mode": field.get("mode"),
@@ -290,79 +276,6 @@ async def inspect_source(
                 "event_time": model["sampled_at"],
             }
         result["calculation"] = calculation
-    parts = [
-        """SELECT g.id,'model'::text AS kind,g.display_name AS label,'used_by'::text AS relation
-        FROM model_refs r JOIN output_groups g ON g.id=r.model_id AND g.tenant_id=r.tenant_id
-        WHERE r.tenant_id=:tenant AND g.status='ACTIVE' AND r.ref_kind='signal' AND r.ref_id=:id AND :kind='signal'""",
-        """SELECT id,'alarm_rule',name,'used_by' FROM alarm_rules WHERE tenant_id=:tenant AND source_kind=:kind AND source_id=:id""",
-    ]
-    if row["kind"] == "signal" and not row["replica"]:
-        parts.append("""SELECT c.id,'connection',c.name,'collected_by' FROM signal_bindings b
-            JOIN source_fields f ON f.id=b.source_field_id JOIN acquisition_jobs j ON j.id=f.acquisition_job_id
-            JOIN connections c ON c.id=j.connection_id AND c.tenant_id=:tenant AND c.status='ACTIVE'
-            WHERE b.signal_id=:id AND b.enabled AND b.valid_from<=now() AND (b.valid_to IS NULL OR b.valid_to>now())""")
-    if STORAGE_READ in permissions:
-        parts.append("""SELECT id,'storage',concat_ws('.',physical_db,physical_subtable,target_column),'recorded_by'
-            FROM storage_bindings WHERE tenant_id=:tenant AND status='ACTIVE' AND
-             ((:kind='signal' AND signal_id=:id) OR (:kind='model_field' AND model_id=:model AND model_field_path=:path))""")
-    if DASHBOARD_READ in permissions:
-        parts.append("""SELECT d.id,'dashboard_widget',concat_ws(' / ',d.name,NULLIF(w->>'title',''),w->>'id'),'used_by'
-            FROM dashboards d JOIN dashboard_revisions v ON v.dashboard_id=d.id AND v.revision=d.published_revision
-            CROSS JOIN LATERAL jsonb_array_elements(CASE
-              WHEN jsonb_typeof(v.document_json->'widgets')='array' THEN v.document_json->'widgets'
-              WHEN jsonb_typeof(v.widget_configs_json)='array' THEN v.widget_configs_json ELSE '[]'::jsonb END) w
-            WHERE d.tenant_id=:tenant AND d.archived_at IS NULL AND EXISTS (
-              SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w->'bindings')='array' THEN w->'bindings' ELSE '[]'::jsonb END) b WHERE
-                (:kind='signal' AND b->'source' @> jsonb_build_object('kind','signal','signal_id',CAST(CAST(:id AS uuid) AS text))) OR
-                (:kind='model_field' AND b->'source' @> jsonb_build_object('kind','model_field','model_id',CAST(CAST(:model AS uuid) AS text),'field_path',CAST(:path AS text))))""")
-    if CONFIG_WRITE in permissions and HISTORY_READ in permissions:
-        parts.append("""SELECT t.id,'report',t.name,'used_by' FROM report_templates t WHERE t.tenant_id=:tenant AND
-            EXISTS (SELECT FROM jsonb_array_elements(t.spec->'blocks') block CROSS JOIN LATERAL jsonb_array_elements(block->'bindings') b
-              WHERE b->>'source_id'=CAST(CAST(:id AS uuid) AS text) AND b->>'kind'=:kind)""")
-    if ADMIN_SYSTEM in permissions:
-        parts.append("""SELECT id,'output',name,'used_by' FROM integration_outputs WHERE tenant_id=:tenant
-            AND state IN ('ACTIVE','PAUSED') AND :id=ANY(point_ids)""")
-    if ADMIN_SYSTEM in permissions:
-        parts.append("""SELECT a.id,'application',a.name,'granted_to' FROM integration_applications a
-            WHERE a.tenant_id=:tenant AND a.installation_id=:installation AND a.enabled AND EXISTS (
-              SELECT FROM jsonb_array_elements(a.scope_json->'grants') r
-              WHERE r->>'origin_id'=CAST(CAST(:origin AS uuid) AS text)
-                AND r->>'source_id'=CAST(CAST(:original AS uuid) AS text) AND r->>'source_kind'=:kind
-                AND (:kind='signal' OR r->>'field_id'=CAST(CAST(:field AS uuid) AS text))
-                AND (NOT CAST(:replica AS boolean) OR EXISTS (
-                    SELECT FROM replica_origin_epochs e WHERE e.tenant_id=:tenant AND e.origin_installation_id=:origin
-                     AND e.origin_tenant_id::text=r->>'origin_tenant_id' AND e.current_epoch::text=r->>'origin_epoch')))""")
-    args.update(
-        installation=node,
-        origin=row["origin_id"],
-        original=row["source_id"],
-        field=row["field_id"],
-        replica=row["replica"],
-    )
-    upstream.sort(key=lambda d: (d["kind"], d["label"], str(d["id"])))
-    selected_inputs = upstream[dependency_offset : dependency_offset + dependency_limit]
-    args.update(offset=max(0, dependency_offset - len(upstream)), limit=dependency_limit - len(selected_inputs))
-    linked = await fetch_one(
-        session,
-        "WITH links AS MATERIALIZED (SELECT DISTINCT * FROM ("
-        + " UNION ALL ".join(parts)
-        + """) found),
-            counts AS (SELECT kind,count(*) AS n FROM links GROUP BY kind),
-            page AS (SELECT * FROM links ORDER BY kind,label,id LIMIT :limit OFFSET :offset)
-            SELECT (SELECT jsonb_object_agg(kind,n) FROM counts) AS counts,
-                   (SELECT jsonb_agg(to_jsonb(page) ORDER BY kind,label,id) FROM page) AS items""",
-        args,
-    )
-    counts = dict(linked["counts"] or {})
-    for d in upstream:
-        counts[d["kind"]] = counts.get(d["kind"], 0) + 1
-    result["dependency_counts"] = counts
-    result["dependencies"] = selected_inputs + (linked["items"] or [])
-    total = sum(counts.values())
-    result["has_more_dependencies"] = dependency_offset + len(result["dependencies"]) < total
-    result["next_dependency_offset"] = (
-        dependency_offset + len(result["dependencies"]) if result["has_more_dependencies"] else None
-    )
     return result
 
 

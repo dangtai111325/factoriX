@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Network } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -55,15 +54,11 @@ export function ModelConnections({ modelId, revision }: {modelId: string; revisi
         <InlineNotice>{error}</InlineNotice>
         <Button size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Retry</Button>
       </div> : !result ? <p role="status">Loading model links…</p> : <>
-        <section aria-label="Field dependencies">
-          <h3 className="mb-2 font-semibold text-fx-ink">Field dependencies</h3>
+        <section aria-label="Field outputs">
+          <h3 className="mb-2 font-semibold text-fx-ink">Field outputs</h3>
           {result.fields.length ? <ul className="max-h-60 divide-y divide-fx-border overflow-auto">
             {result.fields.map(field => <li key={field.point_id} className="py-2">
-              <Link className="inline-flex items-center gap-2 font-semibold text-fx-primary hover:underline"
-                to={'/factory/graph?pointId=' + encodeURIComponent(field.point_id)}>
-                <Network size={14} className="shrink-0" aria-hidden="true" />
-                <span className="break-all">{field.field_path || field.label}</span>
-              </Link>
+              <span className="break-all font-semibold text-fx-ink">{field.field_path || field.label}</span>
               <div className="mt-1"><SourceActions source={field} canViewApi={manageOutputs}
                 canCreateOutput={manageOutputs} /></div>
             </li>)}

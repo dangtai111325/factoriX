@@ -224,7 +224,7 @@ async def cancel(session, ctx, run_id):
     return await describe(session, ctx, await find(session, ctx, run_id), verify=False)
 
 
-async def download(session, ctx, run_id, fmt):
+async def download(session, ctx, run_id, fmt, *, revalidate_session=None):
     row = await find(session, ctx, run_id)
     if row["status"] not in ("PARTIAL", "COMPLETED") or fmt not in ("pdf", "csv"):
         raise unavailable()
@@ -240,7 +240,12 @@ async def download(session, ctx, run_id, fmt):
     content = bytes(artifact["content"])
     if hashlib.sha256(content).hexdigest() != artifact["sha256"]:
         raise AppError(503, "ARTIFACT_DAMAGED", "Generate a replacement for this file.")
-    await note(session, ctx, "run", run_id, "DOWNLOADED", format=fmt, version=row["version"])
+    # The artifact read can outlast the account, source grants or console session.
+    current = await access(session, ctx.tenant, ctx.actor)
+    await authorize_run(session, current, row)
+    if revalidate_session is not None:
+        await revalidate_session()
+    await note(session, current, "run", run_id, "DOWNLOADED", format=fmt, version=row["version"])
     return content
 
 

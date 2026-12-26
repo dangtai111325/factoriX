@@ -1,13 +1,13 @@
-import { reportTabs, canOpenReportSchedules } from './reportNavigation';
+import { canOpenReportSchedules } from './reportNavigation';
 import { Checkbox as CheckboxControl, Select as SelectControl } from '../../components/common/FormControls';
 import { DataTable } from '../../components/common/DataTable';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
-import { Link, Navigate, Outlet } from 'react-router-dom';
-import { Copy, Download, FileText, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { Link, Navigate, Outlet, useMatch } from 'react-router-dom';
+import { CalendarClock, ChevronLeft, Copy, Download, FileText, Pencil, Plus, RefreshCw } from 'lucide-react';
 import { FeaturePage } from '../../components/common/FeaturePage';
 import { Badge } from '../../components/common/Badge';
-import { Button } from '../../components/common/Button';
+import { Button, buttonClassName } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
 import { ReportBuilder, ScopeEditor } from './ReportBuilder';
@@ -20,11 +20,15 @@ import type { ReportInfo, ReportRun, ReportTemplate, Scope, TimeRange } from './
 
 export function ReportsLayout() {
   const { info, loading } = useReportAccess();
+  const schedules = useMatch('/reports/schedules');
   if (loading) return <p className="py-2 text-[13px] text-fx-muted" role="status">Checking report access…</p>;
   if (!info?.capabilities.includes('reports.read')) return <Card title="Reports unavailable"><p>Report access is unavailable for this account or installation.</p></Card>;
-  const tabs = reportTabs(info.capabilities);
   return (
-    <FeaturePage title="Reports" subtitle="Manage templates, generated reports and schedules." tabs={tabs}>
+    <FeaturePage title="Reports" action={schedules && (
+      <Link to="/reports/library" className={buttonClassName('outline', 'sm')}>
+        <ChevronLeft size={14} aria-hidden="true" />Back to Report Library
+      </Link>
+    )}>
       <Outlet />
     </FeaturePage>
   );
@@ -80,7 +84,14 @@ function Library({ info }: { info: ReportInfo }) {
     {generating && <GeneratePanel template={generating} info={info} onClose={() => setGenerating(null)}
       onGenerated={run => { setGenerating(null); setNotice('Report queued · ' + run.id); }} />}
     <Card title="Report Library" subtitle="Manage versioned report templates and generate reports from saved revisions."
-      action={info.capabilities.includes('reports.manage') && <Button size="sm" icon={<Plus size={14} />} onClick={() => { setEditing('new'); setGenerating(null); }}>New template</Button>}>
+      action={<>
+        {canOpenReportSchedules(info.capabilities) && (
+          <Link to="/reports/schedules" className={buttonClassName('outline', 'sm')}>
+            <CalendarClock size={14} aria-hidden="true" />Schedules
+          </Link>
+        )}
+        {info.capabilities.includes('reports.manage') && <Button size="sm" icon={<Plus size={14} />} onClick={() => { setEditing('new'); setGenerating(null); }}>New template</Button>}
+      </>}>
       <div className="space-y-3">
         <div className="max-w-sm"><SearchField label="Search report templates" placeholder="Template name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} /></div>
         {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading templates…</p>}{(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}

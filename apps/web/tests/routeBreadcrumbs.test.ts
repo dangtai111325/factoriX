@@ -17,6 +17,12 @@ test('new navigation tabs have matching breadcrumbs on direct links', () => {
   assert.deepEqual(routeBreadcrumb('/alarms'), { group: 'Operation', title: 'Alarms & Events' });
 });
 
+test('contextual routes retain their breadcrumbs outside the menu', () => {
+  assert.deepEqual(alarmTabs.map(tab => tab.path), ['/alarms/active', '/alarms/rules']);
+  assert.deepEqual(routeBreadcrumb('/alarms/history'), { group: 'Alarms & Events', title: 'Alarm History' });
+  assert.deepEqual(routeBreadcrumb('/reports/schedules'), { group: 'Reports', title: 'Schedules' });
+});
+
 test('administration and existing detail routes retain their labels', () => {
   for (const [path, title] of [
     ['/administration/health', 'System Health'], ['/administration/settings', 'System Settings'],

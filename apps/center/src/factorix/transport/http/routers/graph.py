@@ -180,12 +180,7 @@ async def resolve_sources(body: ResolveSources, ctx: SourceContext):
 
 
 @router.get("/api/v1/data-sources/{point_id}/inspect")
-async def inspect(
-    point_id: UUID,
-    ctx: SourceContext,
-    dependency_offset: int = Query(0, ge=0),
-    dependency_limit: int = Query(50, ge=1, le=100),
-):
+async def inspect(point_id: UUID, ctx: SourceContext):
     session, tenant, node, label, permissions = ctx
     return await data_sources.inspect_source(
         session,
@@ -194,6 +189,4 @@ async def inspect(
         point_id,
         node_label=label,
         permissions=permissions,
-        dependency_offset=dependency_offset,
-        dependency_limit=dependency_limit,
     )

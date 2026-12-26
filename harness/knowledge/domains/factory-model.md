@@ -66,9 +66,9 @@ The authenticated console uses one operator catalog for signal and model-field l
 
 Model explanation uses the committed evaluation ID, schema revision and epoch. For strict summaries, input values, status and coverage come from that same persisted body; inspect individual input rows only after validating their present origin and visibility. Legacy evaluations can have output evidence alone. The Inspector never substitutes current readings for missing historical inputs. A replica without current revision-bound evaluation evidence reports an unknown value. An offline origin is identified in diagnostics. The model-field catalog transmits immutable identity metadata for fields already visible under pairing policy. External publication still requires a separate recipient-specific declaration.
 
-[Progressive tree](../../../apps/web/src/pages/04_KnowledgeGraph/progressiveTree.ts) constructs only the currently open branches and pinned ancestor paths. Structure and Data flow have independent display logic. To investigate slow layout, reproduce with 900 resource fixtures, compare the React Flow node count before and after revealing a distant branch, and check that sample updates do not change topology.
+[Asset view](../../../apps/web/src/pages/04_KnowledgeGraph/assetView.ts) includes every authorized asset unless a focus or origin filter is active. Per-asset controls create signal groups on demand. View in graph resolves the exact signal against the authorized catalog, expands its owner and prioritizes the selected row. Test repeated names across origins and signals on non-leaf assets. Live quality changes must not trigger layout.
 
 - [PostgreSQL tests](../../../apps/center/tests/integration/test_operator_source_inspector.py) exercise accent-insensitive lookup, real HTTP resolution and revocation.
 - [Model identity tests](../../../apps/center/tests/integration/test_data_api_model_identity.py) distinguish ordinary metadata from onward grants.
 - [Strict evaluation tests](../../../apps/center/tests/unit/test_source_evaluation_explanation.py) exercise missing inputs and mismatched owners.
-- [Progressive tree tests](../../../apps/web/tests/progressiveTree.test.ts) check initial bounds, paging and search reveal.
+- [Asset view tests](../../../apps/web/tests/assetView.test.ts) check wide hierarchies, focus and signal ownership.

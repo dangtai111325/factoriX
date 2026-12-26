@@ -2,9 +2,11 @@
 
 import os
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi import Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -12,10 +14,12 @@ from factorix.application.reports import catalog, definitions, jobs, worker, eng
 from factorix.application.reports.contracts import Template, Period, Schedule
 from factorix.application.reports.render import render
 from factorix.platform.errors import AppError
+from factorix.platform.security import hash_token
+from factorix.transport.http.routers import reports
 
 
 @pytest.mark.asyncio
-async def test_report_fences_and_artifact_lifecycle():
+async def test_report_fences_and_artifact_lifecycle(monkeypatch):
     db = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
     try:
         async with AsyncSession(db) as s:
@@ -74,9 +78,21 @@ async def test_report_fences_and_artifact_lifecycle():
             artifacts = render(
                 {**draft.payload(), "id": str(saved["id"]), "revision": 1}, dict(id=str(row["id"]), version=2), result
             )
+            # The generating account loses write access after rendering.
+            async with s.begin_nested() as savepoint:
+                await sql("UPDATE admin_accounts SET role='VIEWER' WHERE id=:actor")
+                with pytest.raises(AppError, match="lost access") as denied:
+                    await worker.finish(s, claimed, result, artifacts)
+                assert denied.value.code == "REPORT_ACCESS_CHANGED"
+                count = await sql("SELECT count(*) FROM report_artifacts WHERE run_id=:id", id=row["id"])
+                assert count.scalar_one() == 0
+                status = await sql("SELECT status FROM report_runs WHERE id=:id", id=row["id"])
+                assert status.scalar_one() == "GENERATING"
+                await savepoint.rollback()
             await worker.finish(s, claimed, result, artifacts)
             assert await jobs.download(s, ctx, row["id"], "pdf") == artifacts["pdf"]
             assert await jobs.download(s, ctx, row["id"], "csv") == artifacts["csv"]
+            await check_download_revocation(s, ctx, row["id"], sql, monkeypatch)
             assert (await jobs.listing(s, ctx, None, 20))["items"][0]["can_download"] or any(
                 r["can_download"] for r in (await jobs.listing(s, ctx, None, 20))["items"]
             )
@@ -107,9 +123,55 @@ async def test_report_fences_and_artifact_lifecycle():
     finally:
         await db.dispose()
 
+async def check_download_revocation(session, ctx, run_id, sql, monkeypatch):
+    token = uuid4().hex
+    await sql(
+        """INSERT INTO sessions (id, admin_id, token_hash, csrf_hash, expires_at, created_at)
+        VALUES (:id,:actor,:token,:csrf,now()+interval '1 hour',now())""",
+        id=uuid4(), token=hash_token(token), csrf=hash_token(uuid4().hex),
+    )
+
+    def request(fmt):
+        return Request({
+            "type": "http", "method": "GET", "path": f"{reports.BASE}/runs/{run_id}/{fmt}",
+            "route": SimpleNamespace(path=f"{reports.BASE}/runs/{{run_id}}/{fmt}"),
+            "path_params": {"run_id": run_id},
+            "headers": [(b"cookie", f"fx_session={token}".encode())],
+        })
+
+    console = reports.Context(session, ctx)
+    assert (await reports.pdf(run_id, console, request("pdf"))).body.startswith(b"%PDF-")
+
+    async def downloads():
+        return (await sql(
+            "SELECT count(*) FROM audit_events WHERE entity_id=:id AND event_type='REPORT_DOWNLOADED'",
+            id=run_id,
+        )).scalar_one()
+
+    assert await downloads() == 3
+    fetch_one = jobs.fetch_one
+    for fmt, change, code in (
+        ("csv", "UPDATE sessions SET revoked_at=now() WHERE admin_id=:actor", "UNAUTHENTICATED"),
+        ("pdf", "UPDATE admin_accounts SET disabled_at=now() WHERE id=:actor", "REPORT_UNAVAILABLE"),
+        ("pdf", "UPDATE installation_profile SET installation_id=:id WHERE singleton_id=1", "REPORT_UNAVAILABLE"),
+    ):
+        async def revoke_after_read(db, query, params):
+            record = await fetch_one(db, query, params)
+            if "FROM report_artifacts" in query:
+                await sql(change, id=uuid4())
+            return record
+
+        monkeypatch.setattr(jobs, "fetch_one", revoke_after_read)
+        async with session.begin_nested() as savepoint:
+            with pytest.raises(AppError) as denied:
+                await reports.download(console, run_id, fmt, request(fmt))
+            assert denied.value.code == code
+            assert await downloads() == 3
+            await savepoint.rollback()
+
+
 @pytest.mark.asyncio
 async def test_alarm_report_uses_transitions_and_carry_in():
-    from types import SimpleNamespace
     db = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
     try:
         async with AsyncSession(db) as session:

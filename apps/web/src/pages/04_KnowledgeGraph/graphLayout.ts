@@ -44,7 +44,7 @@ export async function layoutGraph(
           ? 150
           : node.type === 'telemetryGroup'
           ? 220
-          : 200;
+          : 220;
       const height =
         node.type === 'signal'
           ? 56
@@ -54,7 +54,7 @@ export async function layoutGraph(
           ? 44
           : node.type === 'telemetryGroup'
           ? 84
-          : 70;
+          : node.type === 'resource' && Number(node.data.signalCount) > 0 ? 96 : 76;
       return {
         id: node.id,
         width,

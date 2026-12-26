@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, get_args
 from uuid import UUID
 
-from fastapi import Depends, Header, Query, Response
+from fastapi import Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.reports import calendar, catalog, definitions, engine, jobs, worker
@@ -161,8 +161,13 @@ async def regenerate(run_id: UUID, ctx: Ctx):
     return await jobs.describe(ctx.session, ctx.who, row, verify=False)
 
 
-async def download(ctx, run_id, fmt):
-    data = await jobs.download(ctx.session, ctx.who, run_id, fmt)
+async def download(ctx, run_id, fmt, request):
+    async def revalidate_session():
+        principal = await admin(request, ctx.session)
+        if _ids(principal) != (ctx.who.tenant, ctx.who.actor):
+            raise catalog.unavailable()
+
+    data = await jobs.download(ctx.session, ctx.who, run_id, fmt, revalidate_session=revalidate_session)
     return Response(
         content=data,
         media_type="application/pdf" if fmt == "pdf" else "text/csv",
@@ -174,13 +179,13 @@ async def download(ctx, run_id, fmt):
 
 
 @router.get(BASE + "/runs/{run_id}/pdf")
-async def pdf(run_id: UUID, ctx: Ctx):
-    return await download(ctx, run_id, "pdf")
+async def pdf(run_id: UUID, ctx: Ctx, request: Request):
+    return await download(ctx, run_id, "pdf", request)
 
 
 @router.get(BASE + "/runs/{run_id}/csv")
-async def csv(run_id: UUID, ctx: Ctx):
-    return await download(ctx, run_id, "csv")
+async def csv(run_id: UUID, ctx: Ctx, request: Request):
+    return await download(ctx, run_id, "csv", request)
 
 
 @router.get(BASE + "/schedules")

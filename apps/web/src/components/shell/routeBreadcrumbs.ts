@@ -20,6 +20,7 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/edge/connection': { group: 'Edge', title: 'Center Connection' },
   '/edge/instances': { group: 'Edge', title: 'Edge Instances' },
   '/edge/sync': { group: 'Edge', title: 'Synchronization' },
+  '/alarms/history': { group: 'Alarms & Events', title: 'Alarm History' },
   '/alarms': { group: 'Operation', title: 'Alarms & Events' },
   '/analytics': { title: analysisTitle },
   '/reports': { title: 'Reports' },

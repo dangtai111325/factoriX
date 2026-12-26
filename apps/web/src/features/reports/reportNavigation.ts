@@ -3,7 +3,6 @@ export function reportTabs(capabilities: readonly string[]) {
   return [
     { path: '/reports/library', label: 'Report Library' },
     { path: '/reports/generated', label: 'Generated Reports' },
-    ...(capabilities.includes('reports.schedule') ? [{ path: '/reports/schedules', label: 'Schedules' }] : []),
   ];
 }
 

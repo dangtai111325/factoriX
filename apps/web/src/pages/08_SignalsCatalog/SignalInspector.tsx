@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom';
 import React, { useState } from 'react';
 import { SourceInspector } from '../../features/dataSources/SourceInspector';
 import { SourceActions } from '../../features/integrations/SourceActions';
@@ -54,6 +55,7 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
 }) => {
   const [inspectId, setInspectId] = useState<string | null>(null);
   const integration = useIntegrationManagement();
+  const navigate = useNavigate();
   if (!isOpen || !signal) return null;
 
   const isEnabled = signal.enabled !== false;
@@ -97,6 +99,8 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 p-3">
+          {signal.resourceId && <Button type="button" size="sm" variant="outline" icon={<Network size={14} />}
+            onClick={() => navigate('/factory/graph?pointId=' + encodeURIComponent(signal.id))}>View in graph</Button>}
           <Button type="button" size="sm" variant="outline" onClick={() => setInspectId(signal.id)}>Data Inspector</Button>
           {!integration.loading && !integration.error && integration.capabilities.includes('outputs.manage') &&
             <SourceActions key={signal.id} signalId={signal.id} canViewApi canCreateOutput />}

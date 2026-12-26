@@ -24,7 +24,7 @@ Bắt đầu với [START_HERE](../START_HERE.md) trên checkout chuẩn. Tách 
 | MQTT, webhook và retry | [MQTT and webhook output delivery and integration metrics](domains/integration-outputs.md) | Theo destination, quyền khi gửi lại và kết quả từng lần gửi |
 | Quy tắc cảnh báo, incident và ACK | [Owner alarm rules, incidents, acknowledgements and replicated events](domains/alarm-management.md) | Theo owner, revision, chuyển trạng thái và đích sự kiện |
 | Mẫu báo cáo, ca, lịch, tải file | [Report definitions, historical computation, schedules and private artifacts](domains/report-jobs.md) | Đối chiếu kỳ, độ phủ từng nguồn, revision và quyền tải hiện tại |
-| Nguồn trùng tên, công thức, graph và dependency | [Shared operator source lookup, Data Inspector and dependency graph](domains/operator-sources.md) | Đối chiếu serving UUID, dữ liệu lần đánh giá và quyền xem nguồn |
+| Nguồn trùng tên, công thức, graph và dependency | [Shared operator source lookup, Data Inspector and Knowledge Graph](domains/operator-sources.md) | Đối chiếu serving UUID, dữ liệu lần đánh giá và quyền xem nguồn |
 | Người dùng, phân quyền, audit và sức khỏe | [Role-based console, account management, audit and system health](domains/operator-administration.md) | Đối chiếu quyền route, trạng thái user và phạm vi phép đo |
 
 Ví dụ với thay đổi ở màn hình Historian:
