@@ -47,6 +47,9 @@ const CenterConnectionPage = lazyNamed(() => import('./pages/16_Edge/CenterConne
 const EdgeInstancesPage = lazyNamed(() => import('./pages/16_Edge/EdgeInstancesPage'), 'EdgeInstancesPage');
 const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'), 'EdgeDetailPage');
 const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
+import { IntegrationLayout } from './features/integrations/IntegrationLayout';
+const ExplorerPage = lazyNamed(() => import('./features/integrations/ExplorerPage'), 'ExplorerPage');
+const ApplicationsPage = lazyNamed(() => import('./features/integrations/ApplicationsPage'), 'ApplicationsPage');
 const SoftwareUpdatesPage = lazyNamed(() => import('./pages/Administration/SoftwareUpdatesPage'), 'SoftwareUpdatesPage');
 
 const PageLoading: React.FC = () => (
@@ -90,6 +93,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/collector/add-data': 'Add Data',
   '/collector/signals': 'Signals',
   '/models': 'Data Models',
+  '/integrations': 'Integrations',
   '/dashboards': 'Dashboard',
   '/historian/storage': 'Storage Management',
   '/historian/historian': 'Historian',
@@ -178,6 +182,13 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/historian/explorer" element={<RedirectWithQuery to="/historian/historian" />} />
               <Route path="/historian/policies" element={<RedirectWithQuery to="/historian/storage" extraParams={{ tab: 'objects' }} />} />
               <Route path="/historian/retention" element={<RedirectWithQuery to="/historian/storage" extraParams={{ tab: 'objects' }} />} />
+
+              <Route path="/integrations" element={<IntegrationLayout />}>
+                <Route index element={<Navigate to="explorer" replace />} />
+                <Route path="explorer" element={<ExplorerPage />} />
+                <Route path="applications" element={<ApplicationsPage />} />
+              </Route>
+              <Route path="/administration/integrations" element={<RedirectWithQuery to="/integrations/explorer" />} />
 
               {/* Administration */}
               <Route path="/administration/software-updates" element={<SoftwareUpdatesPage />} />

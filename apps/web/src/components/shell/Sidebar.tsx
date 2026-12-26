@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutDashboard,
   Network,
+  Plug,
   Bell,
   LineChart,
   FileText,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../features/auth';
+import { canAccessIntegrations, integrationTabs } from '../../features/integrations/navigation';
 import { useInstallation } from '../../features/installation';
 import factorixLogo from '../../assets/factorix_brand_logo.png';
 import { MOBILE_QUERY, setSidebarOpen, useSidebarOpen } from './sidebarState';
@@ -76,6 +78,12 @@ const baseNav: NavGroup[] = [
     ],
   },
   {
+    id: 'integrations',
+    label: 'Integrations',
+    icon: Plug,
+    children: [...integrationTabs],
+  },
+  {
     id: 'dashboards',
     label: 'Dashboard',
     icon: LayoutDashboard,
@@ -133,14 +141,13 @@ const administrationGroup: NavGroup = {
     { label: 'Software Updates', path: '/administration/software-updates' },
     { label: 'General Settings', path: '/administration/general', soon: true },
     { label: 'Users & Roles', path: '/administration/users', soon: true },
-    { label: 'Integrations', path: '/administration/integrations', soon: true },
     { label: 'Audit Log', path: '/administration/audit', soon: true },
   ],
 };
 
 export const Sidebar: React.FC = () => {
   const location = useLocation();
-  const { signOut } = useAuth();
+  const { signOut, state } = useAuth();
   const { capabilities, profile } = useInstallation();
   const mainNav = React.useMemo<NavGroup[]>(() => {
     const edgeGroup: NavGroup = capabilities.can_manage_fleet
@@ -162,8 +169,9 @@ export const Sidebar: React.FC = () => {
             { label: 'Synchronization', path: '/edge/sync' },
           ],
         };
-    return [...baseNav, edgeGroup, administrationGroup];
-  }, [capabilities.can_manage_fleet]);
+    const integrationsAllowed = state.status === 'authenticated' && canAccessIntegrations(state.user.role);
+    return [...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed), edgeGroup, administrationGroup];
+  }, [capabilities.can_manage_fleet, state]);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
   const studioOpen = /^\/dashboards\/[^/]+\/edit\/?$/.test(location.pathname);
@@ -211,7 +219,7 @@ export const Sidebar: React.FC = () => {
   // Released groups are open by default. A remembered choice applies only to the groups it names:
   // a group added later (Historian & Storage) opens like the others instead of starting collapsed.
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
-    const defaults: Record<string, boolean> = { factory: true, collector: true, models: true, historian: true, edge: true, administration: true };
+    const defaults: Record<string, boolean> = { factory: true, collector: true, models: true, historian: true, integrations: true, edge: true, administration: true };
     try {
       const saved = localStorage.getItem('fx.sidebar.groups');
       if (saved) {
