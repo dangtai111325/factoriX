@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { outputEndpointValid, outputScope } from '../src/features/integrations/outputsApi';
+import { deliveryOutcome, outputEndpointValid, outputPolicy, outputScope } from '../src/features/integrations/outputsApi';
 import { integrationRouteCapability, integrationTabsFor } from '../src/features/integrations/navigation';
 
 test('output endpoints require TLS and forbid credentials, query and fragment', () => {
@@ -25,4 +25,24 @@ test('output and delivery navigation requires management capabilities', () => {
   assert.equal(integrationTabsFor(['deliveries.read']).length, 3);
   assert.equal(integrationRouteCapability('/integrations/outputs'), 'outputs.manage');
   assert.equal(integrationRouteCapability('/integrations/deliveries'), 'deliveries.read');
+});
+
+test('delivery settings cannot leak across transport and trigger changes', () => {
+  assert.deepEqual(outputPolicy('mqtt', 'periodic', 0, '5'), { qos: 0 });
+  assert.deepEqual(outputPolicy('mqtt', 'change', 1, '0.5'), { qos: 1, deadband: 0.5 });
+  assert.deepEqual(outputPolicy('webhook', 'change', 0, ''), {});
+  assert.deepEqual(outputPolicy('webhook', 'change', 1, '2'), { deadband: 2 });
+  for (const trigger of ['alarm', 'report'] as const) {
+    assert.deepEqual(outputPolicy('mqtt', trigger, 0, '5'), { qos: 1 });
+    assert.deepEqual(outputPolicy('webhook', trigger, 0, '5'), {});
+  }
+  for (const threshold of ['0', '-1', '1e500', 'NaN']) {
+    assert.throws(() => outputPolicy('mqtt', 'change', 1, threshold), RangeError);
+  }
+});
+
+test('a successful send is labelled with the available acknowledgement', () => {
+  assert.equal(deliveryOutcome({ kind: 'mqtt', qos: 0 }), 'Best effort · no acknowledgement');
+  assert.equal(deliveryOutcome({ kind: 'mqtt', qos: 1 }), 'Broker acknowledged');
+  assert.equal(deliveryOutcome({ kind: 'webhook' }), 'Receiver accepted');
 });

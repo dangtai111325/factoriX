@@ -7,7 +7,7 @@ import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
 import { alarmGet, alarmUrl, type Page, type Rule } from '../alarms/alarmApi';
 import { useInstallation } from '../installation';
-import { createOutput, outputEndpointValid, outputScope, outputSources, type CreatedOutput, type OutputDraft, type OutputSource, type OutputTrigger } from './outputsApi';
+import { createOutput, outputEndpointValid, outputPolicy, outputScope, outputSources, type CreatedOutput, type OutputDraft, type OutputSource, type OutputTrigger } from './outputsApi';
 
 type EventSource = { id: string; name: string };
 function EventSourcePicker({ kind, selected, onChange }: {
@@ -34,7 +34,7 @@ function EventSourcePicker({ kind, selected, onChange }: {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [kind, query, cursor]);
   return <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
-    <legend className="px-1 font-semibold">{kind === 'alarm' ? 'Alarm rules' : 'Report templates'} ({selected.length}/50)</legend>
+    <legend className="px-1 text-[13px] font-semibold">{kind === 'alarm' ? 'Alarm rules' : 'Report templates'} ({selected.length}/50)</legend>
     <SearchField label="Search event sources" placeholder="Search by name" value={query}
       onChange={value => { setQuery(value); setPages([null]); }} />
     {error && <p role="alert">{error}</p>}
@@ -69,6 +69,8 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [trigger, setTrigger] = useState<OutputDraft['trigger']>('periodic');
+  const [qos, setQos] = useState<0 | 1>(1);
+  const [threshold, setThreshold] = useState('');
   const [interval, setInterval] = useState('1000');
   const [sourceKind, setSourceKind] = useState<'signal' | 'model_field'>('signal');
   const [query, setQuery] = useState('');
@@ -112,9 +114,18 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
       (!eventTrigger && (!/^\d+$/.test(interval) || ms < 1000 || ms > 3600000))) {
       setError('Check the name, TLS endpoint, source selection and interval.'); return;
     }
+    if (kind === 'mqtt' && Boolean(username) !== Boolean(password)) {
+      setError('Enter both broker credentials or leave both fields empty.'); return;
+    }
     if (kind === 'mqtt' && (!profile?.installation_id ||
-      !topic.startsWith('factorix/' + profile.installation_id + '/') || /[+#]/.test(topic))) {
+      !topic.trim().startsWith('factorix/' + profile.installation_id + '/') || /[+#]/.test(topic))) {
       setError('Use a topic under factorix/<installation_id>/ without wildcards.'); return;
+    }
+    let policy;
+    try {
+      policy = outputPolicy(kind, trigger, qos, threshold);
+    } catch (err) {
+      setError(err instanceof RangeError ? err.message : 'Check the delivery settings.'); return;
     }
     setBusy(true); setError('');
     try {
@@ -122,7 +133,7 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
         scope: trigger === 'alarm' ? { rule_ids: events.map(item => item.id) } : { report_ids: events.map(item => item.id) }, point_ids: [],
       } : outputScope(selected);
       const result = await createOutput({
-        name: name.trim(), kind, endpoint: endpoint.trim(), ...selection, trigger, interval_ms: eventTrigger ? 1000 : ms,
+        name: name.trim(), kind, endpoint: endpoint.trim(), ...selection, ...policy, trigger, interval_ms: eventTrigger ? 1000 : ms,
         ...(kind === 'mqtt' ? { topic: topic.trim(), ...(username ? { username } : {}), ...(password ? { password } : {}) } : {}),
       });
       setPassword(''); onCreated(result);
@@ -137,28 +148,29 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
       </label>
       <label className="block text-[12px] font-semibold">Transport
         <select className="fx-input mt-1 w-full" value={kind} onChange={e => {
-          setKind(e.target.value as OutputDraft['kind']); setPassword(''); setUsername(''); setTopic(''); setEndpoint('');
+          setKind(e.target.value as OutputDraft['kind']); setQos(1); setPassword(''); setUsername(''); setTopic(''); setEndpoint('');
         }}><option value="webhook">Webhook</option><option value="mqtt">MQTT</option></select>
       </label>
       <label className="block text-[12px] font-semibold sm:col-span-2">TLS endpoint
-        <input required className="fx-input mt-1 w-full" placeholder={kind === 'mqtt' ? 'mqtts://broker.example:8883' : 'https://example.com/receive'}
+        <input required maxLength={512} className="fx-input mt-1 w-full" placeholder={kind === 'mqtt' ? 'mqtts://broker.example:8883' : 'https://example.com/receive'}
           value={endpoint} onChange={e => setEndpoint(e.target.value)} />
       </label>
       {kind === 'mqtt' && <>
         <label className="block text-[12px] font-semibold sm:col-span-2">Topic
-          <input required className="fx-input mt-1 w-full" value={topic} onChange={e => setTopic(e.target.value)} />
+          <input required maxLength={255} className="fx-input mt-1 w-full" value={topic} onChange={e => setTopic(e.target.value)} />
         </label>
         <p className="break-all text-xs text-fx-muted sm:col-span-2">Prefix · factorix/{profile?.installation_id || 'installation ID'}/</p>
         <label className="block text-[12px] font-semibold">Username (optional)
-          <input autoComplete="off" className="fx-input mt-1 w-full" value={username} onChange={e => setUsername(e.target.value)} />
+          <input maxLength={256} autoComplete="off" className="fx-input mt-1 w-full" value={username} onChange={e => setUsername(e.target.value)} />
         </label>
         <label className="block text-[12px] font-semibold">Password (optional)
-          <input type="password" autoComplete="new-password" className="fx-input mt-1 w-full" value={password} onChange={e => setPassword(e.target.value)} />
+          <input type="password" maxLength={4096} autoComplete="new-password" className="fx-input mt-1 w-full" value={password} onChange={e => setPassword(e.target.value)} />
         </label>
       </>}
         <label className="text-[12px] font-semibold">Trigger
           <select className="fx-input mt-1 w-full" value={trigger} onChange={e => {
-            setTrigger(e.target.value as OutputDraft['trigger']); setSelected([]); setEvents([]);
+            setTrigger(e.target.value as OutputDraft['trigger']);
+            setQos(1); setThreshold(''); setSelected([]); setEvents([]);
           }}>
             {triggers.map(value => <option key={value} value={value}>{triggerNames[value]}</option>)}
           </select>
@@ -167,9 +179,27 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
           <input type="number" min={1000} max={3600000} required className="fx-input mt-1 w-full" value={interval}
             onChange={e => setInterval(e.target.value)} />
         </label>}
+        {kind === 'mqtt' && <label className="block text-[12px] font-semibold">Quality of service
+          <select className="fx-input mt-1 w-full" value={eventTrigger ? 1 : qos} disabled={eventTrigger}
+            onChange={e => setQos(e.target.value === '0' ? 0 : 1)}>
+            <option value="1">QoS 1 · Broker acknowledgement</option>
+            {!eventTrigger && <option value="0">QoS 0 · Best effort</option>}
+          </select>
+          <span className="mt-1 block font-normal text-fx-muted">
+            {eventTrigger || qos === 1 ? 'The broker may receive duplicates. Deduplicate by event ID.'
+              : 'No acknowledgement, retry or replay. Samples may be lost.'}
+          </span>
+        </label>}
+        {trigger === 'change' && <label className="block text-[12px] font-semibold">Deadband (optional)
+          <input type="number" min="0" step="any" className="fx-input mt-1 w-full" value={threshold}
+            placeholder="Any change" onChange={e => setThreshold(e.target.value)} />
+          <span className="mt-1 block font-normal text-fx-muted">
+            Send numeric changes larger than this amount in each source’s unit. Quality changes always trigger a send.
+          </span>
+        </label>}
       </div>
       {eventTrigger ? <EventSourcePicker key={trigger} kind={trigger as 'alarm' | 'report'} selected={events} onChange={setEvents} /> :
-      <fieldset className="space-y-2 rounded-lg border border-[#E3EAF3] p-3">
+      <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
         <legend className="px-1 text-[13px] font-semibold">Sources ({selected.length}/50)</legend>
         <select aria-label="Source type" className="fx-input" value={sourceKind} onChange={e => {
           setSourceKind(e.target.value as 'signal' | 'model_field'); setQuery(''); setCursors([null]);
@@ -178,11 +208,11 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
           onChange={value => { setQuery(value); setCursors([null]); }} />
         {loading && <p role="status">Loading sources…</p>}
         {!loading && !error && !options.length && <p className="text-xs">No eligible sources found.</p>}
-        <div className="max-h-52 overflow-auto divide-y divide-[#E3EAF3]">
+        <div className="max-h-52 overflow-auto divide-y divide-fx-border">
           {options.map(item => <label key={item.point_id} className="flex items-start gap-2 py-2 text-[13px]">
             <input type="checkbox" checked={selected.some(s => s.point_id === item.point_id)}
               disabled={selected.length >= 50 && !selected.some(s => s.point_id === item.point_id)} onChange={() => toggle(item)} />
-            <span>{item.label}<span className="block text-xs text-[#657794]">{item.origin_name} · {item.path}</span></span>
+            <span>{item.label}<span className="block text-xs text-fx-muted">{item.origin_name} · {item.path}</span></span>
           </label>)}
         </div>
         <div className="flex items-center gap-2">

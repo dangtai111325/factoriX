@@ -4,7 +4,8 @@ import type { Grant, GrantOption, Scope } from './applicationsApi';
 const base = '/api/v1/integrations/outputs';
 export type OutputTrigger = 'periodic' | 'change' | 'alarm' | 'report';
 export type OutputScope = Scope | { rule_ids: string[] } | { report_ids: string[] };
-export type Output = {
+export type OutputPolicy = { qos?: 0 | 1 | null; deadband?: number | null };
+export type Output = OutputPolicy & {
   id: string; name: string; kind: 'mqtt' | 'webhook'; endpoint: string; topic: string | null;
   scope: OutputScope; point_ids: string[]; trigger: OutputTrigger; interval_ms: number; revision: number;
   state: 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'REVOKED'; created_at: string; updated_at: string;
@@ -20,7 +21,7 @@ export type Delivery = {
     started_at: string; finished_at: string | null; payload_bytes: number;
   }[];
 };
-export type OutputDraft = {
+export type OutputDraft = OutputPolicy & {
   name: string; kind: Output['kind']; endpoint: string; topic?: string; username?: string; password?: string;
   scope: OutputScope; point_ids: string[]; trigger: Output['trigger']; interval_ms: number;
 };
@@ -62,4 +63,20 @@ export function outputEndpointValid(value: string, kind: Output['kind']) {
 export function outputScope(sources: OutputSource[]): { scope: Scope; point_ids: string[] } {
   const grants: Grant[] = sources.map(source => source.grant);
   return { scope: { permissions: ['values.read'], grants }, point_ids: sources.map(source => source.point_id) };
+}
+
+export function outputPolicy(kind: Output['kind'], trigger: OutputTrigger, qos: 0 | 1, threshold: string): OutputPolicy {
+  const telemetry = trigger === 'change' || trigger === 'periodic';
+  const policy: OutputPolicy = kind === 'mqtt' ? { qos: telemetry ? qos : 1 } : {};
+  if (trigger === 'change' && threshold.trim()) {
+    const value = Number(threshold);
+    if (!Number.isFinite(value) || value <= 0) throw new RangeError('Enter a positive deadband or leave it empty.');
+    policy.deadband = value;
+  }
+  return policy;
+}
+
+export function deliveryOutcome(output: Pick<Output, 'kind' | 'qos'>) {
+  if (output.kind === 'webhook') return 'Receiver accepted';
+  return output.qos === 0 ? 'Best effort · no acknowledgement' : 'Broker acknowledged';
 }

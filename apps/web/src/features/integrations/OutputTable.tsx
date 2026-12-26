@@ -19,6 +19,7 @@ export function displayTime(value: string | null) {
 
 export function deliveryReason(reason: string) {
   const messages: Record<string, string> = {
+    BEST_EFFORT: 'Best effort · no acknowledgement',
     BROKER_UNAVAILABLE: 'Broker unavailable', BROKER_TIMEOUT: 'Broker took too long to respond',
     PUBACK_TIMEOUT: 'Broker did not acknowledge the message', DNS_UNAVAILABLE: 'Destination could not be resolved',
     HTTP_RETRY: 'Receiver requested a retry', HTTP_REJECTED: 'Receiver rejected the message',
@@ -71,7 +72,7 @@ export function OutputTable({ items, select }: { items: Output[]; select: (actio
         onClick={() => setSelected(selected === item.id ? '' : item.id)}>
         <ChevronDown size={15} className={selected === item.id ? 'shrink-0 rotate-180' : 'shrink-0'} />
         <span className="max-w-64 break-words">{item.name}
-          <span className="block text-[12px] font-normal text-fx-muted">{item.kind === 'mqtt' ? 'MQTT' : 'HTTPS webhook'}</span>
+          <span className="block text-[12px] font-normal text-fx-muted">{item.kind === 'mqtt' ? 'MQTT · QoS ' + (item.qos ?? 1) : 'HTTPS webhook'}</span>
         </span>
       </button> },
       { key: 'state', label: 'State', render: item => <StatusBadge status={item.state}
@@ -81,7 +82,7 @@ export function OutputTable({ items, select }: { items: Output[]; select: (actio
       { key: 'delivery', label: 'Delivery', render: item => <>
         {item.failed || item.last_error ? <StatusBadge status="FAILED" label={item.failed ? item.failed + ' failed' : 'Last attempt failed'} />
           : item.pending ? <StatusBadge status="QUEUED" label={item.pending + ' pending'} />
-          : item.last_success_at ? <StatusBadge status="GOOD" label="Delivered" />
+          : item.last_success_at ? <StatusBadge status="GOOD" label={item.qos === 0 ? 'Best effort' : item.kind === 'mqtt' ? 'Acknowledged' : 'Accepted'} />
           : <span className="text-fx-muted">No deliveries</span>}
         {item.pending > 0 && (item.failed > 0 || item.last_error) && <span className="block text-[12px]">{item.pending} pending</span>}
       </> },
@@ -101,6 +102,8 @@ export function OutputTable({ items, select }: { items: Output[]; select: (actio
       </div>
       <dl className="grid gap-3 sm:grid-cols-2">
         <div><dt className="text-[12px] text-fx-muted">Destination</dt><dd className="break-all">{output.endpoint}</dd></div>
+        {output.deadband != null && <div><dt className="text-[12px] text-fx-muted">Deadband</dt>
+          <dd>Absolute change &gt; {output.deadband}</dd></div>}
         {output.topic && <div><dt className="text-[12px] text-fx-muted">Topic</dt><dd className="break-all">{output.topic}</dd></div>}
       </dl>
       {output.last_error && <p className="text-red-700">{deliveryReason(output.last_error)}</p>}
