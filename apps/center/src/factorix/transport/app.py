@@ -274,7 +274,9 @@ def _mount_spa() -> None:
                         media_type += "; charset=utf-8"
                     headers.update({"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
                     return Response(content=body, media_type=media_type, headers=headers)
-            return FileResponse(candidate, headers=headers or None)
+            # Minimal appliance images may lack the system MIME database for WOFF2.
+            media_type = "font/woff2" if candidate.suffix.lower() == ".woff2" else None
+            return FileResponse(candidate, headers=headers or None, media_type=media_type)
         return FileResponse(index, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
