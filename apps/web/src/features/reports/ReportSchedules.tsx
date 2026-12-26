@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Plus } from 'lucide-react';
 import React, { useState } from 'react';
 import { Button } from '../../components/common/Button';
@@ -60,14 +61,14 @@ function ScheduleEditor({ existing, info, onSave, onCancel }: {
       <label key={day}><input type="checkbox" checked={draft.weekdays.includes(i + 1)} onChange={e => patch({ weekdays: e.target.checked ? [...draft.weekdays, i + 1].sort() : draft.weekdays.filter(d => d !== i + 1) })} /> {day}</label>)}</fieldset>}
     <fieldset className="space-y-2"><legend className="font-semibold">Report template</legend>
       <SearchField label="Search templates" placeholder="Template name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-      {templates.error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{templates.error}</p>}
+      {templates.error && <InlineNotice>{templates.error}</InlineNotice>}
       <div className="max-h-40 overflow-auto">{templates.page?.items.map(t => <label key={t.id} className="block text-xs py-1">
         <input type="radio" name="schedule-template" checked={draft.template_id === t.id} onChange={() => patch({ template_id: t.id })} /> {t.name} · r{t.revision}</label>)}</div>
       {draft.template_id && <p className="break-all text-xs text-fx-muted">Selected · {draft.template_id}</p>}
       <PageControls cursors={cursors} next={templates.page?.next_cursor} setCursors={setCursors} />
     </fieldset>
     <label><input type="checkbox" checked={draft.enabled} disabled={draft.frequency === 'manual'} onChange={e => patch({ enabled: e.target.checked })} /> Enabled</label>
-    {error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {preview && <div className="rounded border border-fx-border p-2"><strong>Next runs</strong>
       {preview.next.map(n => <p key={n.scheduled_at}>{displayUtc(n.scheduled_at)} · <RangeText range={n.range} /></p>)}
       {preview.issues.map((issue, i) => <p key={i}>{issue}</p>)}</div>}
@@ -109,7 +110,7 @@ function ShiftEditor({ existing, onSave, onCancel }: { existing?: Shift; onSave:
     </div>)}
     <Button size="sm" variant="outline" onClick={() => patch({ periods: [...draft.periods, { name: '', start_local: '00:00', end_local: '08:00' }] })}>Add period</Button>
     <label className="block">Production date<input type="date" className="fx-input mt-1" value={date} onChange={e => { setDate(e.target.value); setPreview(null); }} /></label>
-    {error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {preview && <div><strong>Production windows</strong>{preview.windows.map((w, i) => <p key={i}>{w.name} · {w.production_date} · <RangeText range={w.range} /></p>)}
       {preview.issues.map((issue, i) => <p key={i}>{issue}</p>)}</div>}
     <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy || !date} onClick={() => void submit(true)}>Preview windows</Button>
@@ -148,7 +149,7 @@ export function ReportSchedules({ info }: { info: ReportInfo }) {
           onClick={() => { setTab(t); setCursors([null]); setError(''); }}>{t === 'schedules' ? 'Schedules' : 'Production shifts'}</Button>)}
         {canManage && <Button size="sm" className="ml-auto" icon={<Plus size={14} />} onClick={() => setEditing('new')}>New {tab === 'schedules' ? 'schedule' : 'shifts'}</Button>}
       </div>
-      {(error || schedules.error || shifts.error) && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error || (tab === 'schedules' ? schedules.error : shifts.error)}</p>}
+      {(error || schedules.error || shifts.error) && <InlineNotice>{error || (tab === 'schedules' ? schedules.error : shifts.error)}</InlineNotice>}
       {(tab === 'schedules' ? schedules.loading : shifts.loading) && <p role="status">Loading…</p>}
       {page && !page.items.length && <p>No {tab} configured.</p>}
       {tab === 'schedules' ? schedules.page?.items.map(s => <div key={s.id} className="space-y-1 border-b border-fx-border py-2">

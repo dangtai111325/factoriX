@@ -1,3 +1,7 @@
+import { formatTimestamp } from '../../lib/format';
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { Download, Play, Square } from 'lucide-react';
+import { Checkbox } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -38,25 +42,25 @@ export function BrowserTracePanel() {
     <div className="space-y-3 text-[13px]">
       <p>Captures frame receipt and Signals catalog DOM updates for up to 32 selected signals. No signal values are collected.</p>
       {session ? <div className="space-y-2">
-        <p role="status">Capture active · {session.signal_ids.length} signals · session {session.id}</p>
-        <p className="text-xs text-fx-muted">Lease expires {new Date(session.expires_at_ms).toISOString()} · hard end {new Date(session.hard_end_ms).toISOString()}.
+        <InlineNotice tone="info">Capture active · {session.signal_ids.length} signals · session {session.id}</InlineNotice>
+        <p className="text-xs text-fx-muted">Lease expires {formatTimestamp(new Date(session.expires_at_ms).toISOString())} · hard end {formatTimestamp(new Date(session.hard_end_ms).toISOString())} (local).
           Keep this tab open. Background throttling can interrupt renewal.</p>
-        <Button size="sm" variant="danger" disabled={busy} onClick={() => void stop()}>Stop capture</Button>
+        <Button icon={<Square size={14} aria-hidden="true" />} size="sm" variant="danger" disabled={busy} onClick={() => void stop()}>Stop capture</Button>
       </div> : <>
         <SearchField label="Search trace signals" placeholder="Name, path or origin" value={query} onChange={setQuery} />
-        <div className="max-h-48 overflow-auto divide-y divide-fx-border">
-          {matches.slice(0, 100).map(s => <label key={s.id} className="flex items-center gap-2 py-1.5">
-            <input type="checkbox" checked={selected.includes(s.id)} disabled={selected.length >= 32 && !selected.includes(s.id)}
+        <div className="max-h-48 overflow-auto divide-y divide-fx-border rounded-control border border-fx-border">
+          {matches.slice(0, 100).map(s => <label key={s.id} className="text-xs flex items-center gap-2 px-3 py-2">
+            <Checkbox checked={selected.includes(s.id)} disabled={selected.length >= 32 && !selected.includes(s.id)}
               onChange={e => setSelected(old => e.target.checked ? [...old, s.id] : old.filter(id => id !== s.id))} />
-            <span>{s.name} · {s.resourcePath} · {s.originLabel || 'Local'}</span></label>)}
+            <span className="min-w-0 break-words"><strong>{s.name}</strong><span className="block text-xs text-fx-muted">{s.resourcePath} · {s.originLabel || 'Local'}</span></span></label>)}
           {!matches.length && <p>No matching signals.</p>}
         </div>
         {matches.length > 100 && <p className="text-xs text-fx-muted">Refine the search to see more matching signals.</p>}
         <p className="text-xs">Selected {selected.length} / 32</p>
-        <Button size="sm" disabled={!selected.length || busy} onClick={() => void start()}>Start capture</Button>
+        <Button icon={<Play size={14} aria-hidden="true" />} size="sm" disabled={!selected.length || busy} onClick={() => void start()}>Start capture</Button>
       </>}
-      {(session || lastId) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void download()}>Export metadata</Button>}
-      {error && <p role="alert">{error}</p>}
+      {(session || lastId) && <Button icon={<Download size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={busy} onClick={() => void download()}>Export metadata</Button>}
+      {error && <InlineNotice className="my-2">{error}</InlineNotice>}
       <p className="text-xs text-fx-muted">Open Signals in this same tab to measure rendered rows. T7 records a DOM commit, not a painted pixel.
         Export regularly during long runs to avoid ring-buffer loss.</p>
     </div>

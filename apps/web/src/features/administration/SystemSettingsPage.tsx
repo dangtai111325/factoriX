@@ -1,5 +1,8 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { FeaturePage } from '../../components/common/FeaturePage';
+import { Pencil, Save } from 'lucide-react';
+import { TextInput } from '../../components/common/FormControls';
 import { BrowserTracePanel } from './BrowserTracePanel';
-import { TextInput, Select, DateTimePicker, Checkbox } from '../../components/common/FormControls';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
@@ -20,8 +23,8 @@ export function SystemSettingsPage() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const allowed = state.status === 'authenticated' && hasPermission(state.user, 'admin.system');
-  if (!allowed) return <Card title="System Settings"><p>Access denied.</p></Card>;
-  if (!profile) return <Card title="System Settings"><p role="status">Installation profile unavailable.</p></Card>;
+  if (!allowed) return <FeaturePage title="System Settings"><Card><InlineNotice className="my-2">System administration permission is required.</InlineNotice></Card></FeaturePage>;
+  if (!profile) return <FeaturePage title="System Settings"><Card><InlineNotice tone="warning">Installation profile unavailable.</InlineNotice></Card></FeaturePage>;
   function edit() { if (!profile) return; setName(profile.display_name); setTimezone(profile.timezone); setVersion(profile.version); setError(''); setNotice(''); }
   async function save() {
     if (version === null || !name.trim() || !timezone.trim()) return;
@@ -31,15 +34,17 @@ export function SystemSettingsPage() {
     try { await saveSettings({ expected_version: version, display_name: name.trim(), timezone: timezone.trim() }); setVersion(null); setNotice('System settings saved. Stored timestamps are unchanged.'); }
     catch (err) { setError(adminError(err)); } finally { setBusy(false); }
   }
-  return <div className="space-y-4">
-    <Card title="System Settings" subtitle="Installation settings and time display.">
-      {version === null ? <div className="space-y-2 text-[13px]"><p>Display name · {profile.display_name}</p><p>Timezone · {profile.timezone}</p>
-        <Button size="sm" variant="outline" onClick={edit}>Edit settings</Button></div> :
-        <div className="space-y-3 text-[13px]"><label className="block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
-          <label className="block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
+  return <FeaturePage title="System Settings" subtitle="Manage installation settings and time display.">
+    <Card title="Installation settings" action={version === null && <Button icon={<Pencil size={14} />} size="sm" variant="outline" onClick={edit}>Edit settings</Button>}>
+      {version === null ? <dl className="grid gap-3 sm:grid-cols-2">
+        <div><dt className="text-xs text-fx-muted">Display name</dt><dd className="break-words font-medium">{profile.display_name}</dd></div>
+        <div><dt className="text-xs text-fx-muted">Timezone</dt><dd>{profile.timezone}</dd></div>
+      </dl> :
+        <div className="space-y-3 text-[13px]"><label className="text-xs block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
+          <label className="text-xs block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
           <p className="text-xs text-fx-muted">Timezone changes affect display. Stored timestamps and existing schedule definitions remain unchanged.</p>
-          <div className="flex gap-2"><Button disabled={busy} onClick={() => void save()}>Save settings</Button><Button variant="outline" onClick={() => setVersion(null)}>Cancel</Button></div></div>}
-      {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+          <div className="flex gap-2"><Button icon={<Save size={14} aria-hidden="true" />} disabled={busy} onClick={() => void save()}>Save settings</Button><Button variant="outline" onClick={() => setVersion(null)}>Cancel</Button></div></div>}
+      {error && <InlineNotice className="my-2">{error}</InlineNotice>}{notice && <InlineNotice tone="success" className="mt-2">{notice}</InlineNotice>}
     </Card>
     <Card title="Date & Time"><p className="text-[13px]">Installation timezone · {profile.timezone}</p>
       {reports?.capabilities.includes('reports.shifts') && <Link className="text-[#1D63BD] underline text-[13px]" to="/reports/schedules?tab=shifts">Manage production shifts</Link>}
@@ -52,5 +57,5 @@ export function SystemSettingsPage() {
     <BrowserTracePanel />
     <Card title="System Health"><Link to="/administration/health" className="text-[#1D63BD] underline text-[13px]">Open health and capacity</Link></Card>
     <Card title="Software Updates"><Link to="/administration/software-updates" className="text-[#1D63BD] underline text-[13px]">View software update status</Link></Card>
-  </div>;
+  </FeaturePage>;
 }

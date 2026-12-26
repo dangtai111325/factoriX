@@ -1,3 +1,10 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { formatTimestamp as time } from '../../lib/format';
+import { DataTable } from '../../components/common/DataTable';
+import { FeaturePage } from '../../components/common/FeaturePage';
+import { Check, ChevronLeft, ChevronRight, Copy, FilterX, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
+import { TextInput, Select } from '../../components/common/FormControls';
+import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import React, { useEffect, useState } from 'react';
 import { SourceInspector } from '../dataSources/SourceInspector';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -20,10 +27,6 @@ function errorText(err: unknown) {
   if (err instanceof ApiError && err.status === 409) return 'The alarm changed. Refresh and review the latest revision.';
   if (err instanceof ApiError && err.status === 403) return 'Your account cannot perform this action.';
   return 'Could not confirm the request. Refresh before trying again.';
-}
-function time(value: string | null) {
-  if (!value || !Number.isFinite(Date.parse(value))) return '—';
-  return new Date(value).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
 }
 function age(value: string, now: number) {
   const ms = now - Date.parse(value);
@@ -49,9 +52,9 @@ function usePage<T>(path: string, refresh: number) {
   return { page: result?.path === path ? result.data : null, error, loading };
 }
 function Pages({ count, next, onPrevious, onNext }: { count: number; next: string | null; onPrevious: () => void; onNext: () => void }) {
-  return <div className="flex items-center gap-2 text-xs text-fx-muted">
-    <Button size="sm" variant="outline" disabled={count < 2} onClick={onPrevious}>Previous</Button>
-    <span>Page {count}</span><Button size="sm" variant="outline" disabled={!next} onClick={onNext}>Next</Button>
+  return <div className="mt-3 flex items-center justify-end gap-2 border-t border-fx-border pt-3 text-xs text-fx-muted">
+    <Button icon={<ChevronLeft size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={count < 2} onClick={onPrevious}>Previous</Button>
+    <span>Page {count}</span><Button icon={<ChevronRight size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={!next} onClick={onNext}>Next</Button>
   </div>;
 }
 
@@ -78,9 +81,9 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
       setConfirm(false); setRefresh(n => n + 1); onChanged();
     } catch (err) { setError(errorText(err)); }
   }
-  return <Card title="Incident details" action={<Button size="sm" variant="ghost" onClick={onClose}>Close</Button>}>
-    {error && !confirm && <p role="alert">{error}</p>}
-    {!item && !error && <p role="status">Loading incident…</p>}
+  return <Card title="Incident details" action={<Button icon={<X size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={onClose}>Close</Button>}>
+    {error && !confirm && <InlineNotice className="my-2">{error}</InlineNotice>}
+    {!item && !error && <RemoteLoadingState subject="incident" className="!py-5" />}
     {item && <div className="space-y-3 text-[13px] text-fx-body">
       <h3 className="font-bold">{item.rule_name}</h3>
       <div className="flex flex-wrap gap-2"><Badge variant={severityStyle[item.severity]}>{item.severity}</Badge>
@@ -93,19 +96,19 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
         ].map(([label, value]) => <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
       {(item.source_kind === 'signal' || item.source_kind === 'model_field') &&
-        <Button size="sm" variant="outline" onClick={() => setInspectId(item.source_id)}>Inspect data</Button>}
+        <Button icon={<Search size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setInspectId(item.source_id)}>Inspect data</Button>}
       {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} />}
       {item.ack_note && <p>ACK note · {item.ack_note}</p>}
       {item.can_ack && <div className="space-y-2">
-        <label className="block">Acknowledgement note
-          <input className="fx-input mt-1" maxLength={500} value={note} onChange={e => setNote(e.target.value)} />
+        <label className="text-xs block">Acknowledgement note
+          <TextInput className="mt-1" maxLength={500} value={note} onChange={e => setNote(e.target.value)} />
         </label>
-        <Button size="sm" onClick={() => setConfirm(true)}>Acknowledge</Button>
+        <Button icon={<Check size={14} aria-hidden="true" />} size="sm" onClick={() => setConfirm(true)}>Acknowledge</Button>
       </div>}
       {!item.can_ack && <p className="text-xs text-fx-muted">ACK is unavailable for this incident or account.</p>}
       <h4 className="font-bold">Transition timeline</h4>
-      {history.error && <p role="alert">{history.error}</p>}
-      {history.loading && <p role="status">Loading timeline…</p>}
+      {history.error && <InlineNotice className="my-2">{history.error}</InlineNotice>}
+      {history.loading && <RemoteLoadingState subject="timeline" className="!py-5" />}
       <ol className="divide-y divide-fx-border">{history.page?.items.map(row => <li key={row.id} className="py-2">
         <strong>{row.transition}</strong> · {time(row.occurred_at)}
         <p className="text-xs text-fx-muted">Received {time(row.received_at)} · {row.actor || 'System'} · sequence {row.sequence}</p>
@@ -141,38 +144,45 @@ function Incidents() {
     groups.set(key, [...(groups.get(key) || []), item]);
   }
   function row(item: Incident) {
-    return <li key={item.id} className="space-y-1 py-3 text-[13px]">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="font-bold text-[#1D63BD] hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
-        <Badge variant={severityStyle[item.severity]}>{item.severity}</Badge><Badge>{item.state}</Badge>
+    return <li key={item.id} className="grid min-w-0 gap-2 border-b border-fx-border px-3 py-2.5 text-[13px] sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)]">
+      <div className="min-w-0">
+        <button type="button" className="break-words text-left font-bold text-[#1D63BD] hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
+        <p className="break-words text-xs text-fx-muted">{item.source_label} · {item.condition} · {JSON.stringify(item.value)} · {item.quality}</p>
+        <p className="mt-1 break-all text-xs text-fx-muted">Owner {item.origin_id} · {item.link_state || 'Unknown link state'}</p>
       </div>
-      <p className="break-all">{item.source_label} · {item.origin_id}</p>
-      <p className="text-xs text-fx-muted">Activated {time(item.activated_at)} · {age(item.activated_at, now)} · {item.condition} · {JSON.stringify(item.value)} · {item.quality}</p>
-      <p className="text-xs text-fx-muted">Owner {item.origin_id} · {item.link_state || 'Unknown link state'} · {item.acked_at ? 'Acknowledged' : 'Unacknowledged'}</p>
+      <div><div className="flex flex-wrap gap-1"><Badge variant={severityStyle[item.severity]}>{item.severity}</Badge><Badge>{item.state}</Badge></div>
+        <p className="mt-1 text-xs text-fx-muted">{item.acked_at ? 'Acknowledged' : 'Unacknowledged'}</p>
+      </div>
+      <div className="tabular-nums"><time dateTime={item.activated_at}>{time(item.activated_at)}</time>
+        <p className="text-xs text-fx-muted">{age(item.activated_at, now)} elapsed</p></div>
     </li>;
   }
   return <div className="space-y-4">
     {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
     <Card title="Alarms" subtitle="Active incidents and cleared incidents that still need acknowledgement.">
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-        <label className="text-xs font-semibold">State<select className="fx-input mt-1" value={state} onChange={e => { setState(e.target.value as typeof state); resetPage(); }}>
+        <label className="text-xs font-semibold">State<Select className="mt-1" value={state} onChange={e => { setState(e.target.value as typeof state); resetPage(); }}>
           <option value="active">Active</option><option value="needs_action">Needs action</option><option value="all">All</option>
-        </select></label>
-        <label className="text-xs font-semibold">Severity<select className="fx-input mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
+        </Select></label>
+        <label className="text-xs font-semibold">Severity<Select className="mt-1" value={severity} onChange={e => { setSeverity(e.target.value); resetPage(); }}>
           <option value="">All severities</option>{severities.map(s => <option key={s}>{s}</option>)}
-        </select></label>
-        <label className="text-xs font-semibold">Origin ID<input className="fx-input mt-1" value={origin} placeholder="All origins" onChange={e => { setOrigin(e.target.value); resetPage(); }} /></label>
+        </Select></label>
+        <label className="text-xs font-semibold">Origin ID<TextInput className="mt-1" value={origin} placeholder="All origins" onChange={e => { setOrigin(e.target.value); resetPage(); }} /></label>
         <div><span className="text-xs font-semibold">Search</span><SearchField label="Search alarms" placeholder="Rule or source" value={query}
           onChange={value => { setQuery(value); resetPage(); }} /></div>
       </div>
-      {!validOrigin && <p role="alert" className="text-xs text-red-700">Enter a canonical origin UUID.</p>}
+      {!validOrigin && <InlineNotice className="my-2">Enter a canonical origin UUID.</InlineNotice>}
       <div className="my-2 flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
-        <Button size="sm" variant="ghost" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setQuery(''); resetPage(); }}>Clear filters</Button>
+        <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
+        <Button icon={<FilterX size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setQuery(''); resetPage(); }}>Clear filters</Button>
       </div>
-      {loading && <p role="status">Loading alarms…</p>}{error && <p role="alert" className="text-red-700">{error}</p>}
-      {page && !page.items.length && <p>No incidents match these filters.</p>}
-      {page && <div className="divide-y divide-fx-border">{Array.from(groups.entries()).map(([key, items]) =>
+      {loading && <RemoteLoadingState subject="alarms" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
+      {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No incidents match these filters.</p>}
+      {!!page?.items.length && <div>
+        <div aria-hidden="true" className="hidden gap-2 border-y border-fx-border bg-[#F8FAFC] px-3 py-2 text-xs font-bold uppercase tracking-wide text-fx-muted sm:grid sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)]">
+          <span>Rule / source</span><span>Severity / state</span><span>Activated (local)</span>
+        </div>
+        {Array.from(groups.entries()).map(([key, items]) =>
         items.length > 1 ? <details key={key} className="py-2">
           <summary className="cursor-pointer font-semibold">{items[0].cause_label || 'Shared cause'} · {items[0].group_size || items.length} incidents · {items.length} on this page</summary>
           <ul className="divide-y divide-fx-border pl-3">{items.map(row)}</ul>
@@ -194,17 +204,19 @@ function History() {
   return <div className="space-y-4">
     {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
     <Card title="Alarm history" subtitle="Incident transitions retain their original and received times.">
-      <label className="block text-xs font-semibold">Incident ID (optional)<input className="fx-input mt-1" value={incident}
+      <div className="mb-3 flex flex-wrap items-end gap-2"><label className="min-w-0 max-w-md flex-1 basis-48 text-xs font-semibold">Incident ID (optional)<TextInput className="mt-1" value={incident}
         onChange={e => { setIncident(e.target.value); setCursors([null]); }} /></label>
-      <Button className="my-2" size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
-      {loading && <p role="status">Loading history…</p>}{error && <p role="alert">{error}</p>}
-      {page && !page.items.length && <p>No transitions returned.</p>}
-      <ul className="divide-y divide-fx-border">{page?.items.map(row => <li key={row.id} className="py-3 text-[13px]">
-        <strong>{row.transition}</strong> · {time(row.occurred_at)}
-        <p className="text-xs text-fx-muted">Received {time(row.received_at)} · {row.actor || 'System'} · {row.origin_id} · sequence {row.sequence}</p>
-        {row.note && <p>{row.note}</p>}
-        <button type="button" className="text-[#1D63BD] underline" onClick={() => setSelected(row.incident_id)}>Incident {row.incident_id}</button>
-      </li>)}</ul>
+        <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
+      </div>
+      {loading && <RemoteLoadingState subject="history" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
+      {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No transitions match this incident filter.</p>}
+      {!!page?.items.length && <DataTable label="Alarm history" minWidth={720} rows={page.items} rowKey={row => row.id} columns={[
+        { key: 'transition', label: 'Transition', render: row => <><Badge>{row.transition}</Badge><p className="mt-1 break-words text-xs text-fx-muted">{row.note}</p></> },
+        { key: 'times', label: 'Occurred / received (local)', render: row => <div className="tabular-nums"><time dateTime={row.occurred_at}>{time(row.occurred_at)}</time><p className="text-xs text-fx-muted">{time(row.received_at)}</p></div> },
+        { key: 'actor', label: 'Actor / origin', render: row => <div className="max-w-56 break-all">{row.actor || 'System'}<p className="text-xs text-fx-muted">{row.origin_id}</p></div> },
+        { key: 'sequence', label: 'Sequence', className: 'text-right tabular-nums', render: row => row.sequence },
+        { key: 'incident', label: 'Incident', render: row => <button type="button" className="max-w-44 break-all text-left text-xs text-[#1D63BD] hover:underline" onClick={() => setSelected(row.incident_id)}>{row.incident_id}</button> },
+      ]} />}
       <Pages count={cursors.length} next={page?.next_cursor || null} onPrevious={() => setCursors(old => old.slice(0, -1))}
         onNext={() => { if (page?.next_cursor) setCursors(old => [...old, page.next_cursor!]); }} />
     </Card>
@@ -230,22 +242,21 @@ function Rules({ canManage }: { canManage: boolean }) {
   if (editing) return <RuleEditor key={editing === 'new' ? 'new' : editing.id} rule={editing === 'new' ? undefined : editing}
     onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />;
   return <Card title="Alarm rules" subtitle="Rules are editable only at their owner installation."
-    action={canManage && <Button size="sm" onClick={() => setEditing('new')}>New rule</Button>}>
+    action={canManage && <Button icon={<Plus size={14} aria-hidden="true" />} size="sm" onClick={() => setEditing('new')}>New rule</Button>}>
     <SearchField label="Search alarm rules" placeholder="Search rules" value={query} onChange={value => { setQuery(value); setCursors([null]); }} />
-    <Button className="my-2" size="sm" variant="outline" onClick={reload}>Refresh</Button>
-    {loading && <p role="status">Loading rules…</p>}{error && <p role="alert">{error}</p>}
-    {page && !page.items.length && <p>No rules match this search.</p>}
-    <ul className="divide-y divide-fx-border">{page?.items.map(rule => <li key={rule.id} className="flex flex-wrap items-center gap-2 py-3 text-[13px]">
-      <div className="min-w-0 flex-1 break-all"><strong>{rule.name}</strong>
-        <p className="text-xs text-fx-muted">{rule.source_kind} · {rule.source_id} · {rule.condition} · revision {rule.revision}</p>
-      </div>
-      <Badge variant={severityStyle[rule.severity]}>{rule.severity}</Badge>
-      <Badge>{rule.read_only ? 'Mirrored' : rule.enabled ? 'Enabled' : 'Disabled'}</Badge>
-      {canManage && !rule.read_only && <>
-        <Button size="sm" variant="outline" onClick={() => setEditing(rule)}>Edit</Button>
-        <Button size="sm" variant="outline" onClick={() => { setError(''); setDuplicate(rule); }}>Duplicate</Button>
-      </>}
-    </li>)}</ul>
+    <Button icon={<RefreshCw size={14} aria-hidden="true" />} className="my-2" size="sm" variant="outline" onClick={reload}>Refresh</Button>
+    {loading && <RemoteLoadingState subject="rules" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
+    {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No rules match this search.</p>}
+    {!!page?.items.length && <DataTable label="Alarm rules" minWidth={560} rows={page.items} rowKey={rule => rule.id} columns={[
+      { key: 'name', label: 'Rule / source', render: rule => <div className="max-w-xs break-all"><strong>{rule.name}</strong><p className="text-xs text-fx-muted">{rule.source_kind} · {rule.source_id}</p></div> },
+      { key: 'condition', label: 'Condition', render: rule => <>{rule.condition}<p className="text-xs text-fx-muted">Revision {rule.revision}</p></> },
+      { key: 'severity', label: 'Severity', render: rule => <Badge variant={severityStyle[rule.severity]}>{rule.severity}</Badge> },
+      { key: 'state', label: 'State', render: rule => <Badge>{rule.read_only ? 'Mirrored' : rule.enabled ? 'Enabled' : 'Disabled'}</Badge> },
+      ...(canManage ? [{ key: 'actions', label: 'Actions', render: (rule: Rule) => !rule.read_only && <div className="flex flex-wrap gap-1">
+        <Button size="sm" variant="outline" icon={<Pencil size={14} />} onClick={() => setEditing(rule)}>Edit</Button>
+        <Button size="sm" variant="outline" icon={<Copy size={14} />} onClick={() => { setError(''); setDuplicate(rule); }}>Duplicate</Button>
+      </div> }] : []),
+    ]} />}
     <Pages count={cursors.length} next={page?.next_cursor || null} onPrevious={() => setCursors(old => old.slice(0, -1))}
       onNext={() => { if (page?.next_cursor) setCursors(old => [...old, page.next_cursor!]); }} />
     {duplicate && <ConfirmDialog isOpen title="Duplicate rule?" message="A new disabled local rule will be created."
@@ -255,19 +266,16 @@ function Rules({ canManage }: { canManage: boolean }) {
 
 export function AlarmPage({ view }: { view: 'active' | 'history' | 'rules' }) {
   const access = useAlarmAccess();
-  if (access.loading) return <p role="status">Checking alarm access…</p>;
-  if (!access.capabilities.includes('alarms.read')) return <p role="alert">Alarm access is unavailable for this account.</p>;
-  return <section className="space-y-4">
-    <header><h1 className="text-[22px] font-bold text-fx-ink">Alarms &amp; Events</h1></header>
-    <nav className="flex flex-wrap gap-4 border-b border-fx-border" aria-label="Alarms">
-      {(['active', 'history', 'rules'] as const).map(tab => <Link key={tab} to={'/alarms/' + tab}
-        aria-current={view === tab ? 'page' : undefined} className={'border-b-2 pb-2 text-[13px] font-semibold ' +
-          (view === tab ? 'border-[#D9141D] text-[#A61119]' : 'border-transparent text-fx-muted')}>
-        {tab === 'active' ? 'Active Alarms' : tab === 'history' ? 'Alarm History' : 'Alarm Rules'}
-      </Link>)}
-    </nav>
-    {view === 'active' ? <Incidents /> : view === 'history' ? <History /> : <Rules canManage={access.capabilities.includes('alarms.manage')} />}
-  </section>;
+  const tabs = [
+    { path: '/alarms/active', label: 'Active Alarms' },
+    { path: '/alarms/history', label: 'Alarm History' },
+    { path: '/alarms/rules', label: 'Alarm Rules' },
+  ];
+  return <FeaturePage title="Alarms & Events" tabs={tabs}>
+    {access.loading ? <RemoteLoadingState subject="alarm permissions" /> :
+      !access.capabilities.includes('alarms.read') ? <Card><InlineNotice className="my-2">Alarm access is unavailable for this account.</InlineNotice></Card> :
+      view === 'active' ? <Incidents /> : view === 'history' ? <History /> : <Rules canManage={access.capabilities.includes('alarms.manage')} />}
+  </FeaturePage>;
 }
 
 export function ActiveAlarmsPage() { return <AlarmPage view="active" />; }

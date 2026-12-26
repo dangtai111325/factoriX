@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -43,7 +44,7 @@ export function AlarmBell() {
         <strong>Alarms needing action</strong>
         <Link to="/alarms/active?state=needs_action" onClick={() => setOpen(false)} className="text-[#1D63BD] underline">View all</Link>
       </div>
-      {error && <p role="alert" className="p-3 text-xs text-red-700">{error}</p>}
+      {error && <InlineNotice className="my-2">{error}</InlineNotice>}
       {!items && !error && <p role="status" className="p-3 text-xs">Loading alarms…</p>}
       {items?.length === 0 && <p className="p-3 text-xs text-fx-muted">No alarms need action.</p>}
       <ul className="max-h-72 overflow-auto divide-y divide-fx-border">

@@ -1,3 +1,11 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { formatTimestamp } from '../../lib/format';
+import { Badge } from '../../components/common/Badge';
+import { DataTable } from '../../components/common/DataTable';
+import { FeaturePage } from '../../components/common/FeaturePage';
+import { Download, RefreshCw } from 'lucide-react';
+import { Select } from '../../components/common/FormControls';
+import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -49,9 +57,9 @@ function value(amount?: Measure, suffix = '') {
 
 function Facts({ rows }: { rows: [string, string | number | null][] }) {
   return <dl className="grid gap-3 text-[13px] sm:grid-cols-2 lg:grid-cols-3">
-    {rows.map(([name, data]) => <div key={name} className="min-w-0 break-words">
+    {rows.map(([name, data]) => <div key={name} className="min-w-0 border-l-2 border-fx-border pl-3 [overflow-wrap:anywhere]">
       <dt className="text-xs text-fx-muted">{name}</dt>
-      <dd className="font-medium">{data ?? 'Unknown'}</dd>
+      <dd className="mt-0.5 font-medium tabular-nums">{data ?? 'Unknown'}</dd>
     </div>)}
   </dl>;
 }
@@ -66,7 +74,7 @@ function CapacityRow({ title, data }: { title: string; data: Capacity | null }) 
         {data?.pressure ?? 'UNKNOWN'} · {value(pct, '%')}
       </span>
     </p>
-    {pct != null && <progress className="h-2 w-full" aria-label={title + ' in use'} value={pct} max={100} />}
+    {pct != null && <div role="progressbar" aria-label={title + ' in use'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="h-1.5 overflow-hidden rounded-full bg-fx-bg-soft"><div className={warning ? 'h-full bg-amber-500' : 'h-full bg-emerald-500'} style={{ width: Math.min(100, pct) + '%' }} /></div>}
     <p className="text-xs text-fx-muted">{bytes(data?.used)} used · {bytes(limit)} capacity
       {data?.free != null && ' · ' + bytes(data.free) + ' free'}</p>
   </div>;
@@ -91,7 +99,7 @@ function Diagnostics({ minutes }: { minutes: number }) {
     finally { setBusy(false); }
   }
   return <Card title="Diagnostics">
-    {!ready && <Button variant="outline" onClick={() => setReady(true)}>Review diagnostic export</Button>}
+    {!ready && <Button icon={<Download size={14} aria-hidden="true" />} variant="outline" onClick={() => setReady(true)}>Review diagnostic export</Button>}
     {ready && <div className="space-y-3 text-[13px]">
       <p>Installation identity, resource usage, service states, storage sizes, queue counts and integration totals for the last {minutes} minutes.</p>
       <p>Excludes raw values, connection addresses, credentials, logs and user notes. Downloads are audited.</p>
@@ -100,7 +108,7 @@ function Diagnostics({ minutes }: { minutes: number }) {
         <Button disabled={busy} variant="outline" onClick={() => setReady(false)}>Cancel</Button>
       </div>
     </div>}
-    {error && <p className="text-red-700" role="alert">Diagnostic export failed. Refresh and try again.</p>}
+    {error && <InlineNotice className="my-2">Diagnostic export failed. Refresh and try again.</InlineNotice>}
   </Card>;
 }
 
@@ -117,22 +125,20 @@ function HealthContent() {
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, [minutes, refresh]);
-  return <section className="space-y-4">
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-lg font-semibold">Health and storage</h2>
-      <div className="flex items-center gap-2">
-        <label className="text-sm">Traffic window
-          <select value={minutes} className="fx-input ml-2" onChange={e => setMinutes(Number(e.target.value))}>
-            <option value={15}>15 min</option><option value={60}>1 hour</option><option value={1440}>24 hours</option>
-          </select>
-        </label>
-        <Button variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
-      </div>
-    </header>
-    {error && <p role="alert" className="text-red-700">Health data unavailable. Refresh to retry.</p>}
-    {!health && !error && <p role="status">Loading health measurements…</p>}
+  return <FeaturePage title="System Health" subtitle="Health and storage for this installation." action={
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="text-xs font-medium text-fx-muted">Traffic window
+        <Select controlSize="compact" value={minutes} className="mt-1" onChange={e => setMinutes(Number(e.target.value))}>
+          <option value={15}>15 min</option><option value={60}>1 hour</option><option value={1440}>24 hours</option>
+        </Select>
+      </label>
+      <Button size="sm" variant="outline" icon={<RefreshCw size={14} />} onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
+    </div>
+  }>
+    {error && <InlineNotice className="my-2">Health data unavailable. Refresh to retry.</InlineNotice>}
+    {!health && !error && <RemoteLoadingState subject="health measurements" className="!py-5" />}
     {health && <>
-      <Card title="Installation" subtitle={'Measured ' + health.at}>
+      <Card title="Installation" subtitle={'Measured ' + formatTimestamp(health.at) + ' (local)'}>
         <Facts rows={[['Role', health.role], ['Installation ID', health.installation_id], ['Version', health.version],
           ['Build', health.build], ['Peer protocol', health.protocol.join('–')],
           ['Process uptime', value(health.host.process_uptime_s, ' s')]]} />
@@ -150,9 +156,9 @@ function HealthContent() {
           ['Unacknowledged', value(health.broker.unacked)], ['Dead letters', value(health.broker.dead_letters)],
           ['Oldest queued', value(health.broker.oldest_s, ' s')], ['Collector backlog', value(health.collector.pending)],
           ['Ingest per minute', value(health.collector.ingest_per_minute)], ['Enabled alarm rules', health.alarm.enabled], ['Alarm evaluator', health.alarm.state],
-          ['Next evaluation due', health.alarm.next_due]]} />
+          ['Next evaluation due', formatTimestamp(health.alarm.next_due)]]} />
         {Object.entries(health.collector.processes).map(([role, item]) =>
-          <p key={role} className="mt-2 text-[13px]">{role} · {item.state} · {item.report ?? 'Heartbeat'} · {item.last_heartbeat ?? 'Unknown'}</p>)}
+          <p key={role} className="mt-2 text-[13px]">{role} · {item.state} · {item.report ?? 'Heartbeat'} · {formatTimestamp(item.last_heartbeat)}</p>)}
       </Card>
       <Card title="Storage" subtitle="Physical sizes include indexes and allocated space. PostgreSQL groups cover the installation.">
         <Facts rows={[['PostgreSQL total', bytes(health.postgres.bytes)], ['Historian total', bytes(health.historian.bytes)],
@@ -166,19 +172,22 @@ function HealthContent() {
       <Card title="Connections">
         {health.connections.truncated && <p role="status">Showing the first 200 connections.</p>}
         {!health.connections.items.length && <p>No local connections.</p>}
-        {health.connections.items.map(row => <div key={row.id} className="border-b py-2 text-[13px]">
-          <p><strong>{row.protocol} · {row.state}</strong> · {row.active_bindings} active bindings</p>
-          <p className="break-all text-xs">{row.id} · Last success {row.last_success_at ?? 'Unknown'} · Live lag {value(row.live_lag_ms, ' ms')}</p>
-        </div>)}
+        {!!health.connections.items.length && <DataTable label="Local connections" minWidth={520} rows={health.connections.items} rowKey={row => row.id} columns={[
+          { key: 'connection', label: 'Connection', render: row => <><strong>{row.protocol}</strong><p className="max-w-60 break-all text-xs text-fx-muted">{row.id}</p></> },
+          { key: 'state', label: 'State', render: row => <Badge>{row.state}</Badge> },
+          { key: 'bindings', label: 'Bindings', className: 'text-right tabular-nums', render: row => row.active_bindings },
+          { key: 'last', label: 'Last success (local)', render: row => formatTimestamp(row.last_success_at) },
+          { key: 'lag', label: 'Live lag', className: 'text-right tabular-nums', render: row => value(row.live_lag_ms, ' ms') },
+        ]} />}
       </Card>
       <Card title="Peer synchronization" subtitle="Heartbeat, live replication and history have independent timestamps.">
         {!health.peers.length && <p>No linked peers.</p>}
         {health.peers.map(peer => <div key={peer.origin_id} className="space-y-2 border-b py-2 text-[13px]">
           <p className="break-all"><strong>{peer.state}</strong> · {peer.origin_id}</p>
-          <Facts rows={[['Heartbeat', peer.heartbeat], ['Backlog', bytes(peer.pending_bytes)],
+          <Facts rows={[['Heartbeat', formatTimestamp(peer.heartbeat)], ['Backlog', bytes(peer.pending_bytes)],
             ...(peer.quota ? [['Quota', bytes(peer.quota) + ' · ' + peer.pressure] as [string, string]] : []),
             ...(health.role === 'CENTER' ? [
-              ['Live checkpoint', peer.latest_at ?? null], ['History checkpoint', peer.history_at ?? null],
+              ['Live checkpoint', formatTimestamp(peer.latest_at)], ['History checkpoint', formatTimestamp(peer.history_at)],
               ['Catalog revision', peer.catalog_revision ?? null], ['Policy revision', value(peer.applied_revision) + ' / ' + value(peer.desired_revision)],
             ] as [string, string | number | null][] : [])]} />
         </div>)}
@@ -186,21 +195,27 @@ function HealthContent() {
       <Card title="Integration traffic" subtitle="P95 is a histogram upper bound. Minutes without observations have unknown coverage.">
         <p className="text-[13px]">Open WSS connections on this API process · {value(health.integration.local_open_sockets)}</p>
         {!health.integration.channels.length && <p>No traffic observations.</p>}
-        {health.integration.channels.map(row => <p key={row.channel + row.category + row.anonymous} className="border-b py-2 text-[13px]">
-          <strong>{row.channel.toUpperCase()} · {row.category}{row.anonymous && ' · Unauthenticated'}</strong> · {row.succeeded} successful · {row.failed} failed · {row.retries} retries · {bytes(row.bytes_sent)} · P95 {row.p95_upper_ms == null ? 'Unknown' : '≤ ' + row.p95_upper_ms + ' ms'} · {row.observed_minutes}/{minutes} min
-        </p>)}
+        {!!health.integration.channels.length && <DataTable label="Integration traffic" minWidth={580} rows={health.integration.channels} rowKey={row => row.channel + row.category + row.anonymous} columns={[
+          { key: 'channel', label: 'Channel', render: row => <><strong>{row.channel.toUpperCase()}</strong><p className="text-xs text-fx-muted">{row.category}{row.anonymous && ' · Unauthenticated'}</p></> },
+          { key: 'ok', label: 'Successful', className: 'text-right tabular-nums', render: row => row.succeeded },
+          { key: 'failed', label: 'Failed', className: 'text-right tabular-nums', render: row => row.failed },
+          { key: 'retry', label: 'Retries', className: 'text-right tabular-nums', render: row => row.retries },
+          { key: 'bytes', label: 'Sent', className: 'text-right tabular-nums', render: row => bytes(row.bytes_sent) },
+          { key: 'latency', label: 'P95', className: 'text-right tabular-nums', render: row => row.p95_upper_ms == null ? 'Unknown' : '≤ ' + row.p95_upper_ms + ' ms' },
+          { key: 'coverage', label: 'Observed', className: 'text-right tabular-nums', render: row => row.observed_minutes + '/' + minutes + ' min' },
+        ]} />}
         {health.integration.outputs.map(item => <p key={item.id} className="break-all py-2 text-[13px]">
           <strong>{item.kind} · {item.state}</strong> · {item.id} · {item.pending} pending · {item.failed} failed
-          {item.oldest_pending_at && ' · Oldest queued ' + item.oldest_pending_at}
+          {item.oldest_pending_at && ' · Oldest queued ' + formatTimestamp(item.oldest_pending_at)}
         </p>)}
       </Card>
       <Diagnostics minutes={minutes} />
     </>}
-  </section>;
+  </FeaturePage>;
 }
 
 export function SystemHealthPage() {
   const { state } = useAuth();
   return state.status === 'authenticated' && hasPermission(state.user, 'admin.system')
-    ? <HealthContent /> : <Card title="Health and storage"><p>Access denied.</p></Card>;
+    ? <HealthContent /> : <FeaturePage title="System Health"><Card><InlineNotice className="my-2">System administration permission is required.</InlineNotice></Card></FeaturePage>;
 }

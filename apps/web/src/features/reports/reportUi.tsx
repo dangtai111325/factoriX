@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { Button } from '../../components/common/Button';
 import { reportError, reportGet } from './reportApi';
@@ -25,11 +26,11 @@ export function useReportPage<T>(path: string | null, refresh = 0) {
 export function PageControls({ cursors, next, setCursors }: {
   cursors: (string | null)[]; next: string | null | undefined; setCursors: React.Dispatch<React.SetStateAction<(string | null)[]>>;
 }) {
-  return <div className="flex items-center gap-2 text-xs">
+  return <nav aria-label="Report pages" className="flex items-center justify-end gap-3 py-2 text-[13px] text-fx-muted">
     <Button size="sm" variant="outline" disabled={cursors.length <= 1} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
-    <span>Page {cursors.length}</span>
+    <span aria-live="polite">Page {cursors.length}</span>
     <Button size="sm" variant="outline" disabled={!next} onClick={() => { if (next) setCursors(old => [...old, next]); }}>Next</Button>
-  </div>;
+  </nav>;
 }
 export function RangeInputs({ maxDays, onRange, label = 'UTC range' }: {
   maxDays: number; onRange: (range: TimeRange | null) => void; label?: string;
@@ -48,7 +49,7 @@ export function RangeInputs({ maxDays, onRange, label = 'UTC range' }: {
     <div className="grid gap-2 sm:grid-cols-2">
       <label className="text-xs">From (UTC)<input type="datetime-local" className="fx-input mt-1" value={from} onChange={e => setFrom(e.target.value)} /></label>
       <label className="text-xs">To, exclusive (UTC)<input type="datetime-local" className="fx-input mt-1" value={to} onChange={e => setTo(e.target.value)} /></label>
-    </div>{error && <p role="alert" className="text-red-700 text-xs">{error}</p>}
+    </div>{error && <InlineNotice>{error}</InlineNotice>}
   </fieldset>;
 }
 export function RangeText({ range }: { range: TimeRange }) {

@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useState } from 'react';
 import { SourceInspector } from '../dataSources/SourceInspector';
 import { Button } from '../../components/common/Button';
@@ -60,7 +61,7 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
       {(['signal', 'model_field', 'alarm_journal', 'operational_metric'] as SourceKind[]).map(k => <option key={k} disabled={blockKind === 'alarm_table' && k !== 'alarm_journal'}>{k}</option>)}
     </select></label>
     <SearchField label="Search report sources" placeholder="Name or path" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-    {loading && <p role="status">Loading sources…</p>}{error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
+    {loading && <p role="status">Loading sources…</p>}{error && <InlineNotice>{error}</InlineNotice>}
     {page && !page.items.length && <p className="text-xs">No authorized sources match.</p>}
     <div className="max-h-48 overflow-auto divide-y divide-fx-border">{page?.items.map(source =>
       <button key={source.id} type="button" disabled={source.latest_only || ((source.kind === 'signal' || source.kind === 'model_field') && !source.history_modes.length)}
@@ -256,7 +257,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
         </div>
       </fieldset>
       <fieldset className="space-y-2"><legend className="font-semibold">Report destinations</legend>
-        {destinationError && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{destinationError}</p>}
+        {destinationError && <InlineNotice>{destinationError}</InlineNotice>}
         {!existing && <p className="text-xs text-fx-muted">Save the template first, then configure a report output and attach it here.</p>}
         {destinations.map(o => <label key={o.id} className="flex items-center gap-2"><input type="checkbox" checked={draft.destination_ids.includes(o.id)}
           onChange={e => update({ destination_ids: e.target.checked ? [...draft.destination_ids, o.id] : draft.destination_ids.filter(id => id !== o.id) })} />{o.name}</label>)}

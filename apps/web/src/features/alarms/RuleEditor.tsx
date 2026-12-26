@@ -1,3 +1,8 @@
+import { formatTimestamp } from '../../lib/format';
+import { InlineNotice } from '../../components/common/InlineNotice';
+import { ChevronLeft, ChevronRight, Play, Search } from 'lucide-react';
+import { TextInput, NumberInput, Select, Checkbox } from '../../components/common/FormControls';
+import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import React, { useEffect, useState } from 'react';
 import { SourceInspector } from '../dataSources/SourceInspector';
 import { ApiError } from '../../api/client';
@@ -32,10 +37,10 @@ function RuleRevisions({ id }: { id: string }) {
   }, [id, open]);
   return <details className="rounded border border-fx-border p-3" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold">Rule revisions</summary>
-    {error && <p role="alert">{error}</p>}{!rows && !error && <p role="status">Loading revisions…</p>}
+    {error && <InlineNotice className="my-2">{error}</InlineNotice>}{!rows && !error && <RemoteLoadingState subject="revisions" className="!py-5" />}
     {rows && !rows.length && <p>No revisions available.</p>}
     <ol className="divide-y divide-fx-border">{rows?.map(row => <li key={row.revision} className="py-2 text-xs">
-      <strong>Revision {row.revision}</strong> · {row.occurred_at}
+      <strong>Revision {row.revision}</strong> · <time dateTime={row.occurred_at}>{formatTimestamp(row.occurred_at)} (local)</time>
       <p className="break-all text-fx-muted">Actor · {row.actor} · {row.reason || 'No reason recorded'}</p>
       <p>{row.spec.condition} · {row.spec.severity} · {row.spec.enabled ? 'Enabled' : 'Disabled'}</p>
     </li>)}</ol>
@@ -119,88 +124,88 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
   return <Card title={rule ? 'Edit alarm rule' : 'New alarm rule'} subtitle="Preview uses test samples and does not send real events.">
     <div className="space-y-3 text-[13px] text-fx-body">
       {rule && <RuleRevisions id={rule.id} />}
-      <label className="block font-semibold">Rule name
-        <input className="fx-input mt-1" maxLength={128} value={draft.name} onChange={e => update({ name: e.target.value })} />
+      <label className="text-xs block font-semibold">Rule name
+        <TextInput className="mt-1" maxLength={128} value={draft.name} onChange={e => update({ name: e.target.value })} />
       </label>
       <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
         <legend className="px-1 font-semibold">Source</legend>
-        <label className="block">Source type
-          <select className="fx-input mt-1" value={draft.source_kind} onChange={e => {
+        <label className="text-xs block">Source type
+          <Select className="mt-1" value={draft.source_kind} onChange={e => {
             const kind = e.target.value as AlarmKind;
             setSource(null); setQuery(''); setPages([null]);
             update({ source_kind: kind, source_id: '', condition: conditionChoices(kind)[0], threshold: null, clear_threshold: null });
-          }}>{kinds.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</select>
+          }}>{kinds.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</Select>
         </label>
         <SearchField label="Search alarm sources" placeholder="Name or path" value={query} onChange={value => { setQuery(value); setPages([null]); }} />
-        {sourceError && <p role="alert">{sourceError}</p>}
-        {!sources && !sourceError && <p role="status">Loading sources…</p>}
+        {sourceError && <InlineNotice className="my-2">{sourceError}</InlineNotice>}
+        {!sources && !sourceError && <RemoteLoadingState subject="sources" className="!py-5" />}
         {sources && !sources.items.length && <p>No authorized sources found.</p>}
         <div className="max-h-48 overflow-auto divide-y divide-fx-border">
           {sources?.items.map(item => <button type="button" key={item.id} aria-pressed={draft.source_id === item.id}
-            className="block w-full p-2 text-left hover:bg-fx-bg-soft" onClick={() => {
+            className="block w-full rounded-control p-2 text-left hover:bg-fx-bg-soft aria-pressed:bg-[#FFF0F1] aria-pressed:text-[#A61119] focus-visible:outline-fx-primary [overflow-wrap:anywhere]" onClick={() => {
               setSource(item); update({ source_id: item.id, condition: conditionChoices(draft.source_kind, item.data_type)[0], threshold: null, clear_threshold: null });
             }}><strong>{item.label}</strong><span className="block text-xs text-fx-muted">{item.path} · {item.data_type} {item.unit || ''} · {item.origin_id}</span></button>)}
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" disabled={pages.length < 2} onClick={() => setPages(old => old.slice(0, -1))}>Previous</Button>
+          <Button icon={<ChevronLeft size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={pages.length < 2} onClick={() => setPages(old => old.slice(0, -1))}>Previous</Button>
           <span>Page {pages.length}</span>
-          <Button size="sm" variant="outline" disabled={!sources?.next_cursor} onClick={() => {
+          <Button icon={<ChevronRight size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={!sources?.next_cursor} onClick={() => {
             if (sources?.next_cursor) setPages(old => [...old, sources.next_cursor]);
           }}>Next</Button>
         </div>
         {draft.source_id && <p className="break-all">Selected · {source?.label || draft.source_id}</p>}
         {draft.source_id && (draft.source_kind === 'signal' || draft.source_kind === 'model_field') &&
-          <Button size="sm" variant="outline" onClick={() => setInspectId(draft.source_id)}>Inspect data</Button>}
+          <Button icon={<Search size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setInspectId(draft.source_id)}>Inspect data</Button>}
         {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} /> }
       </fieldset>
-      <label className="block font-semibold">Condition
-        <select className="fx-input mt-1" value={draft.condition} onChange={e => changeCondition(e.target.value as Condition)}>
+      <label className="text-xs block font-semibold">Condition
+        <Select className="mt-1" value={draft.condition} onChange={e => changeCondition(e.target.value as Condition)}>
           {options.map(option => <option key={option}>{option}</option>)}
-        </select>
+        </Select>
       </label>
       {numeric && <div className="grid gap-3 sm:grid-cols-2">
-        <label>Activation threshold {source?.unit ? '(' + source.unit + ')' : ''}
-          <input type="number" step="any" className="fx-input mt-1" value={typeof draft.threshold === 'number' ? draft.threshold : ''}
+        <label className="text-xs">Activation threshold {source?.unit ? '(' + source.unit + ')' : ''}
+          <NumberInput step="any" className="mt-1" value={typeof draft.threshold === 'number' ? draft.threshold : ''}
             onChange={e => update({ threshold: e.target.value === '' ? null : Number(e.target.value) })} />
         </label>
-        <label>Clear threshold
-          <input type="number" step="any" className="fx-input mt-1" value={draft.clear_threshold ?? ''}
+        <label className="text-xs">Clear threshold
+          <NumberInput step="any" className="mt-1" value={draft.clear_threshold ?? ''}
             onChange={e => update({ clear_threshold: e.target.value === '' ? null : Number(e.target.value) })} />
         </label>
       </div>}
-      {draft.condition === 'BOOLEAN' && <label className="block">Boolean value
-        <select className="fx-input mt-1" value={String(draft.threshold)} onChange={e => update({ threshold: e.target.value === 'true' })}>
+      {draft.condition === 'BOOLEAN' && <label className="text-xs block">Boolean value
+        <Select className="mt-1" value={String(draft.threshold)} onChange={e => update({ threshold: e.target.value === 'true' })}>
           <option value="true">True</option><option value="false">False</option>
-        </select>
+        </Select>
       </label>}
-      {draft.condition === 'STATE' && <label className="block">Exact state
-        <input className="fx-input mt-1" value={typeof draft.threshold === 'string' ? draft.threshold : ''}
+      {draft.condition === 'STATE' && <label className="text-xs block">Exact state
+        <TextInput className="mt-1" value={typeof draft.threshold === 'string' ? draft.threshold : ''}
           onChange={e => update({ threshold: e.target.value })} />
       </label>}
       <div className="grid gap-3 sm:grid-cols-2">
-        {(['activation_delay_ms', 'clear_delay_ms'] as const).map(field => <label key={field}>
+        {(['activation_delay_ms', 'clear_delay_ms'] as const).map(field => <label className="text-xs" key={field}>
           {field === 'activation_delay_ms' ? 'Activation delay (ms)' : 'Clear delay (ms)'}
-          <input type="number" min={0} step={1} className="fx-input mt-1" value={draft[field]}
+          <NumberInput min={0} step={1} className="mt-1" value={draft[field]}
             onChange={e => update({ [field]: Number(e.target.value) })} />
         </label>)}
-        <label>Severity<select className="fx-input mt-1" value={draft.severity} onChange={e => update({ severity: e.target.value as Severity })}>
+        <label className="text-xs">Severity<Select className="mt-1" value={draft.severity} onChange={e => update({ severity: e.target.value as Severity })}>
           {severities.map(value => <option key={value}>{value}</option>)}
-        </select></label>
-        <label>Group<input className="fx-input mt-1" value={draft.group} onChange={e => update({ group: e.target.value })} /></label>
-        <label>Group display<select className="fx-input mt-1" value={draft.group_mode}
+        </Select></label>
+        <label className="text-xs">Group<TextInput className="mt-1" value={draft.group} onChange={e => update({ group: e.target.value })} /></label>
+        <label className="text-xs">Group display<Select className="mt-1" value={draft.group_mode}
           onChange={e => update({ group_mode: e.target.value as RuleInput['group_mode'] })}>
           <option value="ALL">All severities</option><option value="HIGHEST">Highest severity</option>
-        </select></label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={draft.enabled}
+        </Select></label>
+        <label className="text-xs flex items-center gap-2"><Checkbox checked={draft.enabled}
           onChange={e => update({ enabled: e.target.checked })} /> Enabled</label>
       </div>
       <p>Quality policy · Hold unknown when evidence is missing.</p>
       <fieldset className="space-y-2">
         <legend className="font-semibold">Event destinations</legend>
-        {destinationError && <p role="alert">{destinationError}</p>}
+        {destinationError && <InlineNotice className="my-2">{destinationError}</InlineNotice>}
         {!destinationError && !outputs.length && <p className="text-xs text-fx-muted">Save the rule first, then create an alarm output scoped to it and return to attach an active or paused destination.</p>}
-        {outputs.map(output => <label key={output.id} className="flex items-center gap-2">
-          <input type="checkbox" checked={draft.destination_ids.includes(output.id)} onChange={e => update({
+        {outputs.map(output => <label key={output.id} className="text-xs flex items-center gap-2">
+          <Checkbox checked={draft.destination_ids.includes(output.id)} onChange={e => update({
             destination_ids: e.target.checked ? [...draft.destination_ids, output.id] : draft.destination_ids.filter(id => id !== output.id),
           })} />{output.name}
         </label>)}
@@ -208,11 +213,11 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
       <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
         <legend className="px-1 font-semibold">Preview</legend>
         <p>Enter test samples as JSON with at, value, quality and freshness.</p>
-        <textarea className="fx-input min-h-24 py-2 font-mono" value={samples} onChange={e => { setSamples(e.target.value); setPreview(null); }} />
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void previewRule()}>Run preview</Button>
+        <textarea aria-label="Preview samples (JSON)" className="fx-input min-h-24 py-2 font-mono" value={samples} onChange={e => { setSamples(e.target.value); setPreview(null); }} />
+        <Button icon={<Play size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={busy} onClick={() => void previewRule()}>Run preview</Button>
         {preview && <pre className="overflow-auto text-xs">{JSON.stringify(preview, null, 2)}</pre>}
       </fieldset>
-      {error && !confirm && <p role="alert" className="text-red-700">{error}</p>}
+      {error && !confirm && <InlineNotice className="my-2">{error}</InlineNotice>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={busy} onClick={() => {
           try { rulePayload(draft); setError(''); setConfirm(true); }
@@ -224,7 +229,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
     {confirm && <ConfirmDialog isOpen title="Save alarm rule?" message="Changing an active rule may close its incidents administratively."
       confirmLabel="Save rule" error={error || null} onConfirm={save} onCancel={() => { setConfirm(false); setError(''); }}>
       <p>{draft.name} · {draft.condition} · {draft.severity}</p>
-      {rule && <label className="block mt-2">Change reason<input className="fx-input mt-1" maxLength={500} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
+      {rule && <label className="text-xs block mt-2">Change reason<TextInput className="mt-1" maxLength={500} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
     </ConfirmDialog>}
     {discard && <ConfirmDialog isOpen title="Discard rule edits?" message="Unsaved changes will be lost."
       confirmLabel="Discard" onConfirm={onCancel} onCancel={() => setDiscard(false)} />}

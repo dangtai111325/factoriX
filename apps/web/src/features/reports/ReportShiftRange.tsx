@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { Button } from '../../components/common/Button';
 import { SearchField } from '../../components/common/SearchPicker';
@@ -22,7 +23,7 @@ export function ShiftPicker({ value, onChange }: { value: string | null; onChang
         {page?.items.map(s => <option key={s.id} value={s.id}>{s.name} · {s.timezone}</option>)}
       </select>
     </label>
-    {loading && <p role="status">Loading shifts…</p>}{error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
+    {loading && <p role="status">Loading shifts…</p>}{error && <InlineNotice>{error}</InlineNotice>}
     <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
   </fieldset>;
 }
@@ -79,7 +80,7 @@ export function ShiftRangeInputs({ shiftId, onRange }: { shiftId: string; onRang
       version.current++; setBusy(false); setDate(e.target.value); setPreview(null); setSelected(null); callback.current(null);
     }} /></label>
     <Button size="sm" variant="outline" disabled={!shift || !date || busy} onClick={() => void load()}>Show shift windows</Button>
-    {error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {preview?.issues.map((issue, i) => <p key={i} className="text-xs text-amber-800">{issue}</p>)}
     {preview?.windows.map((window, i) => <button type="button" key={i} className="block w-full rounded border p-2 text-left text-xs"
       aria-pressed={selected === window.range.from} onClick={() => { setSelected(window.range.from); callback.current(window.range); }}>{window.name} · {window.production_date} · <RangeText range={window.range} /> · Select</button>)}
