@@ -249,8 +249,8 @@ GET /api/v1/reports/sources
 GET /api/v1/reports/templates
 POST /api/v1/reports/templates
 POST /api/v1/reports/templates/preview
-PUT /api/v1/reports/templates/{template_id}
-POST /api/v1/reports/templates/{template_id}/duplicate
+PUT /api/v1/reports/templates/{report_template_id}
+POST /api/v1/reports/templates/{report_template_id}/duplicate
 GET /api/v1/resource-relations
 POST /api/v1/resource-relations
 GET /api/v1/resource-types

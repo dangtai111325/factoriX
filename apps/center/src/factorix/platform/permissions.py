@@ -300,8 +300,8 @@ _add(
 _add(
     CONFIG_WRITE,
     "POST /api/v1/reports/templates",
-    "PUT /api/v1/reports/templates/{template_id}",
-    "POST /api/v1/reports/templates/{template_id}/duplicate",
+    "PUT /api/v1/reports/templates/{report_template_id}",
+    "POST /api/v1/reports/templates/{report_template_id}/duplicate",
     "POST /api/v1/reports/templates/preview",
     "POST /api/v1/reports/runs",
     "POST /api/v1/reports/runs/{run_id}/cancel",
@@ -725,6 +725,7 @@ PATH_OBJECT_TABLES: dict[str, str] = {
     "dashboard_id": "dashboards",
     "remote_dashboard_id": "replica_dashboards",
     "template_id": "dashboard_templates",
+    "report_template_id": "report_templates",
     "model_id": "output_groups",
     "edge_id": "fleet_installations",
     "policy_id": "retention_policies",

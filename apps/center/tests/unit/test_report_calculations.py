@@ -113,3 +113,17 @@ def test_calendar_period_across_dst_and_short_month():
     next_three = upcoming(schedule, None, datetime(2026, 2, 5, tzinfo=UTC))["next"]
     assert next_three[0]["scheduled_at"].startswith("2026-02-28")
     assert next_three[1]["range"]["from"] == next_three[0]["range"]["to"]
+
+
+def test_report_and_dashboard_template_ownership_are_independent():
+    from factorix.platform.permissions import explicit_path_object_refs
+    from factorix.transport.http.routers.reports import router
+
+    ident = uuid4()
+    assert explicit_path_object_refs({"template_id": str(ident)}) == [("template_id", "dashboard_templates", ident)]
+    assert explicit_path_object_refs({"report_template_id": str(ident)}) == [
+        ("report_template_id", "report_templates", ident)
+    ]
+    paths = {path for _, path, _, _ in router.calls if "/templates/{" in path}
+    assert paths == {"/api/v1/reports/templates/{report_template_id}",
+                     "/api/v1/reports/templates/{report_template_id}/duplicate"}

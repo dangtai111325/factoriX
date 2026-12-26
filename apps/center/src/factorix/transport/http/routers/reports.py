@@ -83,14 +83,14 @@ async def create_template(body: c.Template, ctx: Ctx):
     return await definitions.save(ctx.session, ctx.who, "templates", body)
 
 
-@router.put(BASE + "/templates/{template_id}")
-async def update_template(template_id: UUID, body: c.TemplateEdit, ctx: Ctx):
-    return await definitions.save(ctx.session, ctx.who, "templates", body, template_id)
+@router.put(BASE + "/templates/{report_template_id}")
+async def update_template(report_template_id: UUID, body: c.TemplateEdit, ctx: Ctx):
+    return await definitions.save(ctx.session, ctx.who, "templates", body, report_template_id)
 
 
-@router.post(BASE + "/templates/{template_id}/duplicate")
-async def duplicate(template_id: UUID, body: c.Revision, ctx: Ctx):
-    original = await definitions.get(ctx.session, ctx.who.tenant, "templates", template_id)
+@router.post(BASE + "/templates/{report_template_id}/duplicate")
+async def duplicate(report_template_id: UUID, body: c.Revision, ctx: Ctx):
+    original = await definitions.get(ctx.session, ctx.who.tenant, "templates", report_template_id)
     if original["revision"] != body.expected_revision:
         raise definitions.changed()
     draft = c.Template.model_validate(original["spec"])
