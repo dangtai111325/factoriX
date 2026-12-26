@@ -1,3 +1,4 @@
+import { formatTimestamp } from '../../lib/format';
 import { Select as SelectControl } from '../../components/common/FormControls';
 import { useState } from 'react';
 import { Activity, ChevronDown, Copy, KeyRound, Pause, Play, Send, ShieldOff } from 'lucide-react';
@@ -15,7 +16,7 @@ export const triggerNames = {
 };
 
 export function displayTime(value: string | null) {
-  return value ? new Date(value).toLocaleString() : 'Never';
+  return value ? formatTimestamp(value) : 'Never';
 }
 
 export function deliveryReason(reason: string) {

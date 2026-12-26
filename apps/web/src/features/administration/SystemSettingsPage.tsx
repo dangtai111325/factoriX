@@ -42,20 +42,20 @@ export function SystemSettingsPage() {
       </dl> :
         <div className="space-y-3 text-[13px]"><label className="fx-field-label block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
           <label className="fx-field-label block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
-          <p className="text-xs text-fx-muted">Timezone changes affect display. Stored timestamps and existing schedule definitions remain unchanged.</p>
+          <p className="text-xs text-fx-muted">Most console timestamps use your browser’s local time. Existing schedule definitions remain unchanged.</p>
           <div className="flex gap-2"><Button icon={<Save size={14} aria-hidden="true" />} disabled={busy} onClick={() => void save()}>Save settings</Button><Button variant="outline" onClick={() => setVersion(null)}>Cancel</Button></div></div>}
       {error && <InlineNotice className="my-2">{error}</InlineNotice>}{notice && <InlineNotice tone="success" className="mt-2">{notice}</InlineNotice>}
     </Card>
     <Card title="Date & Time"><p className="text-[13px]">Installation timezone · {profile.timezone}</p>
-      {reports?.capabilities.includes('reports.shifts') && <Link className="text-[#1D63BD] underline text-[13px]" to="/reports/schedules?tab=shifts">Manage production shifts</Link>}
+      {reports?.capabilities.includes('reports.shifts') && <Link className="text-[13px] font-medium text-fx-primary underline hover:no-underline" to="/reports/schedules?tab=shifts">Manage production shifts</Link>}
     </Card>
     <Card title="System Information"><dl className="grid gap-2 text-[13px] sm:grid-cols-2">
       {([['Installation', profile.installation_id], ['Role', profile.role], ['Release', profile.release_version || 'Unknown'],
         ['Schema version', profile.schema_version], ['Settings revision', profile.version]] as const).map(([label, value]) =>
-        <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}</dl>
+        <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd className={label === 'Installation' ? 'font-mono text-xs' : undefined}>{value}</dd></div>)}</dl>
     </Card>
     <BrowserTracePanel />
-    <Card title="System Health"><Link to="/administration/health" className="text-[#1D63BD] underline text-[13px]">Open health and capacity</Link></Card>
-    <Card title="Software Updates"><Link to="/administration/software-updates" className="text-[#1D63BD] underline text-[13px]">View software update status</Link></Card>
+    <Card title="System Health"><Link to="/administration/health" className="text-[13px] font-medium text-fx-primary underline hover:no-underline">Open health and capacity</Link></Card>
+    <Card title="Software Updates"><Link to="/administration/software-updates" className="text-[13px] font-medium text-fx-primary underline hover:no-underline">View software update status</Link></Card>
   </FeaturePage>;
 }

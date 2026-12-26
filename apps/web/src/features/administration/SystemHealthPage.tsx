@@ -1,6 +1,6 @@
 import { capacityStatus, type Capacity, type LimitState } from './healthCapacity';
 import { InlineNotice } from '../../components/common/InlineNotice';
-import { formatTimestamp } from '../../lib/format';
+import { formatBytes, formatTimestamp } from '../../lib/format';
 import { Badge } from '../../components/common/Badge';
 import { DataTable } from '../../components/common/DataTable';
 import { FeaturePage } from '../../components/common/FeaturePage';
@@ -46,17 +46,14 @@ type Health = {
 
 function bytes(value?: Measure) {
   if (value == null) return 'Unknown';
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
-  return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[index];
+  return formatBytes(value);
 }
 
 function value(amount?: Measure, suffix = '') {
   return amount == null ? 'Unknown' : amount.toLocaleString() + suffix;
 }
 
-function Facts({ rows }: { rows: [string, string | number | null][] }) {
+function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
   return <dl className="grid gap-3 text-[13px] sm:grid-cols-2 lg:grid-cols-3">
     {rows.map(([name, data]) => <div key={name} className="min-w-0 border-l-2 border-fx-border pl-3 [overflow-wrap:anywhere]">
       <dt className="text-xs text-fx-muted">{name}</dt>
@@ -154,7 +151,7 @@ function HealthContent() {
     {!health && !error && <RemoteLoadingState subject="health measurements" className="!py-5" />}
     {health && <>
       <Card title="Installation" subtitle={'Measured ' + formatTimestamp(health.at) + ' (local)'}>
-        <Facts rows={[['Role', health.role], ['Installation ID', health.installation_id], ['Version', health.version],
+        <Facts rows={[['Role', health.role], ['Installation ID', health.installation_id && <span className="font-mono text-xs">{health.installation_id}</span>], ['Version', health.version],
           ['Build', health.build], ['Peer protocol', health.protocol.join('–')],
           ['Process uptime', value(health.host.process_uptime_s, ' s')]]} />
       </Card>
@@ -198,7 +195,7 @@ function HealthContent() {
       <Card title="Peer synchronization" subtitle="Heartbeat, live replication and history have independent timestamps.">
         {!health.peers.length && <p>No linked peers.</p>}
         {health.peers.map(peer => <div key={peer.origin_id} className="space-y-2 border-b py-2 text-[13px]">
-          <p className="break-all"><strong>{peer.state}</strong> · {peer.origin_id}</p>
+          <p className="break-words"><strong>{peer.state}</strong> · <span className="font-mono text-xs [overflow-wrap:anywhere]">{peer.origin_id}</span></p>
           <Facts rows={[['Heartbeat', formatTimestamp(peer.heartbeat)], ['Backlog', bytes(peer.pending_bytes)],
             ...(peer.quota ? [['Quota', bytes(peer.quota) + ' · ' + peer.pressure] as [string, string]] : []),
             ...(health.role === 'CENTER' ? [
@@ -220,7 +217,7 @@ function HealthContent() {
           { key: 'coverage', label: 'Observed', className: 'text-right tabular-nums', render: row => row.observed_minutes + '/' + minutes + ' min' },
         ]} />}
         {health.integration.outputs.map(item => <p key={item.id} className="break-all py-2 text-[13px]">
-          <strong>{item.kind} · {item.state}</strong> · {item.id} · {item.pending} pending · {item.failed} failed
+          <strong>{item.kind} · {item.state}</strong> · <span className="font-mono text-xs [overflow-wrap:anywhere]">{item.id}</span> · {item.pending} pending · {item.failed} failed
           {item.oldest_pending_at && ' · Oldest queued ' + formatTimestamp(item.oldest_pending_at)}
         </p>)}
       </Card>

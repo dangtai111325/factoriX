@@ -1,3 +1,4 @@
+import { formatTimestamp } from '../../lib/format';
 import { Select as SelectControl } from '../../components/common/FormControls';
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
@@ -68,8 +69,8 @@ export function IntegrationMetricsCard({ outputId }: { outputId: string }) {
   const queue = summary?.outputs.find(item => item.id === outputId);
   return <Card title="Integration traffic" subtitle="Local measurements. P95 is an approximate upper bound from latency buckets.">
     <div className="flex flex-wrap items-center gap-3">
-      <label className="fx-field-label">Window
-        <SelectControl className="ml-2" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+      <label className="fx-field-label flex items-center gap-2">Window
+        <SelectControl controlSize="compact" className="!w-auto" value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
           <option value={15}>15 minutes</option>
           <option value={60}>1 hour</option>
           <option value={1440}>24 hours</option>
@@ -80,11 +81,11 @@ export function IntegrationMetricsCard({ outputId }: { outputId: string }) {
     {error && <InlineNotice className="mt-2">Traffic measurements are unavailable. Refresh to retry.</InlineNotice>}
     {!summary && !error && <p role="status" className="mt-2">Loading traffic…</p>}
     {summary && <>
-      <p className="mt-2 text-xs">{new Date(summary.window_start).toLocaleString()} – {new Date(summary.window_end ?? summary.generated_at).toLocaleString()}</p>
+      <p className="mt-2 text-xs">{formatTimestamp(summary.window_start)} – {formatTimestamp(summary.window_end ?? summary.generated_at)}</p>
       <p className="mt-2">Open WSS connections on this API process · {summary.local_open_sockets ?? 'Unknown'}</p>
       {summary.unrecorded_local > 0 && <InlineNotice>Some samples were lost on this process.</InlineNotice>}
       {queue && queue.oldest_pending_at && <p className="mt-2">
-        Selected output · {queue.pending} pending · Oldest queued at {new Date(queue.oldest_pending_at).toLocaleString()}
+        Selected output · {queue.pending} pending · Oldest queued at {formatTimestamp(queue.oldest_pending_at)}
       </p>}
       {!summary.channels.length ? <p className="mt-2">No observations in this window.</p> :
         <div className="mt-3">
