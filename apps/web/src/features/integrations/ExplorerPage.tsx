@@ -13,6 +13,7 @@ import { PointBrowser } from './PointBrowser';
 import { AssetBrowser } from './AssetBrowser';
 import { ModelBrowser } from './ModelBrowser';
 import { DashboardBrowser } from './DashboardBrowser';
+import { StreamGuide } from './StreamGuide';
 import { MonitoringPanel } from './MonitoringPanel';
 import { HistoryEditor, historyDraft } from './HistoryEditor';
 import { validateHistory, validateAggregate, inputUtc, historyModes, type HistoryMode } from './explorerHistory';
@@ -361,6 +362,7 @@ export function ExplorerPage() {
           <Button size="sm" variant="ghost" className="mt-2" onClick={() => { resetResult(); setAppId(''); setAsset(null); setScopeInfo(null); setScopeError(''); setNotice(''); setReload(n => n + 1); }}>Refresh applications</Button>
         </div>
       </Card>
+      {app && scopeInfo && canRead && scopeInfo.limits.stream_points > 0 && <StreamGuide limits={scopeInfo.limits} />}
       {app && scopeInfo && metrics.length > 0 && <MonitoringPanel key={app.id + ':' + app.scope_revision}
         applicationId={app.id} metrics={metrics} onDenied={denied} />}
       {app && scopeInfo && canDashboards && <DashboardBrowser key={app.id + ':' + app.scope_revision} applicationId={app.id}

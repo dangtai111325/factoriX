@@ -1,0 +1,58 @@
+import { api } from '../../api/client';
+import type { Grant, GrantOption, Scope } from './applicationsApi';
+
+const base = '/api/v1/integrations/outputs';
+export type Output = {
+  id: string; name: string; kind: 'mqtt' | 'webhook'; endpoint: string; topic: string | null;
+  scope: Scope; point_ids: string[]; trigger: 'periodic' | 'change'; interval_ms: number; revision: number;
+  state: 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'REVOKED'; created_at: string; updated_at: string;
+  last_success_at: string | null; last_error: string | null; pending: number; failed: number;
+};
+export type Delivery = {
+  id: string; event_id: string; output_id: string; status: 'PENDING' | 'SENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+  created_at: string; updated_at: string; next_attempt_at: string | null; attempts: number;
+  last_error: string | null; test: boolean; replay: boolean;
+};
+export type OutputDraft = {
+  name: string; kind: Output['kind']; endpoint: string; topic?: string; username?: string; password?: string;
+  scope: Scope; point_ids: string[]; trigger: Output['trigger']; interval_ms: number;
+};
+export type OutputSource = GrantOption & { point_id: string };
+export type CreatedOutput = { output: Output; webhook_secret: string | null };
+function send<T>(path: string, method: 'POST' | 'PUT', body: object) {
+  return api<T>(base + path, { method, cache: 'no-store', body: JSON.stringify(body) });
+}
+export function listOutputs(signal: AbortSignal) {
+  return api<{ items: Output[] }>(base, { signal, cache: 'no-store' });
+}
+export function outputSources(kind: 'signal' | 'model_field', q: string, signal: AbortSignal, cursor?: string) {
+  const params = new URLSearchParams({ kind, q: q.trim(), limit: '50' });
+  if (cursor) params.set('cursor', cursor);
+  return api<{ items: OutputSource[]; next_cursor?: string | null }>('/api/v1/integrations/grants?' + params,
+    { signal, cache: 'no-store' });
+}
+export const createOutput = (draft: OutputDraft) => send<CreatedOutput>('', 'POST', draft);
+export const outputState = (output: Output, state: Output['state']) =>
+  send<Output>('/' + encodeURIComponent(output.id) + '/state', 'PUT', { state, revision: output.revision });
+export const testOutput = (id: string) => send<Delivery>('/' + encodeURIComponent(id) + '/test', 'POST', {});
+export const duplicateOutput = (id: string) => send<CreatedOutput>('/' + encodeURIComponent(id) + '/duplicate', 'POST', {});
+export function outputDeliveries(id: string, signal: AbortSignal, cursor?: string) {
+  const query = new URLSearchParams({ limit: '50' });
+  if (cursor) query.set('cursor', cursor);
+  return api<{ items: Delivery[]; next_cursor: string | null }>(base + '/' + encodeURIComponent(id) + '/deliveries?' + query,
+    { signal, cache: 'no-store' });
+}
+export const replayDelivery = (output: string, delivery: string) => send<Delivery>(
+  '/' + encodeURIComponent(output) + '/deliveries/' + encodeURIComponent(delivery) + '/replay', 'POST', {});
+export function outputEndpointValid(value: string, kind: Output['kind']) {
+  try {
+    const url = new URL(value);
+    return url.protocol === (kind === 'webhook' ? 'https:' : 'mqtts:') && !!url.hostname &&
+      !url.username && !url.password && !url.search && !url.hash &&
+      (kind === 'webhook' || url.pathname === '' || url.pathname === '/');
+  } catch { return false; }
+}
+export function outputScope(sources: OutputSource[]): { scope: Scope; point_ids: string[] } {
+  const grants: Grant[] = sources.map(source => source.grant);
+  return { scope: { permissions: ['values.read'], grants }, point_ids: sources.map(source => source.point_id) };
+}

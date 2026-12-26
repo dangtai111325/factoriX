@@ -28,6 +28,8 @@ async def set_model_publication(
         raise AppError(404,"NOT_AVAILABLE","The requested Model field is unavailable.")
     if row["version"] != expected_revision:
         raise AppError(409,"MODEL_REVISION_CHANGED","The Model changed. Reload before changing publication.")
+    existing=await fetch_one(session,"""SELECT schema_revision,allow_aggregate_only FROM integration_model_publications
+                     WHERE tenant_id=:tenant AND model_id=:model AND field_id=:field""",params)
     if enabled:
         spec=row["spec_json"]
         if not isinstance(spec,dict) or not isinstance(spec.get("root"),dict):
@@ -39,13 +41,17 @@ async def set_model_publication(
         if actual != expected:
             raise AppError(409,"UNVERIFIED_MODEL_INPUTS","Model input ownership has not been verified.")
         if allow_aggregate_only:
+            strict=spec.get("strict") or {}
+            if strict.get("mode")!="multi_edge_summary" or row["field_path"] not in {
+                    "total_power","total_production_rate","specific_energy_rate"}:
+                raise AppError(422,"AGGREGATE_REQUIRED","Choose a computed strict aggregate output.")
             if row["data_type"] not in {"float64","float32","int64","int32","number","integer","bool"}:
                 raise AppError(422,"AGGREGATE_TYPE","Publish only an explicitly typed numeric or boolean aggregate.")
-            remote=await fetch_one(session,"""SELECT 1 AS found FROM replica_identity_map WHERE tenant_id=:tenant
-                   AND center_id=ANY(CAST(:ids AS uuid[])) LIMIT 1""",
-                   {**params,"ids":[UUID(ref) for _,ref in expected]})
-            if remote:
-                raise AppError(409,"OWNER_CONSENT_REQUIRED","Input owners must authorize aggregate-only publication.")
+            from factorix.application.replication.model_result_consent import approved_outputs
+
+            installation=await fetch_one(session,"SELECT installation_id FROM installation_profile WHERE singleton_id=1",{})
+            if not installation or field_id not in await approved_outputs(session,tenant_id,installation["installation_id"],{field_id}):
+                raise AppError(409,"OWNER_CONSENT_REQUIRED","Input owners must authorize this exact aggregate output.")
         await execute(session,"""
             INSERT INTO integration_model_publications(tenant_id,model_id,field_id,allow_aggregate_only,schema_revision)
             VALUES (:tenant,:model,:field,:aggregate,:rev)
@@ -57,8 +63,9 @@ async def set_model_publication(
                     WHERE tenant_id=:tenant AND model_id=:model AND field_id=:field""",params)
     # Revoke the previous peer-specific decision whenever publication changes. Re-approval
     # must be explicit, even if the same path is published again at the same revision.
+    changed=not existing or not enabled or existing["schema_revision"]!=expected_revision or existing["allow_aggregate_only"]!=allow_aggregate_only
     deleted=await fetch_all(session,"""DELETE FROM edge_external_export_grants
-         WHERE tenant_id=:tenant AND source_kind='model_field' AND source_id=:field RETURNING peer_trust_id""",params)
+         WHERE tenant_id=:tenant AND source_kind='model_field' AND source_id=:field RETURNING peer_trust_id""",params) if changed else []
     if deleted:
         from factorix.application.replication.catalog_export import record_catalog_change
 

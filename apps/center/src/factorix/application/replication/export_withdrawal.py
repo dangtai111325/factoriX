@@ -23,7 +23,7 @@ WITHDRAW_PATH = "/api/v1/replication/external-export/withdraw"
 
 class Withdrawal(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    source_kind: Literal["asset", "signal", "model_field"]
+    source_kind: Literal["asset", "signal", "model_field", "model_result"]
     source_id: UUID
     catalog_revision: int = Field(strict=True, ge=1, le=2**63 - 1)
     origin_epoch: int = Field(strict=True, ge=1, le=2**63 - 1)

@@ -117,6 +117,7 @@ def project_evaluation(model: ModelSummary, fields: list[ModelField], state: dic
     if not isinstance(outcomes, dict):
         return result
     data = {}
+    reasons = []
     for field in fields:
         path = field.field_path
         found, value = extract_field(body, path)
@@ -126,6 +127,10 @@ def project_evaluation(model: ModelSummary, fields: list[ModelField], state: dic
             quality = "BAD"
         if not found or quality != "GOOD":
             status[path] = "INCOMPLETE"
+            code=outcome.get("reason")
+            if path not in aggregate_paths and code in {"MISSING","UNAUTHORIZED","INACTIVE","QUALITY_NOT_GOOD","UNIT_MISMATCH",
+                    "INVALID_VALUE","CLOCK_MISSING","CLOCK_INCOMPARABLE","CLOCK_FUTURE","AGE_EXCEEDED","TIME_SKEW","INVALID_DENOMINATOR"}:
+                reasons.append(code)
             if found:
                 _place(data, body, path, None)
         else:
@@ -140,7 +145,7 @@ def project_evaluation(model: ModelSummary, fields: list[ModelField], state: dic
             if available <= required:
                 coverage = Coverage(available=available, required=required)
     overall = "INCOMPLETE" if "INCOMPLETE" in status.values() else ("STALE" if stale else "VALID")
-    reason = {"INCOMPLETE": "FIELD_INCOMPLETE", "STALE": "EVALUATION_STALE"}.get(overall)
+    reason = {"INCOMPLETE": reasons[0] if reasons and not aggregate_paths else "FIELD_INCOMPLETE", "STALE": "EVALUATION_STALE"}.get(overall)
     return ModelEvaluation(model_id=model.id, revision=model.revision, evaluation_id=str(state["evaluation_id"]),
                            evaluated_at=observed, status=overall, coverage=coverage, data=data,
                            field_status=status, reason=reason)

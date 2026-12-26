@@ -129,10 +129,13 @@ def _newer(previous: LatestValue, current: LatestValue) -> bool:
         raise _Close(4403)
     if previous.acquired_at and (not current.acquired_at or current.acquired_at < previous.acquired_at):
         return False
-    if previous.version is not None and current.version is not None and current.version < previous.version:
+    # The sender sequence restarts when an Edge process restarts. Use it as
+    # a tie-breaker only, never to veto a newer committed acquisition.
+    if (current.acquired_at == previous.acquired_at and previous.version is not None
+            and current.version is not None and current.version < previous.version):
         return False
-    # Age and serve time change every read, independently of source freshness.
-    volatile = {"served_at", "age_ms"}
+    # Calibration alone is not a reading. A resulting freshness change still emits a delta.
+    volatile = {"served_at", "age_ms", "clock_error_ms"}
     return previous.model_dump(exclude=volatile) != current.model_dump(exclude=volatile)
 
 

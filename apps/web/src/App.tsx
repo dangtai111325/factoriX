@@ -49,6 +49,8 @@ const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'),
 const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
 import { IntegrationLayout } from './features/integrations/IntegrationLayout';
 const ExplorerPage = lazyNamed(() => import('./features/integrations/ExplorerPage'), 'ExplorerPage');
+const OutputsPage = lazyNamed(() => import('./features/integrations/OutputsPage'), 'OutputsPage');
+const DeliveryMonitorPage = lazyNamed(() => import('./features/integrations/OutputsPage'), 'DeliveryMonitorPage');
 const ApplicationsPage = lazyNamed(() => import('./features/integrations/ApplicationsPage'), 'ApplicationsPage');
 const SoftwareUpdatesPage = lazyNamed(() => import('./pages/Administration/SoftwareUpdatesPage'), 'SoftwareUpdatesPage');
 
@@ -187,6 +189,8 @@ const ProtectedAppShell: React.FC = () => (
                 <Route index element={<Navigate to="explorer" replace />} />
                 <Route path="explorer" element={<ExplorerPage />} />
                 <Route path="applications" element={<ApplicationsPage />} />
+                <Route path="outputs" element={<OutputsPage />} />
+                <Route path="deliveries" element={<DeliveryMonitorPage />} />
               </Route>
               <Route path="/administration/integrations" element={<RedirectWithQuery to="/integrations/explorer" />} />
 

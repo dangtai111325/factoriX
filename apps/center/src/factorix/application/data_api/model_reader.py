@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.application.data_api.assets import AssetReader
 from factorix.application.data_api.contracts_v1 import LatestBatch, LatestBatchRequest, LatestValue, PointCapabilities, PointMetadata
 from factorix.application.data_api.model_contracts import ModelEvaluation, ModelField, ModelSchema, ModelSummary, project_evaluation, replica_evaluation
-from factorix.application.data_api.signal_catalog import CATALOG_TREE
+from factorix.application.data_api.signal_catalog import CATALOG_TREE, offline_signal_ids
 from factorix.application.data_api.signal_reader import SignalReader, _uuid
 from factorix.application.fleet.clock import current_error
 from factorix.application.integration_access import Application, Grant, IntegrationAccess, Principal
@@ -30,7 +30,7 @@ models AS (
            p.field_id IS NOT NULL AS published,COALESCE(p.allow_aggregate_only,false) AS aggregate_only,
            ARRAY(SELECT ref_id FROM model_refs r WHERE r.tenant_id=g.tenant_id AND r.model_id=g.id AND ref_kind='signal') AS deps,
            ARRAY(SELECT ref_id FROM model_refs r WHERE r.tenant_id=g.tenant_id AND r.model_id=g.id AND ref_kind='resource') AS assets,
-           true AS dependencies_complete,NULL::uuid AS trust_id,NULL::bigint AS consent_revision
+           g.spec_json->'strict'->>'mode'='multi_edge_summary' AS strict_aggregate,true AS dependencies_complete,NULL::uuid AS trust_id,NULL::bigint AS consent_revision
       FROM output_groups g JOIN integration_model_fields i ON i.tenant_id=g.tenant_id AND i.model_id=g.id
            AND NOT i.replica AND i.active AND i.schema_revision=g.version
       LEFT JOIN telemetry_generations e ON e.tenant_id=g.tenant_id
@@ -43,7 +43,7 @@ models AS (
            x.field_policy->>'state',CAST(x.field_policy->>'sample_ms' AS integer),
            i.point_id,i.field_id,i.field_path,i.data_type,i.unit,i.valid_from,m.mapped_resource_id,true,
            x.field_policy->'aggregate_only'='true'::jsonb,
-           deps.signals,deps.assets,(x.field_policy->'complete'='true'::jsonb AND
+           deps.signals,deps.assets,false,(x.field_policy->'complete'='true'::jsonb AND
            cardinality(deps.signals)=jsonb_array_length(x.field_policy->'signals') AND
            cardinality(deps.assets)=jsonb_array_length(x.field_policy->'assets')),
            x.trust_id,x.model_consent_revision
@@ -120,6 +120,14 @@ class ModelReader:
         if asset_ids and "assets.read" in app.scope.permissions:
             resources = {r["id"] for r in await AssetReader(self.session,self.access)._rows(
                 app,ids=list(asset_ids),count=len(asset_ids))}
+        from factorix.application.replication.model_result_consent import approved_outputs
+
+        potential={r["point_id"] for r in eligible if not r["replica"] and r["aggregate_only"]
+                   and permission=="values.read" and _scope(r,"model_field") in app.scope.grants}
+        approved=await approved_outputs(self.session,self.access.tenant_id,self.access.installation_id,potential)
+        strict_missing={sid for r in eligible if r["strict_aggregate"] for sid in r["deps"] if sid not in inputs}
+        offline=await offline_signal_ids(self.session,self.access.tenant_id,self.access.installation_id,strict_missing,app) if (
+            permission in {"values.read","models.read"} and strict_missing) else set()
         visible = []
         for row in eligible:
             direct = _scope(row,"model_field") in app.scope.grants
@@ -128,9 +136,11 @@ class ModelReader:
             dependencies = row["dependencies_complete"] and inputs.issuperset(row["deps"]) and resources.issuperset(row["assets"])
             # Explicit aggregate exception only for an individually published field whose owner
             # approved this revision. Refuse diagnostics, container values and unverified remote input consent.
-            if not dependencies and not (direct and permission == "values.read" and row["aggregate_only"]):
+            redacted=(not dependencies and row["strict_aggregate"] and row["dependencies_complete"]
+                      and resources.issuperset(row["assets"]) and (inputs|offline).issuperset(row["deps"]))
+            if not dependencies and not redacted and not (direct and permission == "values.read" and row["aggregate_only"] and (row["replica"] or row["point_id"] in approved)):
                 continue
-            visible.append({**row,"aggregate_projection": not dependencies})
+            visible.append({**row,"offline_redacted":bool(redacted),"aggregate_projection": not dependencies and not redacted})
         return visible
 
     async def _read(self, app, permission, *, models=None, points=None, originals=None, q="", origin_id=None,
@@ -251,6 +261,18 @@ class ModelReader:
             epoch=row["epoch"],now=datetime.now(timezone.utc),stale_after_ms=canonical_stale_after_ms(row["sample_ms"]),
             expose_coverage=not any(r["aggregate_projection"] for r in rows),
             aggregate_paths=frozenset(r["field_path"] for r in rows if r["aggregate_projection"]))
+        if any(r["offline_redacted"] for r in rows):
+            # No retained good value may cross an unavailable origin. Coverage is
+            # meaningful only if the current evaluator already observed the incomplete generation.
+            status={f["field_path"]:"INCOMPLETE" for f in rows}
+            data={}
+            from .model_contracts import _body, _place
+            stored=_body(state.get("body_text")) if state else {}
+            for path in status:
+                if extract_field(stored,path)[0]:
+                    _place(data,stored,path,None)
+            return result.model_copy(update={"data":data,"status":"INCOMPLETE","field_status":status,
+                "reason":"SOURCE_UNAVAILABLE","coverage":result.coverage if stored.get("status")=="INCOMPLETE" else None})
         if row["replica"] and state:
             now=datetime.now(timezone.utc)
             err=current_error(state["clock_bound"],now)

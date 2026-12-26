@@ -1,0 +1,279 @@
+"""Leader-owned sampling and transactional delivery leases. Network work runs outside SQL transactions."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix.modules.common import execute, fetch_all, fetch_one
+from factorix.platform.db import session_factory
+from factorix.platform.errors import AppError
+from factorix.platform.security import decrypt_secret, hash_token
+from factorix.platform.settings import get_settings
+
+from .service import check_topic, enqueue, read_points
+from .transport import Result, deliver
+
+logger = logging.getLogger(__name__)
+_MAX_ATTEMPTS = 20
+_MAX_WORKERS = 8
+_MAX_PENDING = 128
+_LEASE_SECONDS = 30
+_BACKOFF = (2, 5, 15, 30, 60, 120, 300)
+
+
+def retry_delay(attempt: int, minimum: int | None = None) -> float:
+    base = _BACKOFF[min(max(attempt - 1, 0), len(_BACKOFF) - 1)]
+    return min(300.0, max(minimum or 0, base * random.uniform(0.85, 1.15)))
+
+
+def _payload(points) -> tuple[dict, str]:
+    items = [item.model_dump(mode="json", exclude={"status"}) for item in points]
+    stable = [{key: item[key] for key in (
+        "point_id", "origin_id", "epoch", "quality", "freshness", "usable", "reason", "value", "unit",
+    )} for item in items]
+    return {"event": "latest", "items": items}, hash_token(json.dumps(stable, sort_keys=True, allow_nan=False))
+
+
+async def _sample(session: AsyncSession, output: dict) -> None:
+    """Single bounded Latest backlog per destination. Coalesce a pending sample, never an in-flight attempt."""
+    await execute(session, """
+        UPDATE integration_outputs SET next_read_at=now()+interval '1 millisecond' * :interval
+         WHERE id=:id
+    """, {"id": output["id"], "interval": output["interval_ms"]})
+    try:
+        points = await read_points(session, output)
+        event, fingerprint = _payload(points)
+        if output["trigger"] == "change" and fingerprint == output["last_fingerprint"]:
+            return
+        queued = await fetch_one(session, """
+            SELECT count(*) AS pending FROM integration_deliveries
+             WHERE output_id=:id AND status IN ('PENDING','SENDING') AND NOT test
+        """, {"id": output["id"]})
+        if queued["pending"]:
+            await execute(session, """
+                UPDATE integration_deliveries SET status='CANCELLED',last_error='SUPERSEDED',
+                       envelope=NULL,next_attempt_at=NULL,updated_at=now()
+                 WHERE output_id=:id AND status='PENDING' AND NOT test AND NOT replay AND attempts=0
+            """, {"id": output["id"]})
+        pending = await fetch_one(session, """
+            SELECT count(*) AS count FROM integration_deliveries WHERE output_id=:id
+             AND status IN ('PENDING','SENDING','FAILED') AND envelope IS NOT NULL
+        """, {"id": output["id"]})
+        if pending["count"] >= _MAX_PENDING:
+            raise AppError(409, "OUTPUT_QUOTA", "Delivery quota reached.")
+        await enqueue(session, output, event)
+        await execute(session, """
+            UPDATE integration_outputs SET last_fingerprint=:digest WHERE id=:id
+        """, {"id": output["id"], "digest": fingerprint})
+    except AppError as exc:
+        await execute(session, """
+            UPDATE integration_outputs SET last_error=:reason,last_fingerprint=NULL WHERE id=:id
+        """, {"reason": exc.code, "id": output["id"]})
+        if exc.code == "OUTPUT_SCOPE_CHANGED":
+            await execute(session, """
+                UPDATE integration_deliveries SET status='CANCELLED',last_error='ACCESS_CHANGED',
+                    envelope=NULL,updated_at=now(),next_attempt_at=NULL
+                 WHERE output_id=:id AND NOT test AND status IN ('PENDING','FAILED')
+            """, {"id": output["id"]})
+
+
+async def _claim(session: AsyncSession, output: dict) -> dict | None:
+    """All mutations for a destination lock the output row before touching deliveries."""
+    params = {"id": output["id"], "revision": output["revision"]}
+    await execute(session, """
+        UPDATE integration_delivery_attempts SET status='RETRY',reason='LEASE_EXPIRED',finished_at=now()
+          WHERE id IN (SELECT lease_id FROM integration_deliveries WHERE output_id=:id
+                       AND status='SENDING' AND lease_until<=now())
+    """, params)
+    await execute(session, """
+        UPDATE integration_deliveries SET status='PENDING',lease_id=NULL,lease_until=NULL,next_attempt_at=now()
+         WHERE output_id=:id AND status='SENDING' AND lease_until<=now()
+    """, params)
+    await execute(session, """
+        UPDATE integration_deliveries SET status='FAILED',last_error='EXPIRED',updated_at=now(),
+            envelope=NULL,next_attempt_at=NULL WHERE output_id=:id AND status IN ('PENDING','FAILED')
+            AND (expires_at<=now() OR attempts>=20)
+    """, params)
+    delivery = await fetch_one(session, """
+        SELECT * FROM integration_deliveries
+         WHERE output_id=:id AND revision=:revision AND status='PENDING' AND next_attempt_at<=now()
+           AND NOT EXISTS (SELECT 1 FROM integration_deliveries WHERE output_id=:id AND status='SENDING')
+         ORDER BY test DESC,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+    """, params)
+    if not delivery or (not delivery["test"] and output["state"] != "ACTIVE"):
+        return None
+    attempt = uuid4()
+    await execute(session, """
+        UPDATE integration_deliveries SET status='SENDING',attempts=attempts+1,updated_at=now(),
+            next_attempt_at=NULL,lease_until=now()+interval '1 second' * :duration,lease_id=:attempt
+         WHERE id=:id
+    """, {"id": delivery["id"], "attempt": attempt, "duration": _LEASE_SECONDS})
+    await execute(session, """
+        INSERT INTO integration_delivery_attempts(id,delivery_id,status,payload_bytes)
+        VALUES (:attempt,:id,'SENDING',0)
+    """, {"id": delivery["id"], "attempt": attempt})
+    return {**delivery, "lease_id": attempt, "attempts": delivery["attempts"] + 1}
+
+
+async def _prepare(session: AsyncSession, output: dict, delivery: dict) -> tuple[bytes, dict]:
+    current = await fetch_one(session, """
+        SELECT o.state,o.revision,d.lease_id,d.expires_at,o.credential_ciphertext AS ciphertext
+          FROM integration_outputs o JOIN integration_deliveries d ON d.output_id=o.id AND d.tenant_id=o.tenant_id
+         WHERE o.id=:id AND o.tenant_id=:tenant AND o.installation_id=:installation AND d.id=:delivery
+           AND d.status='SENDING' AND d.lease_until>now() AND d.expires_at>now()
+    """, {"id": output["id"], "tenant": output["tenant_id"], "installation": output["installation_id"],
+          "delivery": delivery["id"]})
+    if (
+        not current or current["state"] == "REVOKED" or current["revision"] != delivery["revision"]
+        or current["lease_id"] != delivery["lease_id"]
+    ):
+        raise AppError(409, "OUTPUT_CONFLICT", "Delivery is no longer current.")
+    if output["kind"] == "mqtt":
+        await check_topic(session, output["tenant_id"], output["topic"])
+    points = None if delivery["test"] else await read_points(session, output)
+    key = get_settings().data_key
+    raw = decrypt_secret(key, delivery["envelope"]).encode()
+    if points is not None:
+        payload = json.loads(raw)
+        previous = [(item["point_id"], item["origin_id"], item["epoch"]) for item in payload["items"]]
+        if previous != [(item.point_id, item.origin_id, item.epoch) for item in points]:
+            raise AppError(409, "OUTPUT_SCOPE_CHANGED", "The point identity or origin epoch changed.")
+    if delivery["replay"]:
+        payload["replay"] = True
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    await execute(session, """
+        UPDATE integration_delivery_attempts SET payload_bytes=:size WHERE id=:id AND status='SENDING'
+    """, {"id": delivery["lease_id"], "size": len(raw)})
+    credential = json.loads(decrypt_secret(key, current["ciphertext"])) if current["ciphertext"] else {}
+    return raw, credential
+
+
+async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None:
+    params = {"id": delivery["output_id"], "delivery": delivery["id"], "attempt": delivery["lease_id"]}
+    current = await fetch_one(session, """
+        SELECT revision FROM integration_outputs WHERE id=:id FOR UPDATE
+    """, params)
+    if not current or current["revision"] != delivery["revision"]:
+        return
+    state = result.status
+    retry = None
+    now = datetime.now(timezone.utc)
+    if state == "RETRY":
+        retry = now + timedelta(seconds=retry_delay(delivery["attempts"], result.retry_after))
+        if delivery["attempts"] >= _MAX_ATTEMPTS or retry >= delivery["expires_at"]:
+            state, retry = "FAILED", None
+    params.update(
+        status="PENDING" if state == "RETRY" else state, attempt_status=state, reason=result.reason,
+        next_time=retry, http=result.http_status,
+    )
+    changed = await fetch_one(session, """
+        UPDATE integration_deliveries SET status=:status,updated_at=now(),last_error=:reason,next_attempt_at=:next_time,
+            lease_id=NULL,lease_until=NULL,envelope=CASE WHEN :status IN ('SUCCESS','CANCELLED') THEN NULL ELSE envelope END
+         WHERE output_id=:id AND id=:delivery AND lease_id=:attempt AND status='SENDING'
+        RETURNING id
+    """, params)
+    if not changed:
+        return
+    await execute(session, """
+        UPDATE integration_delivery_attempts SET status=:attempt_status,reason=:reason,http_status=:http,finished_at=now()
+         WHERE id=:attempt AND status='SENDING'
+    """, params)
+    await execute(session, """
+        UPDATE integration_outputs SET last_error=:reason,
+            last_success_at=CASE WHEN :status='SUCCESS' THEN now() ELSE last_success_at END
+         WHERE id=:id
+    """, params)
+
+
+async def _work(output_id, factory) -> None:
+    async with factory() as session, session.begin():
+        output = await fetch_one(session, """
+            SELECT * FROM integration_outputs WHERE id=:id AND state<>'REVOKED' FOR UPDATE SKIP LOCKED
+        """, {"id": output_id})
+        if not output:
+            return
+        if output["state"] == "ACTIVE" and output["next_read_at"] <= datetime.now(timezone.utc):
+            await _sample(session, output)
+        delivery = await _claim(session, output)
+    if not delivery:
+        return
+    try:
+        async with factory() as session, session.begin():
+            raw, credentials = await _prepare(session, output, delivery)
+        result = await deliver(output, raw, credentials, delivery["event_id"], delivery["id"], delivery["lease_id"])
+    except AppError as exc:
+        result = Result("FAILED", exc.code) if exc.code == "OUTPUT_TOPIC_CONFLICT" else Result("CANCELLED", "ACCESS_CHANGED")
+    except (TypeError, ValueError, RuntimeError, KeyError):
+        result = Result("FAILED", "INVALID_CONFIGURATION")
+    async with factory() as session, session.begin():
+        await _finish(session, delivery, result)
+
+
+async def _purge(session: AsyncSession) -> None:
+    """Expire encrypted bodies even on inactive drafts. Keep terminal diagnostics for seven days."""
+    await execute(session, """
+        UPDATE integration_deliveries SET envelope=NULL WHERE id IN (
+            SELECT id FROM integration_deliveries WHERE envelope IS NOT NULL AND status='FAILED'
+               AND (expires_at<=now() OR attempts>=20) LIMIT 5000 FOR UPDATE SKIP LOCKED
+        )
+    """, {})
+    await execute(session, """
+        DELETE FROM integration_deliveries WHERE id IN (
+            SELECT id FROM integration_deliveries WHERE status IN ('SUCCESS','CANCELLED','FAILED')
+              AND updated_at<now()-interval '7 days' LIMIT 5000 FOR UPDATE SKIP LOCKED
+        )
+    """, {})
+
+
+async def run_outputs() -> None:
+    """Only the background leader starts this loop. A stalled destination holds one bounded task."""
+    factory = session_factory()
+    active: dict = {}
+    next_purge = 0.0
+    loop = asyncio.get_running_loop()
+
+    async def run(output_id):
+        try:
+            await _work(output_id, factory)
+        except Exception:
+            # Keep provider, credential and receiver diagnostics outside operational logs.
+            logger.warning("Output delivery cycle failed for %s", output_id)
+        finally:
+            active.pop(output_id, None)
+
+    try:
+        while True:
+            try:
+                if loop.time() >= next_purge:
+                    next_purge = loop.time() + 30
+                    async with factory() as session, session.begin():
+                        await _purge(session)
+                if len(active) < _MAX_WORKERS:
+                    async with factory() as session:
+                        rows = await fetch_all(session, """
+                            SELECT o.id FROM integration_outputs o
+                             WHERE o.state<>'REVOKED' AND NOT (o.id=ANY(CAST(:busy AS uuid[])))
+                               AND ((o.state='ACTIVE' AND o.next_read_at<=now()) OR EXISTS (
+                                    SELECT 1 FROM integration_deliveries d WHERE d.output_id=o.id
+                                      AND ((d.status='PENDING' AND d.next_attempt_at<=now())
+                                        OR (d.status='SENDING' AND d.lease_until<=now()))))
+                             ORDER BY o.next_read_at,o.id LIMIT :limit
+                        """, {"busy": list(active), "limit": _MAX_WORKERS - len(active)})
+                    for row in rows:
+                        active[row["id"]] = asyncio.create_task(run(row["id"]))
+            except Exception:
+                logger.warning("Output scheduler unavailable")
+                await asyncio.sleep(5)
+            await asyncio.sleep(0.5)
+    finally:
+        tasks = list(active.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

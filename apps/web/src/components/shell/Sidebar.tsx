@@ -17,7 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../features/auth';
-import { canAccessIntegrations, integrationTabs } from '../../features/integrations/navigation';
+import { canAccessIntegrations, integrationTabs, integrationTabsFor } from '../../features/integrations/navigation';
+import { useIntegrationManagement } from '../../features/integrations/useIntegrationManagement';
 import { useInstallation } from '../../features/installation';
 import factorixLogo from '../../assets/factorix_brand_logo.png';
 import { MOBILE_QUERY, setSidebarOpen, useSidebarOpen } from './sidebarState';
@@ -149,6 +150,7 @@ export const Sidebar: React.FC = () => {
   const location = useLocation();
   const { signOut, state } = useAuth();
   const { capabilities, profile } = useInstallation();
+  const { capabilities: integrationCapabilities } = useIntegrationManagement();
   const mainNav = React.useMemo<NavGroup[]>(() => {
     const edgeGroup: NavGroup = capabilities.can_manage_fleet
       ? {
@@ -170,8 +172,10 @@ export const Sidebar: React.FC = () => {
           ],
         };
     const integrationsAllowed = state.status === 'authenticated' && canAccessIntegrations(state.user.role);
-    return [...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed), edgeGroup, administrationGroup];
-  }, [capabilities.can_manage_fleet, state]);
+    return [...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed)
+      .map(group => group.id === 'integrations' ? { ...group, children: integrationTabsFor(integrationCapabilities) } : group),
+      edgeGroup, administrationGroup];
+  }, [capabilities.can_manage_fleet, state, integrationCapabilities]);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
   const studioOpen = /^\/dashboards\/[^/]+\/edit\/?$/.test(location.pathname);

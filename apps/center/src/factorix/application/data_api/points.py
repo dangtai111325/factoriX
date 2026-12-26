@@ -27,7 +27,7 @@ class PointReader:
         batches = []
         if kinds & {"signal", "asset"}:
             batches.append(await self.signals.latest(principal, request))
-        if "model_field" in kinds:
+        if kinds & {"model", "model_field"}:
             batches.append(await self.models.point_latest(principal, request))
         await self.access.revalidate(principal)
         if len(batches) == 1:

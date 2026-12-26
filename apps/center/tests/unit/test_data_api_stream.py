@@ -204,3 +204,12 @@ async def test_cross_process_notification_wakes_only_external_subscriptions(conn
     notify_bridge._queue_latest(queue, LatestIdsV2(tenant_id=str(P.tenant_id), signal_ids=(SID,)), is_leader=False)
     assert group.dirty
     assert queue.empty()  # No external subscriber is added to the native hub.
+
+
+def test_sender_restart_never_freezes_a_subscription_or_replays_an_older_sample():
+    before = value(197)
+    after = value(1).model_copy(update={"acquired_at": before.acquired_at + timedelta(seconds=1)})
+    assert live._newer(before, after)
+    assert not live._newer(after, before)
+    assert not live._newer(before, value(1).model_copy(update={"acquired_at": before.acquired_at}))
+    assert not live._newer(after, after.model_copy(update={"clock_error_ms": 110}))

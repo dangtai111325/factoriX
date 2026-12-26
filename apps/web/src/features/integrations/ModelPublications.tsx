@@ -95,6 +95,11 @@ export function ModelPublications() {
           <Button size="sm" variant="outline" onClick={() => setDecision({ item, enabled: !item.enabled, aggregate: item.allow_aggregate_only })}>
             {item.enabled ? 'Withdraw' : 'Publish'}
           </Button>
+          {item.enabled && <Button size="sm" variant="ghost" onClick={() => {
+            const reference = JSON.stringify({ model_id: item.model_id, field_id: item.field_id, schema_revision: item.schema_revision });
+            void navigator.clipboard.writeText(reference).then(() => setNotice('Field reference copied.'))
+              .catch(() => setNotice('Could not copy the reference. Model ' + item.model_id + ' · field ' + item.field_id + ' · revision ' + item.schema_revision));
+          }}>Copy field reference</Button>}
           {item.enabled && <Button size="sm" variant="ghost" onClick={() => setDecision({
             item, enabled: true, aggregate: !item.allow_aggregate_only,
           })}>Change access</Button>}

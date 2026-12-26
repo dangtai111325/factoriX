@@ -38,7 +38,12 @@ class Repository(MemoryRepository):
 
 @pytest.fixture
 def setup(monkeypatch):
+    from fastapi.exceptions import RequestValidationError
+    from factorix.transport.app import request_context, request_validation_error
+
     app = FastAPI()
+    app.middleware("http")(request_context)
+    app.add_exception_handler(RequestValidationError, request_validation_error)
     routes.router.register(app)
     session = MagicMock()
     session.commit = AsyncMock()
@@ -203,3 +208,12 @@ def test_http_over_lan_never_reveals_new_credential(setup):
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "HTTPS_REQUIRED"
     assert not setup.repo.keys
+
+def test_malformed_body_and_untrusted_header_are_not_reflected(setup):
+    marker = "never-echo-a-secret"
+    response = setup.client.post(APPS, json={"secret": marker}, headers={"X-Correlation-ID": marker})
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["x-correlation-id"] == response.json()["error"]["correlation_id"]
+    assert marker not in response.text
+    assert marker not in str(response.headers)

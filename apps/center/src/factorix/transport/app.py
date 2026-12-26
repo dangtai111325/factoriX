@@ -11,6 +11,9 @@ to the new modules (``factorix._shims``).
 
 from __future__ import annotations
 
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+
 # Every name importable from this module before the split (original imports + moved code), see _app_compat.
 from factorix.transport._app_compat import *  # noqa: F401,F403
 from factorix.transport.http.routers import (
@@ -18,6 +21,8 @@ from factorix.transport.http.routers import (
     auth as _auth_routes,
     installation as _installation_routes,
     integrations as _integration_routes,
+    integrations_consent as _integration_consent_routes,
+    integration_outputs as _integration_output_routes,
     fleet as _fleet_routes,
     sync as _sync_routes,
     replication as _replication_routes,
@@ -103,6 +108,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         listen(note_models)
         bg_tasks.extend(start_replication_workers())
+        from factorix.application.integration_outputs.worker import run_outputs
+
+        bg_tasks.append(asyncio.create_task(run_outputs(), name="integration-outputs"))
         # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
         models_engine.ENGINE.start()
         # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
@@ -146,13 +154,18 @@ _auth_routes.app = app
 
 @app.middleware("http")
 async def request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
-    request.state.correlation_id = request.headers.get("x-correlation-id") or uuid.uuid4().hex
+    integration = request.url.path.startswith(("/api/v1/integrations/", "/api/integration/"))
+    supplied = None if integration else request.headers.get("x-correlation-id")
+    request.state.correlation_id = supplied or uuid.uuid4().hex
     started = time.monotonic()
     response = await call_next(request)
     elapsed = time.monotonic() - started
     if elapsed > SLOW_REQUEST_S:
         # Responsiveness evidence (R3 P1): edge sync calls share this single event loop with the UI.
-        logger.warning("Slow request %s %s: %.2f s (status %s)", request.method, request.url.path, elapsed, response.status_code)
+        path = getattr(request.scope.get("route"), "path", "<unmatched>")
+        logger.warning("Slow request %s %s: %.2f s (status %s)", request.method, path, elapsed, response.status_code)
+    if integration:
+        response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Correlation-Id"] = request.state.correlation_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -163,6 +176,17 @@ async def request_context(request: Request, call_next):  # type: ignore[no-untyp
         "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'self'"
     )
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Pydantic validation details can include the entire submitted credential object.
+    if request.url.path.startswith("/api/v1/integrations/"):
+        return json_error(
+            422, "INVALID_REQUEST", "Invalid integration request.",
+            correlation_id=correlation_id(request),
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(AppError)
@@ -234,6 +258,8 @@ _probes_routes.router.register(app)
 _auth_routes.router.register(app)
 _installation_routes.router.register(app)
 _integration_routes.router.register(app)
+_integration_consent_routes.router.register(app)
+_integration_output_routes.router.register(app)
 app.mount("/api/integration/v1", public_api, name="integration_v1")
 _fleet_routes.router.register(app)
 _sync_routes.router.register(app)

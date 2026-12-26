@@ -280,6 +280,15 @@ def _add(permission: str, *entries: str) -> None:
 # Issuing an external credential or previewing its grant requires system administration.
 _add(
     ADMIN_SYSTEM,
+    "GET /api/v1/integrations/outputs",
+    "POST /api/v1/integrations/outputs",
+    "PUT /api/v1/integrations/outputs/{output_id}/state",
+    "POST /api/v1/integrations/outputs/{output_id}/test",
+    "POST /api/v1/integrations/outputs/{output_id}/duplicate",
+    "POST /api/v1/integrations/outputs/{output_id}/deliveries/{delivery_id}/replay",
+    "GET /api/v1/integrations/outputs/{output_id}/deliveries",
+    "GET /api/v1/integrations/model-result-consents",
+    "PUT /api/v1/integrations/model-result-consents",
     "GET /api/v1/integrations/applications",
     "POST /api/v1/integrations/applications",
     "PUT /api/v1/integrations/applications/{application_id}/scope",

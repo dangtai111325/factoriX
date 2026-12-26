@@ -113,6 +113,7 @@ GRANT INSERT, DELETE ON TABLE public.edge_external_export_grants, public.replica
 -- Delivery workers lease and settle existing work; revocation clears the encrypted destination credential.
 GRANT INSERT, UPDATE ON TABLE public.integration_outputs, public.integration_deliveries,
     public.integration_delivery_attempts TO :"app_user";
+GRANT DELETE ON TABLE public.integration_deliveries TO :"app_user";
 
 -- Append-only / protected tables: explicit least privilege overrides.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.audit_events FROM :"app_user";

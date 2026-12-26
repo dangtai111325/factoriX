@@ -106,6 +106,30 @@ ORDER BY s.id LIMIT :limit
 """
 
 
+# An offline status may be acknowledged only to an app that retains every durable
+# source grant. This query returns identifiers exclusively to the strict Model redactor.
+_ONLINE = "f.link_status='ONLINE' AND f.last_seen_at>now()-interval '20 seconds'"
+_OFFLINE_CATALOG = _CATALOG.replace(_ONLINE,
+    "(f.link_status<>'ONLINE' OR f.last_seen_at IS NULL OR f.last_seen_at<=now()-interval '20 seconds')")
+assert _OFFLINE_CATALOG != _CATALOG
+
+
+async def offline_signal_ids(session, tenant, installation, ids, app):
+    from .signal_reader import _target
+    from factorix.application.replication.read_access import replica_grants
+
+    if not ids or "values.read" not in app.scope.permissions:
+        return set()
+    signals=[g.source_id for g in app.scope.grants if g.source_kind=="signal"]
+    assets=[g.source_id for g in app.scope.grants if g.source_kind=="asset" and g.include_descendants]
+    rows=await fetch_all(session,_OFFLINE_CATALOG,dict(tenant=tenant,installation=installation,ids=list(ids),
+        after=None,origin=None,asset=None,q="",limit=len(ids),signals=signals,assets=assets,originals=None,admin=False))
+    remotes=[r for r in rows if r["replica"]]
+    policy=await replica_grants(session,tenant,[r["id"] for r in remotes]) if remotes else {}
+    return {r["id"] for r in remotes if (g:=policy.get(r["id"])) and g.kind=="signal" and g.origin==r["origin_id"]
+            and _target(app,r).allowed_by(app,"values.read")}
+
+
 async def candidates(
     session: AsyncSession, tenant: UUID, installation: UUID, *, ids: list[UUID] | None,
     after: UUID | None, origin: UUID | None, asset: UUID | None, q: str, limit: int,

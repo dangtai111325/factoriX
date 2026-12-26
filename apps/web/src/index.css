@@ -266,7 +266,7 @@ html:has([aria-modal='true']) {
   color: var(--fx-ink);
   background: #ffffff;
   border: 1px solid var(--fx-border-strong);
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 13px;
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
@@ -275,6 +275,11 @@ html:has([aria-modal='true']) {
   outline: none;
   border-color: var(--fx-info);
   box-shadow: 0 0 0 3px rgba(42, 130, 231, 0.15);
+}
+
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid #1D63BD;
+  outline-offset: 2px;
 }
 
 .fx-input::placeholder {

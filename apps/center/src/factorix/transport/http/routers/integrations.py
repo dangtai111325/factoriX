@@ -123,7 +123,6 @@ class _Admin:
                 available.add("dashboards.read")
             if grant.source_kind in {"model", "model_field"}:
                 available.add("models.read")
-            if grant.source_kind == "model_field":
                 available.update(("values.read", "history.read"))
             if grant.source_kind == "signal" or (grant.source_kind == "asset" and grant.include_descendants):
                 available.update(_SIGNAL_PERMISSIONS)
@@ -381,7 +380,11 @@ async def revoke_key(application_id: UUID, key_id: UUID, body: _Input, ctx: Mana
 
 @router.get(_BASE + "/explorer/info")
 async def explorer_info(ctx: Management) -> dict:
-    return data_api_v1.public_info(ctx.access.repository.role)
+    info = data_api_v1.public_info(ctx.access.repository.role)
+    info["management_capabilities"] = ["outputs.manage", "deliveries.read"]
+    if ctx.access.repository.role == "EDGE":
+        info["management_capabilities"].append("model_result.manage")
+    return info
 
 
 @router.get(_BASE + "/explorer/openapi.json")

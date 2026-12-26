@@ -267,6 +267,10 @@ async def build_catalog_snapshot(
 
         await mark_exportable_sources(session, tenant_id, origin_installation_id, peer_trust_id, catalog_revision, safe_signals, safe_resources)
 
+        from .model_result_consent import annotate
+
+        await annotate(session,tenant_id,origin_installation_id,peer_trust_id,catalog_revision,safe_signals,safe_resources)
+
     # Models: redact private/constant spec internals; keep only schema fields minus denied field paths
     models = await fetch_all(
         session,

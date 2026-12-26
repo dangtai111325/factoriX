@@ -238,13 +238,16 @@ async def install_export_snapshot(session, *, peer, tenant, origin, otid, revisi
 
         from .model_export import declarations, valid_policy
 
+        from .model_result_consent import declarations as result_declarations
+
         fields = declarations(models)
-        accepted, fence = _claims(chain(signals, assets, fields), recipient=current["recipient"], key_version=current["key_version"],
+        consents = result_declarations(signals,assets)
+        accepted, fence = _claims(chain(signals, assets, fields, consents), recipient=current["recipient"], key_version=current["key_version"],
                                   scope_revision=scope_revision)
         if accepted:
             if any(not valid_policy(f["policy"]) for f in fields) or len({f["origin_id"] for f in fields}) != len(fields):
                 fields = []
-            for kind, entries in (("signal", signals), ("asset", assets), ("model_field",fields)):
+            for kind, entries in (("signal", signals), ("asset", assets), ("model_field",fields),("model_result",consents)):
                 # UUIDs need not be unique across kinds. Only a marker on this exact entry counts.
                 ids = {UUID(str(entry["origin_id"])) for entry in entries if entry.get("external_export") is not None}
                 if ids:
@@ -255,6 +258,8 @@ async def install_export_snapshot(session, *, peer, tenant, origin, otid, revisi
                     {k: sorted(map(str, v)) for k, v in approved.items()}]
         if fields:
             material.append(sorted(fields,key=lambda f:f["origin_id"]))
+        if consents:
+            material.append(sorted(consents,key=lambda c:c["origin_id"]))
         digest = canonical_hash(material)
     previous = await fetch_one(session, """
         SELECT external_export_snapshot_revision AS revision, external_export_snapshot_digest AS digest
@@ -268,9 +273,18 @@ async def install_export_snapshot(session, *, peer, tenant, origin, otid, revisi
             digest, approved = "deny", {}
     await execute(session, """
         DELETE FROM replica_external_export_grants
-         WHERE tenant_id=:tenant AND origin_installation_id=:origin AND origin_tenant_id=:otid AND source_kind IN ('signal','asset','model_field')
+         WHERE tenant_id=:tenant AND origin_installation_id=:origin AND origin_tenant_id=:otid AND source_kind IN ('signal','asset','model_field','model_result')
     """, params)
+    await execute(session,"""DELETE FROM replica_model_result_consents c USING peer_trust t
+         WHERE c.tenant_id=:tenant AND c.peer_trust_id=t.id AND t.tenant_id=c.tenant_id
+           AND t.peer_installation_id=:origin AND t.peer_tenant_id=:otid""",params)
     for kind, ids in approved.items():
+        if kind == "model_result":
+            from .model_result_consent import install
+
+            await install(session,{**params,"trust":current["id"],"kv":current["key_version"],
+                                   "epoch":fence[0],"policy":fence[1]},consents)
+            continue
         if kind == "model_field":
             from .model_export import install_fields
 

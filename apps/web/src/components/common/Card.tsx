@@ -24,9 +24,9 @@ export const Card: React.FC<CardProps> = ({
     <div className={`fx-card overflow-hidden ${className}`}>
       {hasHeader && (
         <div
-          className={`px-5 py-3.5 border-b border-[#E3EAF3] flex items-center justify-between ${headerClassName}`}
+          className={`px-3 py-3 md:px-5 md:py-3.5 border-b border-[#E3EAF3] flex flex-wrap items-center justify-between gap-2 ${headerClassName}`}
         >
-          <div>
+          <div className="min-w-0 break-words">
             {typeof title === 'string' ? (
               <h3 className="text-[14px] font-bold text-[#111B37] tracking-tight">{title}</h3>
             ) : (
@@ -37,7 +37,7 @@ export const Card: React.FC<CardProps> = ({
           {action && <div className="flex items-center gap-2">{action}</div>}
         </div>
       )}
-      {isP0 ? children : <div className="p-5">{children}</div>}
+      {isP0 ? children : <div className="min-w-0 p-3 md:p-5">{children}</div>}
     </div>
   );
 };
