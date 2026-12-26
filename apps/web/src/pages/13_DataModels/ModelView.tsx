@@ -26,10 +26,10 @@ interface Props {
   refreshToken: number;
   busy: boolean;
   onBack: () => void;
-  onEdit: () => void;
-  onDuplicate: (m: ModelListItem) => void;
-  onDuplicateToMachines: (m: ModelListItem) => void;
-  onToggleRunning: (m: ModelListItem) => void;
+  onEdit?: () => void;
+  onDuplicate?: (m: ModelListItem) => void;
+  onDuplicateToMachines?: (m: ModelListItem) => void;
+  onToggleRunning?: (m: ModelListItem) => void;
   onDelete?: (m: ModelListItem) => void;
 }
 
@@ -180,21 +180,21 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         </div>
         {info && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" icon={running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />} disabled={busy} onClick={() => onToggleRunning(info)}>
+            {onToggleRunning && <Button variant="outline" size="sm" icon={running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />} disabled={busy} onClick={() => onToggleRunning?.(info)}>
               {running ? 'Pause' : 'Resume'}
-            </Button>
-            <Button variant="outline" size="sm" icon={<Copy className="w-3.5 h-3.5" />} onClick={() => onDuplicate(info)}>
+            </Button>}
+            {onDuplicate && <Button variant="outline" size="sm" icon={<Copy className="w-3.5 h-3.5" />} onClick={() => onDuplicate?.(info)}>
               Duplicate…
-            </Button>
-            <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines(info)}>
+            </Button>}
+            {onDuplicateToMachines && <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines?.(info)}>
               Duplicate to resources…
-            </Button>
-            <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!onDelete} title={onDelete ? undefined : "Permanent deletion unavailable"} onClick={() => onDelete?.(info)}>
+            </Button>}
+            {onDelete && <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!onDelete} title={onDelete ? undefined : "Permanent deletion unavailable"} onClick={() => onDelete?.(info)}>
               Delete
-            </Button>
-            <Button variant="primary" size="sm" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
+            </Button>}
+            {onEdit && <Button variant="primary" size="sm" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
               Edit
-            </Button>
+            </Button>}
           </div>
         )}
       </div>

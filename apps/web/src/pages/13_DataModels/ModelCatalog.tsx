@@ -12,19 +12,19 @@ import { Banner, IconMenu, Skeleton, StateChip, sampleLabel, timeAgo, useNow } f
 
 export interface CardActions {
   open: (m: ModelListItem) => void;
-  edit: (m: ModelListItem) => void;
-  duplicate: (m: ModelListItem) => void;
-  duplicateToMachines: (m: ModelListItem) => void;
-  toggleRunning: (m: ModelListItem) => void;
+  edit?: (m: ModelListItem) => void;
+  duplicate?: (m: ModelListItem) => void;
+  duplicateToMachines?: (m: ModelListItem) => void;
+  toggleRunning?: (m: ModelListItem) => void;
   remove?: (m: ModelListItem) => void;
 }
 
 /** Actions on several selected cards (UX#4); each one confirms with the count first. */
 export interface BulkActions {
-  pause: (models: ModelListItem[]) => void;
-  resume: (models: ModelListItem[]) => void;
+  pause?: (models: ModelListItem[]) => void;
+  resume?: (models: ModelListItem[]) => void;
   remove?: (models: ModelListItem[]) => void;
-  duplicateToMachines: (models: ModelListItem[]) => void;
+  duplicateToMachines?: (models: ModelListItem[]) => void;
 }
 
 interface Props {
@@ -37,7 +37,7 @@ interface Props {
   loaded: boolean;
   error: string | null;
   onReload: () => void;
-  onCreate: () => void;
+  onCreate?: () => void;
   actions: CardActions;
   bulk: BulkActions;
   /** Ids with a pause/resume request running (in-flight guard). */
@@ -86,17 +86,17 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
   }, [body]);
 
   const items = [
-    { key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: () => actions.edit(model) },
-    { key: 'dup', label: 'Duplicate…', icon: <Copy className="w-3.5 h-3.5" />, onSelect: () => actions.duplicate(model) },
-    { key: 'dupm', label: 'Duplicate to resources…', icon: <CopyPlus className="w-3.5 h-3.5" />, onSelect: () => actions.duplicateToMachines(model) },
-    {
+    ...(actions.edit ? [{ key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: () => actions.edit?.(model) }] : []),
+    ...(actions.duplicate ? [{ key: 'dup', label: 'Duplicate…', icon: <Copy className="w-3.5 h-3.5" />, onSelect: () => actions.duplicate?.(model) }] : []),
+    ...(actions.duplicateToMachines ? [{ key: 'dupm', label: 'Duplicate to resources…', icon: <CopyPlus className="w-3.5 h-3.5" />, onSelect: () => actions.duplicateToMachines?.(model) }] : []),
+    ...(actions.toggleRunning ? [{
       key: 'run',
       label: running ? 'Pause' : 'Resume',
       icon: running ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />,
       disabled: busy,
-      onSelect: () => actions.toggleRunning(model),
+      onSelect: () => actions.toggleRunning?.(model),
       separator: true,
-    },
+    }] : []),
     ...(actions.remove ? [{ key: 'del', label: 'Delete…', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onSelect: () => actions.remove?.(model), separator: true }] : []),
   ];
 
@@ -109,7 +109,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
       }`}
     >
       <div className="flex items-start gap-2 px-4 pt-3.5">
-        <input
+        {(actions.toggleRunning || actions.duplicateToMachines || actions.remove) && <input
           type="checkbox"
           checked={selected}
           onChange={() => undefined}
@@ -117,7 +117,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
           aria-label={`Select ${model.name}`}
           title="Select (Shift+click selects a range)"
           className="mt-1 shrink-0"
-        />
+        />}
         <button
           type="button"
           onClick={() => actions.open(model)}
@@ -132,7 +132,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
           </p>
         </button>
         <StateChip state={model.state} />
-        <IconMenu label={`Actions for ${model.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={items} />
+        {items.length > 0 && <IconMenu label={`Actions for ${model.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={items} />}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2 text-[11px] text-[#334568]">
         <span className="inline-flex items-center gap-1" title="Sampling rate">
@@ -185,8 +185,8 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
   models: ModelListItem[]; actions: CardActions; busyIds: Set<string>; selection: Set<string>; onToggle: (id: string, shift: boolean) => void;
 }) {
   const columns: TableColumn<ModelListItem>[] = [
-    { key: 'select', label: 'Select', render: model => <input type="checkbox" aria-label={'Select ' + model.name}
-      checked={selection.has(model.id)} onChange={() => undefined} onClick={e => onToggle(model.id, e.shiftKey)} /> },
+    ...(actions.toggleRunning || actions.duplicateToMachines || actions.remove ? [{ key: 'select', label: 'Select', render: (model: ModelListItem) => <input type="checkbox" aria-label={'Select ' + model.name}
+      checked={selection.has(model.id)} onChange={() => undefined} onClick={e => onToggle(model.id, e.shiftKey)} /> }] : []),
     { key: 'name', label: 'Model', render: model => <div className="min-w-[160px]">
       <button type="button" className="font-bold text-[#134074] hover:underline" onClick={() => actions.open(model)}>{model.name}</button>
       {model.description && <p className="text-[#657794]">{model.description}</p>}
@@ -198,10 +198,10 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
     { key: 'actions', label: 'Actions', render: model => {
       const running = model.state === 'RUNNING';
       return <div className="flex flex-wrap gap-1 min-w-[170px]">
-        <Button size="sm" variant="ghost" onClick={() => actions.edit(model)}>Edit</Button>
-        <Button size="sm" variant="ghost" onClick={() => actions.duplicate(model)}>Duplicate</Button>
-        <Button size="sm" variant="ghost" onClick={() => actions.duplicateToMachines(model)}>Resources</Button>
-        <Button size="sm" variant="outline" disabled={busyIds.has(model.id)} onClick={() => actions.toggleRunning(model)}>{running ? 'Pause' : 'Resume'}</Button>
+        {actions.edit && <Button size="sm" variant="ghost" onClick={() => actions.edit?.(model)}>Edit</Button>}
+        {actions.duplicate && <Button size="sm" variant="ghost" onClick={() => actions.duplicate?.(model)}>Duplicate</Button>}
+        {actions.duplicateToMachines && <Button size="sm" variant="ghost" onClick={() => actions.duplicateToMachines?.(model)}>Resources</Button>}
+        {actions.toggleRunning && <Button size="sm" variant="outline" disabled={busyIds.has(model.id)} onClick={() => actions.toggleRunning?.(model)}>{running ? 'Pause' : 'Resume'}</Button>}
         {actions.remove && <Button size="sm" variant="danger" onClick={() => actions.remove?.(model)}>Delete</Button>}
       </div>;
     } },
@@ -272,6 +272,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
     anchor.current = id;
     onSelection(next);
   };
+  const canSelect = Boolean(bulk.pause || bulk.resume || bulk.duplicateToMachines || bulk.remove);
   const allShownSelected = selection.size >= pageInfo.matched && filtered.length > 0 && filtered.every((m) => selection.has(m.id));
 
   return (
@@ -280,9 +281,9 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Models</h1>
         </div>
-        <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
+        {onCreate && <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
           Create model
-        </Button>
+        </Button>}
       </div>
 
       {(error || selectionError) && (
@@ -328,7 +329,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
         </div>
       )}
 
-      {filtered.length > 0 && (
+      {canSelect && filtered.length > 0 && (
         <div
           role="toolbar"
           aria-label="Selection"
@@ -347,18 +348,18 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
           </label>
           {selection.size > 0 && (
             <>
-              <Button size="sm" variant="outline" icon={<Pause className="w-3.5 h-3.5" />} onClick={() => bulk.pause(selectedModels)}>
+              {bulk.pause && <Button size="sm" variant="outline" icon={<Pause className="w-3.5 h-3.5" />} onClick={() => bulk.pause?.(selectedModels)}>
                 Pause
-              </Button>
-              <Button size="sm" variant="outline" icon={<Play className="w-3.5 h-3.5" />} onClick={() => bulk.resume(selectedModels)}>
+              </Button>}
+              {bulk.resume && <Button size="sm" variant="outline" icon={<Play className="w-3.5 h-3.5" />} onClick={() => bulk.resume?.(selectedModels)}>
                 Resume
-              </Button>
-              <Button size="sm" variant="outline" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => bulk.duplicateToMachines(selectedModels)}>
+              </Button>}
+              {bulk.duplicateToMachines && <Button size="sm" variant="outline" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => bulk.duplicateToMachines?.(selectedModels)}>
                 Duplicate to resources…
-              </Button>
-              <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!bulk.remove} title={bulk.remove ? undefined : "Permanent deletion unavailable"} onClick={() => bulk.remove?.(selectedModels)}>
+              </Button>}
+              {bulk.remove && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => bulk.remove?.(selectedModels)}>
                 Delete…
-              </Button>
+              </Button>}
               <Button size="sm" variant="ghost" onClick={() => onSelection(new Set())}>
                 Clear
               </Button>
@@ -396,7 +397,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   );
 };
 
-const EmptyState: React.FC<{ onCreate: () => void }> = ({ onCreate }) => (
+const EmptyState: React.FC<{ onCreate?: () => void }> = ({ onCreate }) => (
   <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
     <div className="max-w-3xl mx-auto">
       <div>
@@ -404,9 +405,9 @@ const EmptyState: React.FC<{ onCreate: () => void }> = ({ onCreate }) => (
           <Boxes className="w-6 h-6" />
         </div>
         <h2 className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
-        <Button className="mt-5" variant="primary" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
+        {onCreate && <Button className="mt-5" variant="primary" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
           Create model
-        </Button>
+        </Button>}
       </div>
     </div>
   </div>

@@ -1,5 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../features/auth';
+import { modelAccess } from './modelAccess';
 import { useInstallation } from '../../features/installation/InstallationContext';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
@@ -20,6 +22,8 @@ import { ModelWizard } from './wizard/ModelWizard';
 export const DataModelsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const { capabilities, profile } = useInstallation();
+  const { state: auth } = useAuth();
+  const access = modelAccess(auth.status === 'authenticated' ? auth.user.permissions : undefined, capabilities);
   const [query, setQuery] = useState(initialModelQuery);
   const list = useModelList(query);
   const [nameIndex, setNameIndex] = useState<ModelListItem[]>([]);
@@ -38,13 +42,13 @@ export const DataModelsPage: React.FC = () => {
   const editParam = params.get('edit');
   const modelParam = params.get('model');
   React.useEffect(() => {
-    if (!dup && !editParam) return;
+    if (!access.canConfigure || (!dup && !editParam)) return;
     const ctrl = new AbortController();
     matchingModels(initialModelQuery, ctrl.signal).then(rows => {
       if (!ctrl.signal.aborted) setNameIndex(rows);
     }).catch(() => { if (!ctrl.signal.aborted) setNameIndex([]); });
     return () => ctrl.abort();
-  }, [dup, editParam]);
+  }, [dup, editParam, access.canConfigure]);
 
   const go = useCallback(
     (next: { model?: string | null; edit?: string | null }) => {
@@ -59,7 +63,7 @@ export const DataModelsPage: React.FC = () => {
   );
 
   const toggleRunning = async (m: ModelListItem) => {
-    if (busyIds.has(m.id)) return;
+    if (!access.canOperate || busyIds.has(m.id)) return;
     setBusyIds((s) => new Set(s).add(m.id));
     const resume = m.state !== 'RUNNING';
     try {
@@ -82,33 +86,34 @@ export const DataModelsPage: React.FC = () => {
 
   const actions: CardActions = {
     open: (m) => go({ model: m.id }),
-    edit: (m) => go({ edit: m.id }),
-    duplicate: setDup,
-    duplicateToMachines: (m) => setDupMachines([m]),
-    toggleRunning: (m) => void toggleRunning(m),
-    remove: capabilities.can_permanent_delete ? (m) => {
+    edit: access.canConfigure ? (m) => go({ edit: m.id }) : undefined,
+    duplicate: access.canConfigure ? setDup : undefined,
+    duplicateToMachines: access.canConfigure ? (m) => setDupMachines([m]) : undefined,
+    toggleRunning: access.canOperate ? (m) => void toggleRunning(m) : undefined,
+    remove: access.canDelete ? (m) => {
       setDeleteError(null);
       setToDelete(m);
     } : undefined,
   };
 
-  const summary = list.models.find((m) => m.id === modelParam) || null;
+  const detailId = modelParam || (editParam && editParam !== 'new' ? editParam : null);
+  const summary = list.models.find((m) => m.id === detailId) || null;
 
   // UX#4: bulk Pause / Resume / Delete on the selected cards, after a confirmation with the count.
   const bulk: BulkActions = {
-    pause: (models) => {
+    pause: access.canOperate ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'pause', models: models.filter((m) => m.state === 'RUNNING') });
-    },
-    resume: (models) => {
+    } : undefined,
+    resume: access.canOperate ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'resume', models: models.filter((m) => m.state !== 'RUNNING') });
-    },
-    remove: capabilities.can_permanent_delete ? (models) => {
+    } : undefined,
+    remove: access.canDelete ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'delete', models });
     } : undefined,
-    duplicateToMachines: (models) => setDupMachines(models),
+    duplicateToMachines: access.canConfigure ? (models) => setDupMachines(models) : undefined,
   };
 
   const runBulk = async () => {
@@ -145,7 +150,8 @@ export const DataModelsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {editParam ? (
+      {editParam && !access.canConfigure && <p role="alert" className="text-sm text-amber-800">You do not have permission to edit models. <button type="button" className="underline" onClick={() => go(editParam === 'new' ? {} : { model: editParam })}>Return to models</button></p>}
+      {editParam && access.canConfigure ? (
         <ModelWizard
           key={editParam}
           allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_manage_fleet && capabilities.can_view_mirrors}
@@ -160,18 +166,18 @@ export const DataModelsPage: React.FC = () => {
             go({ model: id });
           }}
         />
-      ) : modelParam ? (
+      ) : (modelParam || (editParam && editParam !== 'new')) ? (
         <ModelView
-          key={modelParam}
-          modelId={modelParam}
+          key={modelParam || editParam!}
+          modelId={modelParam || editParam!}
           summary={summary}
           refreshToken={refreshToken}
-          busy={busyIds.has(modelParam)}
+          busy={detailId ? busyIds.has(detailId) : false}
           onBack={() => go({})}
-          onEdit={() => go({ edit: modelParam })}
-          onDuplicate={setDup}
-          onDuplicateToMachines={(m) => setDupMachines([m])}
-          onToggleRunning={(m) => void toggleRunning(m)}
+          onEdit={access.canConfigure ? () => go({ edit: modelParam || editParam! }) : undefined}
+          onDuplicate={access.canConfigure ? setDup : undefined}
+          onDuplicateToMachines={actions.duplicateToMachines}
+          onToggleRunning={actions.toggleRunning}
           onDelete={actions.remove}
         />
       ) : (
@@ -182,7 +188,7 @@ export const DataModelsPage: React.FC = () => {
           loaded={list.loaded}
           error={list.error}
           onReload={() => void list.reload()}
-          onCreate={() => go({ edit: 'new' })}
+          onCreate={access.canConfigure ? () => go({ edit: 'new' }) : undefined}
           actions={actions}
           bulk={bulk}
           busyIds={busyIds}
@@ -192,7 +198,7 @@ export const DataModelsPage: React.FC = () => {
       )}
 
       <DuplicateDialog
-        model={dup}
+        model={access.canConfigure ? dup : null}
         models={nameIndex.length ? nameIndex : list.models}
         onClose={() => setDup(null)}
         onDone={(id, message) => {
@@ -204,7 +210,7 @@ export const DataModelsPage: React.FC = () => {
         }}
       />
       <DuplicateToMachinesDialog
-        models={dupMachines}
+        models={access.canConfigure ? dupMachines : null}
         onClose={() => setDupMachines(null)}
         onDone={(ids, message) => {
           setDupMachines(null);
@@ -216,7 +222,7 @@ export const DataModelsPage: React.FC = () => {
         }}
       />
       <ConfirmDialog
-        isOpen={Boolean(toDelete)}
+        isOpen={access.canDelete && Boolean(toDelete)}
         title={`Delete “${toDelete?.name || ''}”?`}
         message="Permanently deletes the model if it has no retained dependencies. Signals, resources and stored history are not deleted."
         confirmLabel="Delete model"
@@ -242,7 +248,7 @@ export const DataModelsPage: React.FC = () => {
         }}
       />
       <ConfirmDialog
-        isOpen={Boolean(bulkOp)}
+        isOpen={Boolean(bulkOp) && (bulkOp?.kind === 'delete' ? access.canDelete : access.canOperate)}
         title={
           !bulkOp
             ? ''
