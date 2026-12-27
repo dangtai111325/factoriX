@@ -140,7 +140,7 @@ async def run_forever() -> None:
         logger.info("Stopping IngestionWorker cleanly...")
         try:
             if not await worker.stop(drain_timeout_s=15.0):
-                raise RuntimeError("Ingestion shutdown did not complete within the allotted time")
+                raise RuntimeError("Ingestion shutdown incomplete. Check worker errors and verify pending live and replay deliveries after recovery.")
         finally:
             async with asyncio.timeout(2.0):
                 await td_client.close()
