@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.fleet.progress import (
+    FLEET_HAS_PENDING_SQL,
     fleet_sync_progress as _fallback_fleet_sync_progress,
     fleet_sync_state as _fallback_fleet_sync_state,
 )
@@ -1995,10 +1996,11 @@ def _normalize_health_summary(raw: Any) -> dict[str, Any]:
 async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, Any]:
     edges = await _safe_all(
         session,
-        """
+        f"""
         SELECT id, origin_installation_id, label, link_status, sync_state, runtime_health,
-               desired_paused, health_summary_json, last_seen_at, last_successful_sync_at
-        FROM fleet_installations
+               desired_paused, health_summary_json, last_seen_at, last_successful_sync_at,
+               desired_policy_revision, applied_policy_revision, {FLEET_HAS_PENDING_SQL}
+        FROM fleet_installations fi
         WHERE tenant_id = :tid AND enrollment_state <> 'REVOKED'
         ORDER BY label
         """,
@@ -2021,7 +2023,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
     )
     pending_cnt = await _safe_one(
         session,
-        "SELECT count(*) AS cnt FROM replication_inbox WHERE tenant_id = :tid AND state IN ('RECEIVED', 'WAITING_METADATA')",
+        "SELECT count(*) AS cnt FROM replication_inbox WHERE tenant_id = :tid AND state IN ('RECEIVED', 'WAITING_METADATA', 'APPLYING')",
         {"tid": tenant_id},
     )
     try:
@@ -2037,7 +2039,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
     eff_edges: list[dict[str, Any]] = []
     for e in edges:
         summary = _normalize_health_summary(e.get("health_summary_json"))
-        row_for_sync = {**e, "health_summary_json": summary}
+        row_for_sync = {**e, "health_summary_json": summary, "link_status": _effective_link(e, now=now_dt)}
         try:
             sync_progress = str(fleet_sync_progress(row_for_sync))
         except Exception:
@@ -2049,7 +2051,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
         eff_edges.append(
             {
                 **e,
-                "link_status": _effective_link(e, now=now_dt),
+                "link_status": row_for_sync["link_status"],
                 "sync_state": sync_state,
                 "sync_progress": sync_progress,
                 "desired_paused": bool(e.get("desired_paused")),

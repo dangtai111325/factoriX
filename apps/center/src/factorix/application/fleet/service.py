@@ -25,6 +25,7 @@ from factorix.application.fleet.endpoint_policy import (
     validate_peer_https_url,
 )
 from factorix.application.fleet.progress import (
+    FLEET_HAS_PENDING_SQL,
     fleet_sync_progress as _fleet_sync_progress,
     fleet_sync_state as _fleet_sync_state,
     optional_nonneg_int as _optional_nonneg_int,
@@ -1155,6 +1156,7 @@ def _effective_link_status(row: dict[str, Any]) -> str:
 def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
     from factorix.application.replication.mounts import effective_mount_status
 
+    row = {**row, "link_status": _effective_link_status(row)}
     return {
         "id": str(row["id"]),
         "origin_installation_id": str(row["origin_installation_id"]),
@@ -1166,7 +1168,7 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "protocol_min": int(row["protocol_min"]),
         "protocol_max": int(row["protocol_max"]),
         "enrollment_state": str(row["enrollment_state"]),
-        "link_status": _effective_link_status(row),
+        "link_status": row["link_status"],
         "runtime_health": str(row["runtime_health"]),
         "sync_state": _fleet_sync_state(row),
         "sync_progress": _fleet_sync_progress(row),
@@ -1204,8 +1206,8 @@ async def list_fleet_edges(
     page_offset = max(0, int(offset))
     rows = await fetch_all(
         session,
-        """
-        SELECT fi.*,
+        f"""
+        SELECT fi.*, {FLEET_HAS_PENDING_SQL},
                em.status AS mount_status, em.alias AS mount_alias,
                em.center_parent_id, em.origin_root_id,
                cp.id AS center_parent_exists,
@@ -1265,8 +1267,8 @@ async def list_fleet_edges(
 async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID) -> dict[str, Any]:
     row = await fetch_one(
         session,
-        """
-        SELECT fi.*,
+        f"""
+        SELECT fi.*, {FLEET_HAS_PENDING_SQL},
                em.status AS mount_status, em.alias AS mount_alias,
                em.center_parent_id, em.origin_root_id,
                cp.id AS center_parent_exists,

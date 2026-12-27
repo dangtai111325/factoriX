@@ -155,3 +155,65 @@ async def test_gap_cursor_retains_all_428_same_time_groups_during_new_capture():
             assert newer["items"][0]["id"] == str(new)
             other = await delivery.list_gap_page(session, tenant_id=uuid4(), cursor=first["next_cursor"])
             assert not other["items"] and other["total"] == 0 and other["scope"] == "LOCAL"
+
+@pytest.mark.asyncio
+async def test_fleet_state_tracks_local_work_and_sender_receipts_for_one_origin():
+    from factorix.application.fleet import service
+    from factorix.application.replication import adapters
+
+    async with _pg() as session:
+        tenant, fleet, origin, source, generation = (uuid4() for _ in range(5))
+        await _seed_tenant(session, tenant)
+        params = dict(tid=tenant, fid=fleet, edge=origin, source=source, generation=generation)
+        await _sql(session, """
+            INSERT INTO fleet_installations(id,tenant_id,origin_installation_id,origin_tenant_id,
+                label,peer_endpoint,tls_fingerprint,enrollment_state,link_status,sync_state,last_seen_at,
+                desired_policy_revision,applied_policy_revision,health_summary_json)
+            VALUES (:fid,:tid,:edge,:source,'Sender','https://edge.invalid','fixture','CONFIRMED',
+                'ONLINE','UP_TO_DATE',now(),1,1,'{"axes":{"sync_health":{"pending_streams": 0}}}')
+        """, **params)
+        await _sql(session, """
+            INSERT INTO replication_checkpoints (tenant_id,peer_installation_id,stream_kind,stream_generation,
+                received_ranges_json,applied_ranges_json)
+            VALUES (:tid,:edge,'signal_operational',:generation,'[[3,7]]','[[5,5]]')
+        """, **params)
+
+        async def verify(state, progress):
+            by_id = await service.get_fleet_edge(session, tenant_id=tenant, fleet_id=fleet)
+            listing = await service.list_fleet_edges(session, tenant_id=tenant, sync_state=state)
+            overview = await adapters.center_fleet_overview(session, tenant)
+            for item in (by_id, listing["items"][0], overview["edges"][0]):
+                assert item["sync_state"] == state and item["sync_progress"] == progress
+
+        # A discontinuous historical checkpoint alone is not evidence of current work.
+        await verify("UP_TO_DATE", "EMPTY")
+        await _sql(session, """
+            INSERT INTO replication_inbox (id,tenant_id,origin_installation_id,origin_tenant_id,
+                stream_kind,stream_generation,seq,source_kind,origin_source_id,event_key,
+                payload_json,content_hash,state)
+            VALUES (gen_random_uuid(),:tid,:edge,gen_random_uuid(),'signal_operational',:generation,3,
+                'signal',gen_random_uuid(),'event','{}','fixture','RECEIVED')
+        """, **params)
+        await verify("UP_TO_DATE", "EMPTY")  # unrelated tenant at the same installation
+        for pending in ("RECEIVED", "APPLYING", "WAITING_METADATA"):
+            await _sql(session, """
+                UPDATE replication_inbox SET origin_tenant_id=:source,state=:state WHERE tenant_id=:tid
+            """, state=pending, **params)
+            await verify("CATCHING_UP", "TRANSMITTING")
+        await _sql(session, "UPDATE replication_inbox SET state='POLICY_EXCLUDED' WHERE tenant_id=:tid", **params)
+        await _sql(session, "UPDATE fleet_installations SET desired_policy_revision=2 WHERE id=:fid", **params)
+        await verify("CATCHING_UP", "EMPTY")
+        # Lost terminal ACK. A new heartbeat still advertises a live RECEIPTED stream.
+        await _sql(session, """
+            UPDATE fleet_installations SET applied_policy_revision=2,
+                health_summary_json='{"axes":{"sync_health":{"pending_streams": 1,"oldest_pending_s": 0.2}}}'
+            WHERE id=:fid
+        """, **params)
+        await verify("CATCHING_UP", "TRANSMITTING")
+        await _sql(session, """
+            UPDATE fleet_installations SET health_summary_json='{"axes":{"sync_health":{"pending_outbox": 0}}}'
+            WHERE id=:fid
+        """, **params)
+        await verify("UP_TO_DATE", "EMPTY")
+        await _sql(session, "UPDATE fleet_installations SET last_seen_at=now()-interval '1 day' WHERE id=:fid", **params)
+        await verify("UNKNOWN", "EMPTY")

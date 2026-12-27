@@ -6,6 +6,18 @@ import json
 from typing import Any
 
 
+# Shared by list, detail and Overview. This matches ix_replication_inbox_pending.
+# The local read must not infer work from historical gaps in a checkpoint.
+FLEET_HAS_PENDING_SQL = """
+    EXISTS (
+        SELECT 1 FROM replication_inbox i
+        WHERE i.tenant_id=fi.tenant_id AND i.origin_installation_id=fi.origin_installation_id
+          AND i.origin_tenant_id=fi.origin_tenant_id
+          AND i.state IN ('RECEIVED', 'WAITING_METADATA', 'APPLYING')
+    ) AS center_pending
+"""
+
+
 def fleet_revoked(row: dict[str, Any]) -> bool:
     return (
         str(row.get("enrollment_state") or "").upper() == "REVOKED"
@@ -54,10 +66,12 @@ def fleet_sync_progress(row: dict[str, Any]) -> str:
     # Pending bytes alone cannot establish empty, light, or delayed delivery.
     if (age is not None and age > 12) or (pending is not None and pending > 500):
         return "CATCHING_UP"
+    # A Center row may arrive after an empty heartbeat. Positive evidence
+    # also wins over contradictory legacy counters within one heartbeat.
+    if row.get("center_pending") or age is not None or pending or streams:
+        return "TRANSMITTING"
     if pending == 0 or streams == 0:
         return "EMPTY"
-    if age is not None or (pending is not None and pending > 0) or (streams is not None and streams > 0):
-        return "TRANSMITTING"
     return "UNKNOWN"
 
 
@@ -65,9 +79,20 @@ def fleet_sync_state(row: dict[str, Any]) -> str:
     progress = fleet_sync_progress(row)
     if progress in {"REVOKED", "PAUSED"}:
         return progress
+    stored = str(row.get("sync_state") or "IDLE")
+    if stored in {"BLOCKED", "DEGRADED", "PAUSED", "REVOKED"}:
+        return stored
     if progress == "CATCHING_UP":
         return "CATCHING_UP"
-    stored = str(row.get("sync_state") or "IDLE")
-    if stored == "UP_TO_DATE" and progress == "UNKNOWN":
-        return "UNKNOWN"
+    if stored == "UP_TO_DATE":
+        # Preserve the existing state enum. sync_progress still distinguishes
+        # healthy in-flight delivery from an aging queue.
+        if progress == "TRANSMITTING":
+            return "CATCHING_UP"
+        if progress == "UNKNOWN" or row.get("link_status", "ONLINE") != "ONLINE":
+            return "UNKNOWN"
+        desired = optional_nonneg_int(row.get("desired_policy_revision"))
+        applied = optional_nonneg_int(row.get("applied_policy_revision"))
+        if desired is not None and applied is not None and applied < desired:
+            return "CATCHING_UP"
     return stored

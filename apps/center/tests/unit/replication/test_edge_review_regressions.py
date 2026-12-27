@@ -1061,7 +1061,7 @@ async def test_heartbeat_preserves_measured_light_and_delayed_head_age(monkeypat
     assert 0 <= light_sync["oldest_pending_s"] < 5
     light_row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": light["axes"]}}
     assert fleet_svc._fleet_sync_progress(light_row) == "TRANSMITTING"
-    assert fleet_svc._fleet_sync_state(light_row) == "UP_TO_DATE"
+    assert fleet_svc._fleet_sync_state(light_row) == "CATCHING_UP"
 
     delayed = await _heartbeat_payload(
         monkeypatch,
@@ -1350,7 +1350,7 @@ def test_unknown_pending_count_does_not_infer_backlog_from_bytes(pending_bytes):
     sync = {"pending_bytes": pending_bytes, "pending_outbox": None, "oldest_pending_s": 0.2}
     row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": {"sync_health": sync}}}
     assert _fleet_sync_progress(row) == "TRANSMITTING"
-    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    assert _fleet_sync_state(row) == "CATCHING_UP"
     assert sync["pending_outbox"] is None
     sync["oldest_pending_s"] = None
     assert _fleet_sync_progress(row) == "UNKNOWN"
@@ -1360,7 +1360,7 @@ def test_unknown_pending_count_does_not_infer_backlog_from_bytes(pending_bytes):
     assert _fleet_sync_state(row) == "CATCHING_UP"
     sync["oldest_pending_s"] = 0.2
     assert _fleet_sync_progress(row) == "TRANSMITTING"
-    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    assert _fleet_sync_state(row) == "CATCHING_UP"
     sync["pending_outbox"] = 501
     assert _fleet_sync_progress(row) == "CATCHING_UP"
     assert _fleet_sync_state(row) == "CATCHING_UP"
@@ -1406,6 +1406,16 @@ def test_fleet_progress_distinguishes_empty_light_delayed_unknown_and_terminal(p
     assert progress_fn(row({"pending_streams": 0})) == "EMPTY"
     assert progress_fn(row({"pending_outbox": 0})) == "EMPTY"
 
+    for mixed in ({"pending_streams": 0, "pending_outbox": 1},
+                  {"pending_outbox": 0, "pending_streams": 1}, {"pending_outbox": 0, "oldest_pending_s": 0}):
+        assert progress_fn(row(mixed)) == "TRANSMITTING"
+        assert state_fn(row(mixed)) == "CATCHING_UP"
+    assert state_fn({**empty, "link_status": "OFFLINE"}) == "UNKNOWN"
+    assert state_fn({**empty, "desired_policy_revision": 2, "applied_policy_revision": 1}) == "CATCHING_UP"
+    assert state_fn({**empty, "center_pending": True}) == "CATCHING_UP"
+    for state in ("BLOCKED", "DEGRADED"):
+        assert state_fn(row({"pending_streams": 1}, sync_state=state)) == state
+
     # Bytes alone never prove empty, light, or delayed delivery.
     for pending_bytes in (0, 1, 650, None):
         unknown = row({"pending_bytes": pending_bytes})
@@ -1426,7 +1436,7 @@ def test_fleet_progress_distinguishes_empty_light_delayed_unknown_and_terminal(p
     ):
         light = row(sync)
         assert progress_fn(light) == "TRANSMITTING"
-        assert state_fn(light) == "UP_TO_DATE"
+        assert state_fn(light) == "CATCHING_UP"
 
     delayed = row({"oldest_pending_s": 12.1})
     assert progress_fn(delayed) == "CATCHING_UP"
@@ -1435,7 +1445,7 @@ def test_fleet_progress_distinguishes_empty_light_delayed_unknown_and_terminal(p
     # Age increases then clears immediately when the measured head age drops.
     delayed["health_summary_json"] = {"axes": {"sync_health": {"oldest_pending_s": 0.2}}}
     assert progress_fn(delayed) == "TRANSMITTING"
-    assert state_fn(delayed) == "UP_TO_DATE"
+    assert state_fn(delayed) == "CATCHING_UP"
 
     # Paused/revoked stay explicit and are never masked by delayed/unknown health.
     for paused_row in (row({"oldest_pending_s": 30, "pending_outbox": 999}, desired_paused=True), row({}, desired_paused=True)):
@@ -1506,7 +1516,7 @@ async def test_center_fleet_overview_exposes_derived_sync_progress(monkeypatch):
     assert by_label["Unknown"]["sync_progress"] == "UNKNOWN" and by_label["Unknown"]["sync_state"] == "UNKNOWN"
     assert by_label["Delayed"]["sync_progress"] == "CATCHING_UP" and by_label["Delayed"]["sync_state"] == "CATCHING_UP"
     assert by_label["Paused"]["sync_progress"] == "PAUSED" and by_label["Paused"]["sync_state"] == "PAUSED"
-    assert result["catching_up"] == 1
+    assert result["catching_up"] == 2
     assert result["unknown_progress"] == 1
     assert result["transmitting"] == 1
 
@@ -1535,7 +1545,7 @@ async def test_list_fleet_edges_serializes_sync_progress_without_false_zero(monk
     res = await fleet_svc.list_fleet_edges(SimpleNamespace(execute=AsyncMock()), tenant_id=uuid4())
     by_label = {item["label"]: item for item in res["items"]}
     assert by_label["Light"]["sync_progress"] == "TRANSMITTING"
-    assert by_label["Light"]["sync_state"] == "UP_TO_DATE"
+    assert by_label["Light"]["sync_state"] == "CATCHING_UP"
     assert by_label["Unknown"]["sync_progress"] == "UNKNOWN"
     assert by_label["Unknown"]["sync_state"] == "UNKNOWN"
     assert res["summary"]["transmitting"] == 1
