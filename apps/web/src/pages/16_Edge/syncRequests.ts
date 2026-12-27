@@ -124,3 +124,24 @@ export function backfillIntent(previous: BackfillIntent | null, key: string): Ba
 export function currentPreview<T>(preview: { key: string; value: T } | null, key: string | null): T | null {
   return preview && preview.key === key ? preview.value : null;
 }
+
+/** Counts are an optional heartbeat extension for currently shared signal history. */
+export function edgeGapReport(edge: NonNullable<SyncStatusResponse['edges']>[number]): string {
+  if (edge.enrollment_state === 'REVOKED') return 'Access revoked';
+  if (edge.link_status !== 'ONLINE') return 'No current report';
+  if (edge.desired_paused || edge.health_summary?.effective_paused) return 'Sync paused';
+  const axes = edge.health_summary?.axes as Record<string, unknown> | undefined;
+  const sync = axes?.sync_health as Record<string, unknown> | undefined;
+  const gaps = sync?.signal_history_gaps as Record<string, unknown> | undefined;
+  if (!gaps) return 'No report for this scope';
+  const { revision, total, unresolved } = gaps;
+  if (revision !== edge.desired_policy_revision || revision !== edge.applied_policy_revision) {
+    return 'Waiting for current policy';
+  }
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
+      typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 || total > 1000 ||
+      typeof unresolved !== 'number' || !Number.isSafeInteger(unresolved) || unresolved < 0 || unresolved > total) {
+    return 'Report unavailable';
+  }
+  return `${unresolved} unresolved of ${total} ${total === 1 ? 'group' : 'groups'}`;
+}

@@ -3,7 +3,7 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import type { ReplicationGapPage, SyncStatusResponse } from '../../features/edge';
-import { gapCount, gapOrigin } from './syncRequests';
+import { edgeGapReport, gapCount, gapOrigin } from './syncRequests';
 
 interface Props {
   status: SyncStatusResponse | null;
@@ -51,6 +51,21 @@ export function ReplicationGapTable({ status, page, offset, busy, failed, previo
             : 'Each group covers a source, stream and epoch. A group is not a count of lost samples.'}
           {offset > 0 && page?.as_of && <> Showing captures through {timestamp(page.as_of)}.</>}
         </p>
+        {status?.role === 'CENTER' && !!status.edges?.length && !failed && (
+          <section aria-label="Edge gap reports" className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            <h3 className="font-semibold">Shared signal history by Edge</h3>
+            <p className="mt-1 text-slate-600">Last reported groups for active signals under the current policy. Confirm missing samples in Historian.</p>
+            <ul className="mt-1 max-h-52 divide-y divide-slate-200 overflow-auto">
+              {status.edges.map((edge) => (
+                <li key={edge.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5">
+                  <strong className="min-w-0 break-words">{edge.label}</strong>
+                  <span className="tabular-nums">{edgeGapReport(edge)}</span>
+                  {edge.last_seen_at && <span className="text-slate-600">Last contact {timestamp(edge.last_seen_at)}</span>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {rows.some((gap) => gap.reason === 'CAPTURE_FAILED') && (
           <p className="text-[12px] text-amber-800">
             Capture failed. Compare the source history and sync policy for the affected window before requesting backfill.

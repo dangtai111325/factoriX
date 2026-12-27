@@ -217,3 +217,51 @@ async def test_fleet_state_tracks_local_work_and_sender_receipts_for_one_origin(
         await verify("UP_TO_DATE", "EMPTY")
         await _sql(session, "UPDATE fleet_installations SET last_seen_at=now()-interval '1 day' WHERE id=:fid", **params)
         await verify("UNKNOWN", "EMPTY")
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_only_counts_currently_shared_signal_history():
+    from factorix.application.fleet.service import _shared_gap_counts
+
+    tenant, origin, peer, source, resource, denied = (uuid4() for _ in range(6))
+    async with _pg() as session:
+        await _seed_tenant(session, tenant)
+        params = dict(tid=tenant, origin=origin, sid=source, denied=denied)
+        await _sql(session, """
+            INSERT INTO replication_gap_ranges (id, tenant_id, origin_installation_id,
+                mapped_source_id, stream_kind, resolution, reason)
+            SELECT gen_random_uuid(), :tid, :origin, :sid, 'signal_operational',
+                   CASE WHEN i = 1 THEN 'RECOVERED' ELSE 'UNRESOLVED' END, 'CAPTURE_FAILED'
+            FROM generate_series(1, 428) AS i
+        """, **params)
+        await _sql(session, """
+            INSERT INTO replication_gap_ranges (id, tenant_id, origin_installation_id,
+                mapped_source_id, stream_kind, reason) VALUES
+            (gen_random_uuid(), :tid, :origin, :denied, 'signal_operational', 'CAPTURE_FAILED'),
+            (gen_random_uuid(), :tid, :origin, :sid, 'signal_recorded', 'CAPTURE_FAILED'),
+            (gen_random_uuid(), :tid, gen_random_uuid(), :sid, 'signal_operational', 'CAPTURE_FAILED')
+        """, **params)
+        scope = {"mode": "SELECTED", "resource_ids": [str(resource)], "denied_signal_ids": [str(denied)]}
+        policy = {"revision": 7, "default_mode": "FULL_HISTORY"}
+
+        async def measure():
+            return await _shared_gap_counts(
+                session, tenant_id=tenant, origin=origin, trust={"id": peer, "export_scope_json": scope},
+                policy=policy, signals=[{"id": sid, "resource_id": resource} for sid in (source, denied)],
+                ancestors={},
+            )
+
+        assert await measure() == {"revision": 7, "total": 428, "unresolved": 427}
+        policy["default_mode"] = "LATEST"
+        assert await measure() is None
+        policy["default_mode"] = "FULL_HISTORY"
+        scope["denied_signal_ids"].append(str(source))
+        assert await measure() is None
+        scope["denied_signal_ids"].pop()
+        await _sql(session, """
+            INSERT INTO replication_gap_ranges (id, tenant_id, origin_installation_id,
+                mapped_source_id, stream_kind, reason)
+            SELECT gen_random_uuid(), :tid, :origin, :sid, 'signal_operational', 'CAPTURE_FAILED'
+            FROM generate_series(1, 600)
+        """, **params)
+        assert await measure() is None

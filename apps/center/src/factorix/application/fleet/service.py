@@ -2026,6 +2026,51 @@ async def _sync_heartbeat_policy(
                           json_body={"applied_revision": revision, "rejected_rules": [], "policy_hash": digest}, **peer)
 
 
+async def _shared_gap_counts(
+    session: AsyncSession, *, tenant_id: UUID, origin: UUID, trust: dict[str, Any],
+    policy: dict[str, Any] | None, signals: list[dict], ancestors: dict,
+) -> dict[str, int] | None:
+    """Report only permitted, active signal history. Never export sample estimates or identities."""
+    from factorix.application.replication.policy import is_record_authorized
+
+    revision = (policy or {}).get("revision")
+    if type(revision) is not int or revision < 1 or not signals:
+        return None
+    # Avoid an unbounded grouping or sort on the heartbeat path. The ledger
+    # has no policy index. Above this budget omit the count, never send a
+    # partial total or a false zero. Do not expose excluded row counts.
+    rows = await fetch_all(session, """
+        SELECT mapped_source_id, stream_kind, resolution
+        FROM replication_gap_ranges
+        WHERE tenant_id = :tid AND origin_installation_id = :origin
+          AND (peer_trust_id IS NULL OR peer_trust_id = :peer)
+          AND mapped_source_id IS NOT NULL
+          AND stream_kind IN ('signal_operational', 'signal_recorded')
+        LIMIT 1001
+    """, {"tid": tenant_id, "origin": origin, "peer": trust["id"]})
+    if len(rows) > 1000:
+        return None
+    resources = {str(s["id"]): str(s["resource_id"]) if s.get("resource_id") else None for s in signals}
+
+    def shared(sid: str, kind: str) -> bool:
+        rid = resources[sid]
+        return is_record_authorized(
+            stream_kind=kind, source_kind="signal", source_id=sid, resource_id=rid,
+            ancestor_resource_ids=ancestors.get(rid, []), policy=policy,
+            export_scope=trust.get("export_scope_json") or {"mode": "ALL"},
+        )
+
+    candidates = {(str(row["mapped_source_id"]), row["stream_kind"]) for row in rows}
+    eligible = {(sid, kind) for sid, kind in candidates if sid in resources and shared(sid, kind)}
+    # A zero only has meaning if some signal history is currently shared.
+    if not eligible and not any(shared(sid, kind) for sid in resources
+                                for kind in ("signal_operational", "signal_recorded")):
+        return None
+    visible = [row for row in rows if (str(row["mapped_source_id"]), row["stream_kind"]) in eligible]
+    return {"revision": revision, "total": len(visible),
+            "unresolved": sum(row["resolution"] == "UNRESOLVED" for row in visible)}
+
+
 _heartbeat_clock = HeartbeatClock()
 
 
@@ -2152,6 +2197,13 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             "delayed_signals": int((fresh_stats or {}).get("delayed_cnt") or 0),
         },
     }
+    if not eff_p:
+        gaps = await _shared_gap_counts(
+            session, tenant_id=local_tenant, origin=as_uuid(profile["installation_id"]),
+            trust=trust, policy=effective_policy, signals=signals, ancestors=ancestors,
+        )
+        if gaps is not None:
+            axes["sync_health"]["signal_history_gaps"] = gaps
     body = {
         "runtime_health": "HEALTHY" if (acq_ok and ing_ok and degraded_conns == 0) else "DEGRADED",
         "local_connections": total_conns,

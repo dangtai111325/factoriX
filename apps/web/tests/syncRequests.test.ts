@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backfillIntent, backfillQuery, backfillResult, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import { backfillIntent, backfillQuery, backfillResult, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, edgeGapReport, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
 import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
 
 const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
@@ -127,4 +127,21 @@ test('a completed scan distinguishes no readings, missing counts and queued rows
   assert.equal(result(5).label, 'No rows queued');
   assert.equal(result(5, 3).label, 'Scan complete');
   assert.equal(result(null, 1).queued, true);
+});
+
+test('Center keeps remote history reports separate, scoped and current', () => {
+  const report = (unresolved: unknown, total = 428) => ({
+    axes: { sync_health: { signal_history_gaps: { revision: 3, total, unresolved } } },
+  });
+  const edge = { ...a, link_status: 'ONLINE', desired_policy_revision: 3, applied_policy_revision: 3,
+    health_summary: report(427) } as FleetEdgeItem;
+  assert.equal(edgeGapReport(edge), '427 unresolved of 428 groups');
+  assert.equal(edgeGapReport({ ...edge, health_summary: report(0, 0) }), '0 unresolved of 0 groups');
+  assert.equal(edgeGapReport({ ...edge, link_status: 'OFFLINE' }), 'No current report');
+  assert.equal(edgeGapReport({ ...edge, desired_paused: true }), 'Sync paused');
+  assert.equal(edgeGapReport({ ...edge, desired_policy_revision: 4 }), 'Waiting for current policy');
+  assert.equal(edgeGapReport({ ...edge, health_summary: {} }), 'No report for this scope');
+  for (const value of [429, -1, 0.5, '0', null]) {
+    assert.equal(edgeGapReport({ ...edge, health_summary: report(value) }), 'Report unavailable');
+  }
 });
