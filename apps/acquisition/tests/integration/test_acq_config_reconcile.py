@@ -324,7 +324,7 @@ async def test_f26_dual_worker_advisory_lock_prevents_double_poll_and_fails_over
         # Kill leader cleanly -> standby MUST acquire advisory lock & take over all 5 jobs
         await stop_runtime(leader_task)
         count_before_failover = len(received)
-        deadline = asyncio.get_running_loop().time() + 5.0
+        deadline = asyncio.get_running_loop().time() + standby.leader_lock.takeover_delay_s + 5.0
         while asyncio.get_running_loop().time() < deadline and not standby._is_leader:
             await asyncio.sleep(0.05)
         assert standby._is_leader is True

@@ -25,6 +25,7 @@ from factorix_core.secret_files import (
 )
 from factorix_acquisition.config_provider import (
     DEFAULT_LOCK_KEY,
+    LEADER_TAKEOVER_DELAY_S,
     ConfigProvider,
     LkgSnapshotStore,
     PgLeaderLock,
@@ -45,6 +46,20 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
+
+
+def _takeover_delay_s() -> int:
+    raw = os.environ.get("FACTORIX_ACQUISITION_TAKEOVER_DELAY_S")
+    if raw is None:
+        return LEADER_TAKEOVER_DELAY_S
+    try:
+        delay = int(raw)
+    except ValueError:
+        delay = -1
+    if 0 <= delay <= 60:
+        return delay
+    logger.warning("Invalid FACTORIX_ACQUISITION_TAKEOVER_DELAY_S. Using %d s", LEADER_TAKEOVER_DELAY_S)
+    return LEADER_TAKEOVER_DELAY_S
 
 
 def resolve_runtime_secrets() -> tuple[str, str, str]:
@@ -153,7 +168,7 @@ async def build_and_run() -> None:
     secrets = PgSecretStore(data_key, pool)
     config_provider = ConfigProvider(pool, secrets, LkgSnapshotStore(lkg_path))
     control_plane = PgControlPlane(pool, instance_id=instance_id)
-    leader_lock = PgLeaderLock(asyncpg_dsn, lock_key=lock_key)
+    leader_lock = PgLeaderLock(asyncpg_dsn, lock_key=lock_key, takeover_delay_s=_takeover_delay_s())
     notify_listener = PgNotifyListener(asyncpg_dsn)
 
     runtime = AcquisitionRuntime(

@@ -28,7 +28,7 @@ def _test_dsn():
 async def test_losing_exact_bigint_lock_requires_demotion_even_with_other_locks(sign):
     dsn = _test_dsn()
     key = sign * ((1 << 48) + (uuid4().int & 0xFFFFFFFF))
-    first, second = PgLeaderLock(dsn, key), PgLeaderLock(dsn, key)
+    first, second = PgLeaderLock(dsn, key), PgLeaderLock(dsn, key, takeover_delay_s=0)
     try:
         assert await first.probe() and await first.probe()
         assert not await second.probe()
@@ -74,11 +74,12 @@ async def test_active_standby_session_loss_stops_old_reader_and_allows_takeover(
     first, second = worker(0), worker(1)
     tasks = [asyncio.create_task(first._leader_loop())]
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(10):
             while len(reads[0]) < 3:
                 await asyncio.sleep(0.01)
             tasks.append(asyncio.create_task(second._leader_loop()))
-            await asyncio.sleep(0.15)
+            while not second.leader_lock._observed_busy:
+                await asyncio.sleep(0.005)
             assert not reads[1] and first._is_leader and not second._is_leader
             # Only tear down this fixture's own lock session, never an external backend.
             lost = loop.time()
@@ -91,6 +92,9 @@ async def test_active_standby_session_loss_stops_old_reader_and_allows_takeover(
             assert not first._is_leader and second._is_leader
             assert len(reads[0]) == old_count and len(reads[1]) > 3
             assert reads[0][-1] - lost < 0.25
+            assert second.leader_lock.takeover_delay_s == 5
+            assert reads[1][0] - lost >= 5
+            assert reads[0][-1] < reads[1][0]
             print(f"Last old read after session loss: {reads[0][-1] - lost:.3f}s, takeover: {reads[1][0] - lost:.3f}s")
     finally:
         for task in tasks:
@@ -99,3 +103,51 @@ async def test_active_standby_session_loss_stops_old_reader_and_allows_takeover(
         for runtime in (first, second):
             await runtime._demote()
             await runtime.leader_lock.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loss", ["session", "lock"])
+async def test_takeover_requires_uninterrupted_session_and_exact_lock(loss):
+    dsn = _test_dsn()
+    key = uuid4().int & ((1 << 62) - 1)
+    first = PgLeaderLock(dsn, key)
+    second = PgLeaderLock(dsn, key, takeover_delay_s=0.3)
+    loop = asyncio.get_running_loop()
+    candidate = None
+    try:
+        async with asyncio.timeout(5):
+            assert await first.probe()
+            assert not await second.probe()
+            # Reconnect before competing. The standby must retain evidence
+            # that the other worker held the lock.
+            second._conn.terminate()
+            await first.release()
+            candidate = asyncio.create_task(second.probe())
+            while not second._checking_takeover:
+                await asyncio.sleep(0.005)
+            assert not second.is_leader
+            conn = second._conn
+            if loss == "session":
+                conn.terminate()
+            else:
+                # Lose just the target lock, preserving the live session
+                # and another advisory lock on it until the check completes.
+                await conn.execute("SELECT pg_advisory_lock($1::bigint)", key + 1)
+                assert await conn.fetchval("SELECT pg_advisory_unlock($1::bigint)", key)
+            assert not await candidate
+            assert not second.is_leader
+            started = loop.time()
+            assert await second.probe()
+            assert loop.time() - started >= second.takeover_delay_s
+            if loss == "session":
+                assert second._conn is not conn
+            # Exactly one acquisition. Verifying ownership must never
+            # recursively increment the session lock count.
+            assert await second._conn.fetchval("SELECT pg_advisory_unlock($1::bigint)", key)
+            assert not await second.probe()
+    finally:
+        if candidate is not None:
+            candidate.cancel()
+            await asyncio.gather(candidate, return_exceptions=True)
+        await first.release()
+        await second.release()

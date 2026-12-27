@@ -518,6 +518,9 @@ class LkgSnapshotStore:
 
 
 LEADER_PROBE_TIMEOUT_S = 2.0
+# Cover a normal probe period (2 s), one SQL timeout (2 s) and scheduling
+# margin. A delayed takeover reduces exposure, it cannot fence an OT peer.
+LEADER_TAKEOVER_DELAY_S = 5
 # A standby may still reach PostgreSQL when the leader is isolated. Default
 # to stopping acquisition at the first failed ownership check.
 LEADER_GRACE_PROBES = 0
@@ -531,7 +534,16 @@ class PgLeaderLock:
     behavior, unsuitable when a standby could take over concurrently.
     """
 
-    def __init__(self, dsn: str, lock_key: int = DEFAULT_LOCK_KEY, *, grace_probes: int = LEADER_GRACE_PROBES) -> None:
+    def __init__(
+        self, dsn: str, lock_key: int = DEFAULT_LOCK_KEY, *,
+        grace_probes: int = LEADER_GRACE_PROBES,
+        takeover_delay_s: float = LEADER_TAKEOVER_DELAY_S,
+    ) -> None:
+        if not 0 <= takeover_delay_s <= 60:
+            raise ValueError("Acquisition takeover delay must be between 0 and 60 seconds.")
+        self.takeover_delay_s = takeover_delay_s
+        self._observed_busy = False
+        self._checking_takeover = False
         self.dsn = to_asyncpg_dsn(dsn)
         self.lock_key = int(lock_key)
         self.grace_probes = max(0, int(grace_probes))
@@ -541,7 +553,7 @@ class PgLeaderLock:
         self.session_lost = asyncio.Event()
 
     def _on_termination(self, conn: asyncpg.Connection) -> None:
-        if self._is_leader and conn is self._conn:
+        if conn is self._conn and (self._is_leader or self._checking_takeover):
             self.session_lost.set()
 
     @property
@@ -552,32 +564,64 @@ class PgLeaderLock:
     def waiting_for_database(self) -> bool:
         return not self._is_leader and self._failed_probes > 0
 
+    async def _holds_lock(self, conn: asyncpg.Connection) -> bool:
+        held = await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks
+                WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted
+                  AND objsubid = 1
+                  AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+                  AND objid::bigint = ($1::bigint & 4294967295)
+            )
+            """,
+            self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S,
+        )
+        return bool(held)
+
+    async def _confirm_takeover(self, conn: asyncpg.Connection) -> bool:
+        """Hold the candidate lock without authorizing jobs. Never reconnect here."""
+        self._checking_takeover = True
+        self._failed_probes = 0
+        self.session_lost.clear()
+        try:
+            if self.takeover_delay_s:
+                logger.info("Acquisition standby holding candidate lock for %s s", self.takeover_delay_s)
+                try:
+                    async with asyncio.timeout(self.takeover_delay_s):
+                        await self.session_lost.wait()
+                except TimeoutError:
+                    pass
+            # Recheck the exact bigint lock on this session. Calling
+            # pg_try_advisory_lock again could silently reacquire a lost lock.
+            if conn is not self._conn or conn.is_closed() or self.session_lost.is_set():
+                raise ConnectionError("Acquisition candidate session lost.")
+            held = await self._holds_lock(conn)
+            return held and conn is self._conn and not conn.is_closed() and not self.session_lost.is_set()
+        finally:
+            self._checking_takeover = False
+
     async def _try_lock(self) -> bool:
         if self._conn is None or self._conn.is_closed():
             if self._is_leader and not self.grace_probes:
                 raise ConnectionError("PostgreSQL leader session closed.")
             self._conn = await asyncpg.connect(self.dsn, timeout=LEADER_PROBE_TIMEOUT_S)
             self._conn.add_termination_listener(self._on_termination)
-            # A fresh session holds no lock until pg_try_advisory_lock succeeds.
-            acquired = await self._conn.fetchval("SELECT pg_try_advisory_lock($1)", self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S)
-            return bool(acquired)
-        if self._is_leader:
-            held = await self._conn.fetchval(
-                """
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_locks
-                    WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted
-                      AND objsubid = 1
-                      AND classid::bigint = (($1::bigint >> 32) & 4294967295)
-                      AND objid::bigint = ($1::bigint & 4294967295)
-                )
-                """,
-                self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S,
-            )
-            # Do not silently reacquire a lost lock in the same probe.
-            return bool(held)
-        acquired = await self._conn.fetchval("SELECT pg_try_advisory_lock($1)", self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S)
-        return bool(acquired)
+        elif self._is_leader:
+            return await self._holds_lock(self._conn)
+
+        conn = self._conn
+        acquired = await conn.fetchval("SELECT pg_try_advisory_lock($1)", self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S)
+        if not acquired:
+            # Only actual contention triggers the delay. Keep this evidence
+            # across failed probes and standby reconnects until promotion.
+            self._observed_busy = True
+            return False
+        if self._observed_busy:
+            if not await self._confirm_takeover(conn):
+                return False
+            self._observed_busy = False
+        return True
 
     async def probe(self) -> bool:
         """Maintain or attempt acquisition of the session advisory lock. Never raises."""
@@ -586,6 +630,14 @@ class PgLeaderLock:
                 self._is_leader = await self._try_lock()
                 self._failed_probes = 0
                 return self._is_leader
+            except asyncio.CancelledError:
+                # Do not strand a candidate lock, or acquire it recursively
+                # if the caller retries after cancelling an in-flight probe.
+                if not self._is_leader:
+                    conn, self._conn = self._conn, None
+                    if conn is not None and not conn.is_closed():
+                        conn.terminate()
+                raise
             except Exception as exc:  # noqa: BLE001 - errors must not leave jobs running without ownership
                 if not self.grace_probes:
                     self._is_leader = False
@@ -623,6 +675,8 @@ class PgLeaderLock:
                 conn.terminate()
 
     async def release(self) -> None:
+        if self._checking_takeover:
+            self.session_lost.set()
         self._is_leader = False
         conn = self._conn
         self._conn = None

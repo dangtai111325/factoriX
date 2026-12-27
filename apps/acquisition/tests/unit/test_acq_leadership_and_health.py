@@ -383,3 +383,68 @@ async def test_commissioning_claim_returned_after_demotion_never_starts_io(tmp_p
         assert not runtime._commands
     finally:
         await runtime.close()
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, 5), ("0", 0), ("11", 11), ("60", 60),
+    ("-1", 5), ("61", 5), ("3.5", 5), ("invalid", 5),
+])
+def test_takeover_delay_is_an_acquisition_only_setting(monkeypatch, raw, expected):
+    from factorix_acquisition.__main__ import _takeover_delay_s
+
+    key = "FACTORIX_ACQUISITION_TAKEOVER_DELAY_S"
+    if raw is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, raw)
+    assert _takeover_delay_s() == expected
+
+
+@pytest.mark.asyncio
+async def test_database_outage_only_does_not_delay_an_uncontested_cold_start(monkeypatch):
+    attempts = 0
+
+    async def connect(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("offline")
+        return _FakePgConn({"grant": True})
+
+    monkeypatch.setattr(cp.asyncpg, "connect", connect)
+    lock = cp.PgLeaderLock("postgresql://x/y", takeover_delay_s=60)
+    try:
+        assert not await lock.probe() and lock.waiting_for_database
+        assert await asyncio.wait_for(lock.probe(), timeout=1)
+        assert await asyncio.wait_for(lock.probe(), timeout=1)
+        assert not lock.waiting_for_database
+    finally:
+        await lock.release()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_takeover_discards_candidate_session_and_keeps_contention(monkeypatch):
+    behaviour = {"grant": False}
+    sessions = []
+
+    async def connect(*args, **kwargs):
+        conn = _FakePgConn(behaviour)
+        sessions.append(conn)
+        return conn
+
+    monkeypatch.setattr(cp.asyncpg, "connect", connect)
+    lock = cp.PgLeaderLock("postgresql://x/y", takeover_delay_s=60)
+    try:
+        assert not await lock.probe()
+        behaviour["grant"] = True
+        for _ in range(2):
+            task = asyncio.create_task(lock.probe())
+            try:
+                assert await _wait(lambda: lock._checking_takeover, timeout=1)
+                assert not lock.is_leader and not task.done()
+            finally:
+                await _stop(task)
+            assert sessions[-1].closed and not lock.is_leader
+        assert len(sessions) == 2
+    finally:
+        await lock.release()
