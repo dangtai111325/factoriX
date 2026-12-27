@@ -808,7 +808,7 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
     const instance = current();
     const problem = state.unavailable.length ? banner('bad', [
       el('strong', { text: 'Installation metadata unavailable. ' }),
-      'Keep the affected directories and volumes. Restore the matching installation record and journal from a verified backup, then refresh. Affected IDs: ',
+      'Keep the installation folders and volumes. Restore the matching installation record and journal from a verified backup, then select Refresh. Affected IDs: ',
       el('span', { class: 'mono', text: state.unavailable.join(', ') }),
     ]) : null;
     if (!instance && problem) {
@@ -905,7 +905,7 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
           el('h1', { text: instanceLabel(instance) }),
           el('p', {
             class: 'lead',
-            text: 'Start, repair, verify and eventually remove this installation. Every result below is the installer’s.',
+            text: 'Check the status of this installation or choose an action below.',
           }),
         ]),
         body,

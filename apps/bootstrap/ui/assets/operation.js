@@ -57,20 +57,32 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
   };
 
   if (cancelButton) {
+    cancelButton.disabled = true;
     cancelButton.addEventListener('click', async () => {
-      if (!operationId || cancelButton.disabled) return;
+      if (!operationId || cancelButton.disabled || node.dataset.state !== 'running') return;
       cancelButton.disabled = true;
       cancelButton.textContent = 'Cancelling…';
       try {
         const answer = await cancel(operationId, cancellation);
-        const detail0 = answer.answer && answer.answer.message;
-        if (answer.accepted === true) detail = 'cancel accepted; stopping at the next safe boundary';
-        else if (detail0) detail = `cancel not queued: ${detail0}`;
-        else if (answer.accepted === false) detail = 'cancel refused by the installer; still running';
-        else detail = 'cancel requested; the installer has not confirmed a boundary yet';
+        if (node.dataset.state !== 'running') return;
+        const message = answer.answer?.message;
+        if (answer.accepted === true) {
+          cancelButton.textContent = 'Cancel accepted';
+          detail = 'The installer will stop at the next safe step.';
+        } else if (answer.accepted === false) {
+          cancelButton.textContent = 'Cancellation closed';
+          detail = message || 'This operation can no longer be cancelled.';
+        } else {
+          cancelButton.textContent = 'Awaiting confirmation';
+          detail = message || 'The installer has not confirmed cancellation yet.';
+        }
         if (answer.note) metaNode.title = answer.note;
       } catch (error) {
-        detail = `cancel could not be delivered: ${error.message}`;
+        if (node.dataset.state !== 'running') return;
+        const finished = error.code === 'too_late';
+        cancelButton.textContent = finished ? 'Cancellation closed' : 'Retry cancellation';
+        cancelButton.disabled = finished;
+        detail = finished ? 'The operation has already finished.' : error.message;
       }
       if (node.dataset.state === 'running') render();
     });
@@ -79,7 +91,9 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
   return {
     node,
     bind(id) {
+      if (operationId || !id) return;
       operationId = id;
+      if (cancelButton) cancelButton.disabled = false;
     },
     requestCancel() {
       if (cancelButton && !cancelButton.disabled) cancelButton.click();
@@ -122,7 +136,7 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
     },
     onState(snapshot) {
       if (snapshot.cancel_requested && node.dataset.state === 'running') {
-        detail = 'running; cancel requested';
+        detail = 'Waiting for the installer to stop safely.';
         render();
       }
     },

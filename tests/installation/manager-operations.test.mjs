@@ -57,3 +57,89 @@ test('instance discovery, preflight, operation status and removal preview keep t
     assert.deepEqual(await run(action), result);
   }
 });
+
+// Only implement the DOM operations used by the two views under test.
+class Element {
+  constructor(tag, text = '') {
+    this.tag = tag;
+    this.dataset = {};
+    this.children = [];
+    this.textContent = text;
+    this.events = {};
+  }
+  setAttribute(key, value) { this[key] = value; }
+  addEventListener(type, fn) { this.events[type] = fn; }
+  append(...nodes) { this.children.push(...nodes); }
+  get firstChild() { return this.children[0]; }
+  removeChild(node) { this.children.splice(this.children.indexOf(node), 1); }
+  remove() { this.removed = true; }
+  click() { if (!this.disabled) return this.events.click(); }
+  descendants() { return [this, ...this.children.flatMap(c => c.descendants())]; }
+  text() { return this.descendants().map(c => c.textContent).join(' '); }
+}
+
+function mountDocument(t) {
+  const original = globalThis.Node;
+  globalThis.Node = Element;
+  globalThis.document = {
+    cookie: '', createElement: tag => new Element(tag),
+    createTextNode: text => new Element('text', text),
+  };
+  t.after(() => {
+    globalThis.Node = original;
+    globalThis.document = { cookie: '' };
+  });
+}
+
+test('Manager keeps available installations usable and shows recovery for incomplete metadata', async t => {
+  mountDocument(t);
+  const { createManager } = await import('../../apps/bootstrap/ui/assets/manager.js');
+  const rail = new Element('nav');
+  const stage = new Element('main');
+  const manager = createManager({ rail, stage });
+  const items = [{ id: 'west', label: 'Station W' }, { id: 'east', label: 'Station E' }];
+  for (const instances of [items, []]) {
+    responses({ ...start, action: 'instances' },
+      { ...done, action: 'instances', result: { instances, unavailable: ['interrupted-id'] } });
+    await manager.refresh();
+    assert.match(stage.text(), /Restore the matching installation record and journal/);
+    assert.match(stage.text(), /interrupted-id/);
+    if (instances.length) {
+      assert.match(stage.text(), /Station W/);
+      await rail.descendants().find(n => n.tag === 'button' && n.text().includes('Station E')).click();
+      assert.match(stage.text(), /Station E/);
+      assert.match(stage.text(), /Operations/);
+    } else {
+      assert.match(stage.text(), /Refresh/);
+      assert.doesNotMatch(stage.text(), /Start setup/);
+    }
+  }
+});
+
+test('a closed cancellation window stays visible after progress and never targets a later attempt', async t => {
+  mountDocument(t);
+  const { operationStrip } = await import('../../apps/bootstrap/ui/assets/operation.js');
+  for (const code of [200, 409]) {
+    const strip = operationStrip('Starting');
+    t.after(strip.stopClock);
+    const button = strip.node.descendants().find(n => n.tag === 'button');
+    assert.equal(button.disabled, true);
+    let calls = 0;
+    globalThis.fetch = async path => {
+      assert.equal(path, '/api/operations/first/cancel');
+      calls++;
+      return new Response(JSON.stringify(code === 409 ? { error: { code: 'too_late' } }
+        : { accepted: false, answer: { message: 'Window closed' } }), { status: code });
+    };
+    strip.bind('first');
+    await button.click();
+    strip.progress({ stage: 'Starting application' });
+    assert.equal(button.textContent, 'Cancellation closed');
+    assert.equal(button.disabled, true);
+    strip.bind('second');
+    strip.requestCancel();
+    assert.equal(calls, 1);
+    strip.finish('succeeded', 'Application ready');
+    assert.equal(button.removed, true);
+  }
+});
