@@ -194,6 +194,10 @@ class IngestionWorker(
 
     async def stop(self, *, drain_timeout_s: float = 15.0) -> bool:
         """Drain both lanes concurrently, leaving room inside the host's 25s stop limit."""
+        # Only retries of work already admitted during this drain count.
+        # Previous transient failures and deliveries refused on shutdown
+        # (REQUEUE_ON_STOP) are independent of the worker's final writes.
+        retries_at_stop = self.metrics.retried_total
         self._stopping = True
         self._stop_event.set()
         self._wake_batcher.set()
@@ -245,6 +249,10 @@ class IngestionWorker(
         except TimeoutError:
             clean = False
         self._notify_conn = self._intent_lock_conn = self._intent_owner_lock_key = None
+        deferred = self.metrics.retried_total - retries_at_stop
+        if deferred > 0:
+            clean = False
+            logger.warning("Ingestion drain deferred admitted observations for retry: count=%d", deferred)
         if not clean:
             logger.error("Ingestion shutdown incomplete. Check unacknowledged deliveries and replay before restart.")
         return clean
