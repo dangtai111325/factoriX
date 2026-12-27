@@ -97,7 +97,7 @@ export const PreviewPane: React.FC<Props> = ({ result, index, schema, error, run
       {!showSchema && review && !invalid && (
         <p className="mb-2 text-xs text-amber-900">This sample includes missing or unreliable readings. Select Fields to review them before sharing.</p>
       )}
-      <div className="flex-1 min-h-[200px] overflow-auto rounded-xl border border-slate-200 bg-[#FBFCFE] p-3">
+      <div className={`flex-1 overflow-auto rounded-xl border border-slate-200 bg-[#FBFCFE] p-3 ${emptyBody ? 'min-h-16' : 'min-h-[200px]'}`}>
         {showSchema ? (
           <>
             <p className="mb-2 text-xs text-slate-700">

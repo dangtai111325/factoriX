@@ -365,7 +365,7 @@ export const BodyTable: React.FC<Props> = ({
       )}
 
       {/* The table keeps a minimum width and scrolls horizontally inside its own box (R4-UI-03). */}
-      <div className="flex-1 min-h-[240px] min-w-0 max-w-full border border-slate-200 rounded-xl bg-white overflow-auto overscroll-x-contain">
+      <div className={`flex-1 min-w-0 max-w-full border border-slate-200 rounded-xl bg-white overflow-auto overscroll-x-contain ${rows.length ? 'min-h-[240px] max-lg:max-h-[60vh]' : ''}`}>
         <div className={rows.length ? 'min-w-[660px]' : undefined}>
           {rows.length > 0 && (
             <div
@@ -407,7 +407,7 @@ export const BodyTable: React.FC<Props> = ({
               // A click on the empty area below the rows targets the body root again (R4-DM-05).
               if (e.target === e.currentTarget) onSelect(null);
             }}
-            className={`min-h-[180px] pb-10 ${drop?.uid === null ? 'bg-blue-50/40' : ''}`}
+            className={`${rows.length ? 'min-h-[180px] pb-10' : 'h-full'} ${drop?.uid === null ? 'bg-blue-50/40' : ''}`}
           >
             {rows.length === 0 && (
               <div role="row" className="pointer-events-none p-4 text-left text-[13px] leading-relaxed text-slate-600">

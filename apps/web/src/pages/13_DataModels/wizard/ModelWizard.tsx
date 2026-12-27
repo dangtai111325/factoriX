@@ -873,7 +873,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             <fieldset className="min-w-0 border-t border-slate-100 pt-4 xl:border-t-0 xl:border-l xl:pl-6 xl:pt-0">
               <legend className="sr-only">Sampling rate</legend>
               <span className={labelCls} aria-hidden="true">Sampling rate</span>
-              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Sampling rate">
+              <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap" role="radiogroup" aria-label="Sampling rate">
                 {SAMPLE_PRESETS.map((p) => {
                   const on = !customSample && sampleMs === p.ms;
                   return (
@@ -999,7 +999,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                 usedSignalIds={usedSignalIds}
               />
             </section>
-            <section aria-label="Body fields" className="bg-white border border-[#CBD5E1] rounded-xl p-3 min-w-0 min-h-[420px] lg:h-[calc(100vh-260px)] lg:min-h-[520px] flex flex-col">
+            <section aria-label="Body fields" className="flex min-w-0 flex-col rounded-xl border border-[#CBD5E1] bg-white p-3 lg:h-[calc(100vh-260px)] lg:min-h-[520px]">
               {notice && (
                 <div role="status" className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-[12px] text-[#334568]">
                   <span className="min-w-0 flex-1">{notice.text}</span>
@@ -1032,7 +1032,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               />
             </section>
             {previewOpen ? (
-              <section aria-label="Live preview" className={`bg-white border border-[#CBD5E1] rounded-xl p-3 min-w-0 flex flex-col ${wide ? 'lg:h-[calc(100vh-260px)] lg:min-h-[520px]' : lg ? 'lg:col-span-2 h-[420px]' : 'h-[420px]'}`}>
+              <section aria-label="Live preview" className={`bg-white border border-[#CBD5E1] rounded-xl p-3 min-w-0 flex flex-col ${wide ? 'lg:h-[calc(100vh-260px)] lg:min-h-[520px]' : `lg:col-span-2 ${fieldCount ? 'h-[420px]' : ''}`}`}>
                 {lg && !wide && (
                   <div className="flex justify-end -mb-1">
                     <button type="button" onClick={() => setPreviewOpen(false)} className="text-[11px] font-semibold text-[#134074] hover:underline">
@@ -1161,7 +1161,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             {validation.error && <Banner tone="warning">Validation could not finish. The server will check the model again on save.</Banner>}
             {flagged > 0 && (
               <Banner tone="warning" action={<Button size="sm" variant="outline" onClick={() => setStep(2)}>Review inputs</Button>}>
-                {flagged} field(s) have a missing or unreliable reading. Check source quality and units before using these values.
+                {flagged} {flagged === 1 ? 'field has' : 'fields have'} a missing or unreliable reading. Check source quality and units before using these values.
                 {(!isEdit || detail?.state === 'PAUSED') && ' Save paused while you check them.'}
               </Banner>
             )}
