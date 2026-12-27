@@ -330,8 +330,12 @@ class OutputService:
         await execute(
             self.session,
             """
-            UPDATE integration_deliveries SET status='CANCELLED',envelope=NULL,updated_at=now(),last_error='STATE_CHANGED',
-                lease_id=NULL,lease_until=NULL,next_attempt_at=NULL
+            -- Discard replay data for terminal failures without rewriting their outcome or retention clock.
+            UPDATE integration_deliveries SET
+                status=CASE WHEN status='FAILED' THEN status ELSE 'CANCELLED' END,
+                updated_at=CASE WHEN status='FAILED' THEN updated_at ELSE now() END,
+                last_error=CASE WHEN status='FAILED' THEN last_error ELSE 'STATE_CHANGED' END,
+                envelope=NULL,lease_id=NULL,lease_until=NULL,next_attempt_at=NULL
               WHERE output_id=:id AND status IN ('PENDING','SENDING','FAILED') AND revision=:revision
                 AND (status<>'FAILED' OR envelope IS NOT NULL)
         """,

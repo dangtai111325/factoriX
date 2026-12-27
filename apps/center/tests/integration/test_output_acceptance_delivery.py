@@ -1150,3 +1150,41 @@ async def test_report_configuration_failure_and_probe_never_advance_sampling(lab
         await worker._finish(session, probe, Result("SUCCESS"))
         assert (await dest.lock(item.id))["next_read_at"] == row["next_read_at"]
         assert (await dest.get(item.id)).next_read_at is None
+
+
+@pytest.mark.asyncio
+async def test_revoke_keeps_terminal_failure_searchable_but_cancels_retries(monkeypatch, lab):
+    item = await output_for(lab, "failed-route")
+    monkeypatch.setattr(worker, "read_points", AsyncMock(return_value=[state(lab, 10)]))
+    sender = AsyncMock(side_effect=[Result("FAILED", "HTTP_REJECTED", 403), Result("RETRY", "HTTP_RETRY", 503)])
+    monkeypatch.setattr(worker, "deliver", sender)
+    await tick(lab, item.id)
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        dest = owner(session, lab)
+        before = await dest.get(item.id)
+        assert before.live_pending == before.live_failed == 1
+        await session.execute(text("""
+            UPDATE integration_deliveries SET updated_at=now()-interval '2 hours'
+            WHERE output_id=:oid AND status='FAILED'
+        """), {"oid": item.id})
+        failed, = (await dest.deliveries(item.id, limit=1, after=None, status="FAILED"))[0]
+        assert failed.body_retained
+        revoked = await dest.set_state(item.id, OutputState(state="REVOKED", revision=item.revision))
+        assert revoked.pending == revoked.live_pending == 0
+        assert revoked.failed == revoked.live_failed == 1
+        assert revoked.last_live_failure_at == failed.updated_at
+        for trace in (failed.id, failed.event_id):
+            match, = (await dest.deliveries(item.id, limit=1, after=None, status="FAILED", trace_id=trace))[0]
+            assert match.id == failed.id and match.last_error == "HTTP_REJECTED"
+            assert match.updated_at == failed.updated_at and not match.body_retained
+            assert match.next_attempt_at is None and match.attempt_history[0].http_status == 403
+        cancelled, = (await dest.deliveries(item.id, limit=1, after=None, status="CANCELLED"))[0]
+        assert cancelled.last_error == "STATE_CHANGED" and cancelled.next_attempt_at is None
+        assert not cancelled.body_retained and cancelled.attempt_history[0].status == "RETRY"
+        with pytest.raises(AppError):
+            await dest.replay(item.id, failed.id)
+        with pytest.raises(AppError):
+            await dest.test(item.id)
+    await tick(lab, item.id, retry=True)
+    assert sender.await_count == 2
