@@ -153,6 +153,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     from factorix.platform.tdengine import TDEngineClient, TDEngineConfig
 
+    from factorix.application.replication.ledger_batches import LedgerBatches
     from factorix.transport.background.leader import BackgroundLeaderLock
 
     cfg = _settings()
@@ -174,6 +175,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _wire_hub_freshness()
     app.state.is_background_leader = False
     worker = None
+    app.state.ledger_batches = LedgerBatches()
     try:
         if not getattr(cfg, "run_background_workers", True):
             async with _background_generation(app, td_client, False):
@@ -192,6 +194,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 raise RuntimeError("Background scheduler stopped during startup")
             yield
     finally:
+        await app.state.ledger_batches.close()
         if worker is not None:
             worker.cancel()
             await _join_cancelled(worker)
