@@ -1674,72 +1674,60 @@ async def create_export_job(
         export_payload.pop(ignored, None)
     labels = payload_dict.get("labels") if isinstance(payload_dict.get("labels"), dict) else {}
     encoded = HX.ExportBuffer(fmt, labels)
-    refs: set[str] = set()
-    seen: set[str] = set()
-    epochs: dict[str, int] = {}
-    keys: list[str] = []
-    scanned = 0
-    truncated_series: list[str] = []
-    while True:
-        checkpoint()
-        page_refs: set[str] = set()
-        page = await query_historian(session, tenant_id, export_payload, history_provider=history_provider,
-                                     _export_refs=page_refs)
-        checkpoint()
-        series = page.get("series_list", [])
-        for sr in series:
-            if page.get("mode") == "reconstructed" and sr.get("status") == "UNAVAILABLE":
-                raise AppError(422, "HISTORY_MODE_UNAVAILABLE",
-                               "Reconstructed history is unavailable for a selected source. Choose Raw for snapshots or remove the source.")
-            if sr.get("status") == "ERROR":
-                raise AppError(503, "HISTORY_UNAVAILABLE", "A history page could not be read. Retry the export.")
-            if sr.get("data_epoch") is not None:
-                epoch = int(sr["data_epoch"])
-                if epochs.setdefault(sr["series_key"], epoch) != epoch:
-                    raise AppError(409, "HISTORY_CHANGED", "Source epoch changed. Restart the export.")
-            if sr.get("truncated") and not sr.get("next_cursor"):
+    try:
+        refs: set[str] = set()
+        seen: set[str] = set()
+        epochs: dict[str, int] = {}
+        keys: list[str] = []
+        scanned = 0
+        truncated_series: list[str] = []
+        while True:
+            checkpoint()
+            page_refs: set[str] = set()
+            page = await query_historian(session, tenant_id, export_payload, history_provider=history_provider,
+                                         _export_refs=page_refs)
+            checkpoint()
+            series = page.get("series_list", [])
+            for sr in series:
+                if page.get("mode") == "reconstructed" and sr.get("status") == "UNAVAILABLE":
+                    raise AppError(422, "HISTORY_MODE_UNAVAILABLE",
+                                   "Reconstructed history is unavailable for a selected source. Choose Raw for snapshots or remove the source.")
+                if sr.get("status") == "ERROR":
+                    raise AppError(503, "HISTORY_UNAVAILABLE", "A history page could not be read. Retry the export.")
+                if sr.get("data_epoch") is not None:
+                    epoch = int(sr["data_epoch"])
+                    if epochs.setdefault(sr["series_key"], epoch) != epoch:
+                        raise AppError(409, "HISTORY_CHANGED", "Source epoch changed. Restart the export.")
+                if sr.get("truncated") and not sr.get("next_cursor"):
+                    raise HX.too_large()
+                scanned += sr.get("_scanned", len(sr["points"]))
+            page_keys = [sr["series_key"] for sr in series]
+            if not seen:
+                refs, keys = page_refs, page_keys
+                query_res = {k: page.get(k) for k in ("mode", "start", "end")}
+                series_names = [sr["display_name"] for sr in series]
+            elif page_refs != refs or page_keys != keys:
+                raise AppError(409, "HISTORY_CHANGED", "Export sources changed. Restart the export.")
+            if scanned > HX.MAX_EXPORT_ROWS:
                 raise HX.too_large()
-            scanned += sr.get("_scanned", len(sr["points"]))
-        page_keys = [sr["series_key"] for sr in series]
-        if not seen:
-            refs, keys = page_refs, page_keys
-            query_res = {k: page.get(k) for k in ("mode", "start", "end")}
-            series_names = [sr["display_name"] for sr in series]
-        elif page_refs != refs or page_keys != keys:
-            raise AppError(409, "HISTORY_CHANGED", "Export sources changed. Restart the export.")
-        if scanned > HX.MAX_EXPORT_ROWS:
-            raise HX.too_large()
-        encoded.add_page(series)
-        cursor = page.get("next_cursor")
-        if not cursor:
-            break
-        if cursor in seen:
-            raise AppError(409, "HISTORY_CHANGED", "History paging did not advance. Restart the export.")
-        if scanned >= HX.MAX_EXPORT_ROWS or len(seen) >= HX.MAX_EXPORT_ROWS // page_size + MAX_SERIES:
-            raise HX.too_large()
-        seen.add(cursor)
-        export_payload["cursor"] = cursor
+            await HX.in_worker(encoded.add_page, series)
+            cursor = page.get("next_cursor")
+            if not cursor:
+                break
+            if cursor in seen:
+                raise AppError(409, "HISTORY_CHANGED", "History paging did not advance. Restart the export.")
+            if scanned >= HX.MAX_EXPORT_ROWS or len(seen) >= HX.MAX_EXPORT_ROWS // page_size + MAX_SERIES:
+                raise HX.too_large()
+            seen.add(cursor)
+            export_payload["cursor"] = cursor
 
-    if await _active_epoch(session, tenant_id) != active_epoch_num:
-        raise AppError(409, "HISTORY_CHANGED", "Telemetry epoch changed. Restart the export.")
-    csv_text, byte_size = encoded.finish({**query_res, "truncated_series": truncated_series})
-    row_count = encoded.count
+        if await _active_epoch(session, tenant_id) != active_epoch_num:
+            raise AppError(409, "HISTORY_CHANGED", "Telemetry epoch changed. Restart the export.")
+        csv_text, byte_size = await HX.in_worker(encoded.finish, {**query_res, "truncated_series": truncated_series})
+        row_count = encoded.count
 
-    checkpoint()
-    await execute(
-        session,
-        """
-        INSERT INTO export_jobs (
-            id, tenant_id, requested_by, query_json, status, row_count, csv_text,
-            format, output_ref, file_name, byte_size, expires_at, started_at,
-            completed_at, data_epoch, created_at
-        ) VALUES (
-            :id, :tenant_id, :actor_id, CAST(:query_json AS jsonb), :status, :row_count, :csv_text,
-            :format, :output_ref, :file_name, :byte_size, :expires_at, :now,
-            :now, :epoch, :created_at
-        )
-        """,
-        {
+        checkpoint()
+        values = {
             "id": job_id,
             "tenant_id": tenant_id,
             "actor_id": actor_id,
@@ -1751,7 +1739,6 @@ async def create_export_job(
             "status": "COMPLETED",
             "format": fmt,
             "row_count": row_count,
-            "csv_text": csv_text,
             "output_ref": f"db://export_jobs/{job_id}",
             "file_name": file_name,
             "byte_size": byte_size,
@@ -1759,8 +1746,27 @@ async def create_export_job(
             "now": now,
             "epoch": active_epoch_num,
             "created_at": now,
-        },
-    )
+        }
+        if isinstance(csv_text, str):
+            await execute(
+                session,
+                """
+                INSERT INTO export_jobs (
+                    id, tenant_id, requested_by, query_json, status, row_count, csv_text,
+                    format, output_ref, file_name, byte_size, expires_at, started_at,
+                    completed_at, data_epoch, created_at
+                ) VALUES (
+                    :id, :tenant_id, :actor_id, CAST(:query_json AS jsonb), :status, :row_count, :csv_text,
+                    :format, :output_ref, :file_name, :byte_size, :expires_at, :now,
+                    :now, :epoch, :created_at
+                )
+                """,
+                {**values, "csv_text": csv_text},
+            )
+        else:
+            await HX.stream_insert(session, values, csv_text, checkpoint)
+    finally:
+        encoded.close()
     # Let the caller roll back an inserted row when the client left during the write.
     checkpoint()
 
@@ -1978,16 +1984,18 @@ async def download_export_csv(
     export_id: UUID,
     *,
     correlation_id: str = "",
-) -> tuple[str, str]:
+    stream_large: bool = False,
+) -> tuple[str | HX.DownloadFile, str]:
     """Retrieve the CSV text and file name for an export job, enforcing tenant isolation and expiry (HTTP 410)."""
     r = await fetch_one(
         session,
         """
-        SELECT id, file_name, csv_text, status, expires_at, query_json, row_count
+        SELECT id, file_name, status, expires_at, query_json, row_count, octet_length(csv_text) AS payload_size,
+               CASE WHEN :stream_large AND octet_length(csv_text)>:threshold THEN NULL ELSE csv_text END AS csv_text
         FROM export_jobs
         WHERE tenant_id = :tenant_id AND id = :id
         """,
-        {"tenant_id": tenant_id, "id": export_id},
+        {"tenant_id": tenant_id, "id": export_id, "stream_large": stream_large, "threshold": HX.STREAM_AFTER_BYTES},
     )
     if not r:
         raise AppError(404, "NOT_FOUND", f"Export job {export_id} not found.")
@@ -2005,6 +2013,9 @@ async def download_export_csv(
 
     csv_text = str(r.get("csv_text") or r.get("csv_content") or "")
     file_name = str(r.get("file_name") or f"export-{str(export_id)[:8]}.csv")
+    size = int(r.get("payload_size") or 0)
+    if stream_large and size > HX.STREAM_AFTER_BYTES:
+        return await HX.stage_download(session, tenant_id, export_id, size), file_name
     return csv_text, file_name
 
 

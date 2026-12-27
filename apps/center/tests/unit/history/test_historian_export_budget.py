@@ -249,3 +249,33 @@ async def test_export_completion_race_and_connected_cleanup(phase):
             await result
         assert exc.value.code == "EXPORT_CANCELLED"
     assert operations == ([] if phase == "before" else ["started"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_streaming_download_releases_workspace_after_last_block_or_disconnect(disconnect):
+    data = b"x" * (output.CHUNK_BYTES + 17)
+    staged = output.DownloadFile(len(data))
+    staged.file.write(data)
+    staged.file.seek(0)
+    response = routes._ExportResponse(staged, {"Cache-Control": "no-store"})
+    received = []
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            received.append(message["body"])
+            if disconnect:
+                raise asyncio.CancelledError()
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    if disconnect:
+        with pytest.raises(asyncio.CancelledError):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+        assert len(received) == 1
+    else:
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+        assert b"".join(received) == data
+    assert response.headers["content-length"] == str(len(data))
+    assert staged.file.closed

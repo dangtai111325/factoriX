@@ -9,9 +9,11 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import historian_catalog as HC
+from factorix.modules.historian_export import DownloadFile
 from factorix.modules import historian_recorded as HR
 from factorix.modules import historian_service as HS
 from factorix.modules import historian_views as HV
@@ -20,6 +22,20 @@ from factorix.platform.errors import AppError
 from factorix.platform.http import correlation_id
 
 from factorix.transport.http.routers.storage.context import StorageRouterContext
+
+
+class _ExportResponse(StreamingResponse):
+    """Always release the private workspace, including disconnects before the first block."""
+
+    def __init__(self, artifact: DownloadFile, headers: dict[str, str]) -> None:
+        self.artifact = artifact
+        super().__init__(artifact.blocks(), headers={**headers, "Content-Length": str(artifact.size)})
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.artifact.close()
 
 
 def _parse_signals_param(
@@ -385,17 +401,17 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             session,
             tenant_id,
             parse_uuid(export_id),
+            stream_large=True,
         )
         import re as _re
 
         safe_name = _re.sub(r"[^A-Za-z0-9._-]+", "_", file_name)[:120] or "historian-export.csv"
         media = "application/json" if safe_name.lower().endswith(".json") else "text/csv"
-        return Response(
-            content=csv_text.encode("utf-8"),
-            media_type=media,
-            headers={
-                "Content-Disposition": f'attachment; filename="{safe_name}"',
-                "Content-Type": f"{media}; charset=utf-8",
-                "Cache-Control": "no-store",
-            },
-        )
+        headers = {
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Content-Type": f"{media}; charset=utf-8",
+            "Cache-Control": "no-store",
+        }
+        if isinstance(csv_text, DownloadFile):
+            return _ExportResponse(csv_text, headers)
+        return Response(content=csv_text.encode("utf-8"), media_type=media, headers=headers)

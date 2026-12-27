@@ -213,3 +213,66 @@ async def test_cancel_waiting_for_another_session_cannot_overwrite_its_completed
             await _sql(cleanup, "DELETE FROM tenants WHERE id=:tid", tid=tenant)
             await cleanup.commit()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["json", "csv"])
+async def test_large_export_is_streamed_in_one_transaction_or_rolled_back(monkeypatch, fmt):
+    from factorix.modules import historian_export as output
+
+    start = datetime.now(timezone.utc)
+    tenant = uuid4()
+    name = 'Flow "sample", pressure\nΔ'
+    payload = {"sources": [str(uuid4())], "format": fmt, "range": "1h", "title": 'Report "Δ"'}
+    events = 5000
+    value = 'μ"\\,' * 60
+    original = output.stream_insert
+    lengths = []
+    abort = False
+
+    async def page(session, tenant_id, query, **kwargs):
+        parity = int(bool(query.get("cursor")))
+        points = [{"ts": (start + timedelta(microseconds=i)).isoformat(), "value": value + str(i),
+                   "quality": "GOOD"} for i in range(parity, events, 2)]
+        return {"mode": "operational", "start": query["start"], "end": query["end"],
+                "next_cursor": None if parity else "second",
+                "series_list": [{"series_key": payload["sources"][0], "display_name": name, "points": points}]}
+
+    async def watch(session, values, chunks, checkpoint):
+        def instrument():
+            for chunk in chunks:
+                lengths.append(len(chunk))
+                yield chunk
+                if abort:
+                    raise AppError(499, "EXPORT_CANCELLED", "Cancelled during transfer.")
+        await original(session, values, instrument(), checkpoint)
+
+    monkeypatch.setattr(history, "query_historian", page)
+    monkeypatch.setattr(output, "stream_insert", watch)
+    async with _pg() as db:
+        await _seed_tenant(db, tenant)
+        owner = await _actor(db, tenant)
+        job = await history.create_export_job(db, tenant, owner, payload)
+        assert job["byte_size"] > output.STREAM_AFTER_BYTES
+        assert len(lengths) > 2 and max(lengths) <= 2 * output.CHUNK_BYTES + 1
+        job_id = UUID(job["id"])
+        artifact, _ = await history.download_export_csv(db, tenant, job_id)
+        assert job["byte_size"] == len(artifact.encode("utf-8")) == sum(lengths)
+        staged, _ = await history.download_export_csv(db, tenant, job_id, stream_large=True)
+        assert isinstance(staged, output.DownloadFile)
+        try:
+            parts = [block async for block in staged.blocks()]
+            assert len(parts) > 1 and max(map(len, parts)) <= output.CHUNK_BYTES
+            assert b"".join(parts).decode("utf-8") == artifact
+        finally:
+            staged.close()
+        records = json.loads(artifact)["rows"] if fmt == "json" else list(csv.DictReader(io.StringIO(artifact)))
+        assert [r["value"] for r in records] == [value + str(i) for i in range(events)]
+        assert {r["signal_key"] for r in records} == {name}
+        abort = True
+        with pytest.raises(AppError) as cancelled:
+            async with db.begin_nested():
+                await history.create_export_job(db, tenant, owner, payload)
+        assert cancelled.value.code == "EXPORT_CANCELLED"
+        result = await _sql(db, "SELECT id FROM export_jobs WHERE tenant_id=:tid", tid=tenant)
+        assert result.scalars().all() == [job_id]
