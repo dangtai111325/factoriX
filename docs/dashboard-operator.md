@@ -8,6 +8,7 @@ For panel selection, reading bucket summaries, interpreting FFT and diagnosing m
 
 - Confirm the installation, resource, signal or model field and engineering unit before comparing values. Review binding scale and offset in Studio.
 - Check the time window, quality badges and chart notes. A recent heartbeat alone cannot establish that all signals are fresh or history is complete.
+- **History limited** reports restrictions across history requests. A panel can still show fresh live values. Press Tab to reach the indicator and Enter to open it. Open **Chart notes** on the relevant chart to check each affected series. Press Escape to close the dialog.
 - Use the panel menu to inspect the source data or open Ad Hoc Trend. The first chart on a dashboard of cards and tables may need to load its rendering code. If loading fails, close the message, check connectivity and save any draft before refreshing.
 - For exact-sample analysis, shorten the time range or increase Max points when the source is truncated or bucketed. Operating envelope, SPC, frequency spectrum, capability distribution, polar distribution, state timeline and interval Gantt request raw history.
 
@@ -69,6 +70,12 @@ With profile zone America/New_York, use meter readings of 1, 3, 10 and 30 at 05:
 4. The signal preview identifies a catalog snapshot while it waits for a live update. Model previews load a single snapshot and offer Refresh. A read-only Edge mirror displays its last synchronized catalog sample. On a connection failure, keep the draft open, reconnect and retry. If the history window is empty, try a longer range and check recording for the source.
 5. For a process canvas, choose **Symbols**. If filters hide the item, select **Clear filters and show all** or a suggested query. The symbol library has its own Retry action.
 6. Inspect **Preview**, save the draft, validate and publish when ready. Preserve the previous published revision until the changes have been reviewed.
+
+### If another editor changed the draft
+
+Choose **Keep editing** to preserve local edits while comparing the latest draft in another tab. **Reload latest** discards unsaved changes. **Overwrite with mine** replaces the other editor’s draft, so agree on which changes to keep first. If saving was interrupted, verify what the server received before retrying. Saving a draft and publishing it are separate actions.
+
+**Save** starts a new undo step. If you type again while a save is pending, **Undo** takes you back to the text you submitted. A rejected save leaves those edits unsaved.
 
 ### Regression check
 
