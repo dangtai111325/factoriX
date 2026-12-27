@@ -52,3 +52,31 @@ test('legacy evidence, invalid timezone, absent timestamps and clock skew retain
   assert.equal(sampleAge(null, item.evaluated_at), 'Age unknown');
   assert.match(sampleAge('2026-12-27T17:00:03Z', item.evaluated_at), /Check clocks/);
 });
+
+test('real and fallback zeros remain distinguishable even when the result is stale', () => {
+  const latest = { value_json: 0, quality: 'GOOD', freshness: 'STALE' };
+  const fallback = render(<CalculationEvidence item={{
+    ...item, decisions: { calls: 1, fallbacks: 1, unresolved: 0 },
+    observations: [{ ...observed, availability: 'NULL', received_time_used: true }],
+  }} latest={latest} />);
+  const measured = render(<CalculationEvidence item={item} latest={latest} />);
+  for (const html of [measured, fallback]) {
+    assert.match(html, /Result · 0 · GOOD/);
+    assert.match(html, /This result is stale/);
+    assert.match(html, /Latest evaluation only/);
+  }
+  assert.match(fallback, /Fallback used in 1 of 1/);
+  assert.match(fallback, /Sample was null/);
+  assert.match(fallback, /Time since receipt · 1.0 s old/);
+  assert.match(measured, /No coalesce fallback used/);
+  assert.doesNotMatch(measured, /Time since receipt/);
+});
+
+test('an unresolved call cannot be presented as an ordinary successful first input', () => {
+  const html = render(<CalculationEvidence item={{ ...item,
+    decisions: { calls: 2, fallbacks: 0, unresolved: 1 },
+    observations: [{ ...observed, availability: 'MISSING', quality: 'NO_DATA' }],
+  }} latest={null} />);
+  assert.match(html, /1 of 2 coalesce calls returned no value/);
+  assert.doesNotMatch(html, /No coalesce fallback used/);
+});

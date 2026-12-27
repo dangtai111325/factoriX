@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Button } from '../../components/common/Button';
 import type { FleetEdgeItem } from '../../features/edge/types';
 import type { EdgeSignalState } from '../../types';
+import { displayTimestamp, displayTimeZone } from '../../lib/displayFormat';
 import { serverNowMs } from '../../lib/serverClock';
 import { syncStateLabel } from './progressSummary';
 
@@ -50,7 +51,7 @@ export function fleetDisplayNames(edges: FleetEdgeItem[]) {
 }
 
 export function stamp(value: string | null) {
-  return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Not reported';
+  return value && Number.isFinite(Date.parse(value)) ? displayTimestamp(value, false) + ' ' + displayTimeZone() : 'Not reported';
 }
 
 export function age(value: string | null, now: number) {
@@ -63,7 +64,7 @@ export function age(value: string | null, now: number) {
   return Math.floor(delta / 86400) + ' d ago';
 }
 
-export function signalSnapshot(edge: FleetEdgeItem, states: EdgeSignalState[]) {
+export function signalSnapshot(edge: FleetEdgeItem, states: EdgeSignalState[], now = serverNowMs()) {
   let active = 0, fresh = 0, latest: string | null = null, latestAt = -Infinity;
   if (!isRevoked(edge)) {
     for (const signal of states) {
@@ -73,17 +74,35 @@ export function signalSnapshot(edge: FleetEdgeItem, states: EdgeSignalState[]) {
       const stamp = signal.lastAcquiredAt || signal.receivedTime;
       const at = stamp ? Date.parse(stamp) : NaN;
       if (stamp && at > latestAt) { latestAt = at; latest = stamp; }
-      if (signal.quality === 'GOOD' && signal.freshness === 'FRESH' && Number.isFinite(at)) fresh++;
+      if (signal.quality === 'GOOD' && signal.freshness === 'FRESH' && Number.isFinite(at) && at <= now) fresh++;
     }
   }
   return { active, fresh, latest };
+}
+
+/** Group authorized states once per fleet view. Never count an offline cached sample as live. */
+export function fleetSampleAges(edges: FleetEdgeItem[], states: EdgeSignalState[], ready: boolean, now = serverNowMs()) {
+  const byOrigin = new Map<string, EdgeSignalState[]>();
+  for (const s of states) {
+    if (!s.originInstallationId) continue;
+    const group = byOrigin.get(s.originInstallationId);
+    if (group) group.push(s);
+    else byOrigin.set(s.originInstallationId, [s]);
+  }
+  return new Map(edges.map(edge => {
+    const sample = signalSnapshot(edge, byOrigin.get(edge.origin_installation_id) || [], now);
+    const text = isRevoked(edge) ? 'Trust revoked' : !ready ? 'Checking…' : !sample.active ? 'None visible'
+      : !sample.latest ? 'Time unavailable' : edge.link_status !== 'ONLINE' ? 'Last known · ' + age(sample.latest, now)
+      : age(sample.latest, now) + ' · ' + sample.fresh + '/' + sample.active + ' good and fresh';
+    return [edge.id, text];
+  }));
 }
 
 export function EdgeReadings({ edge, states, ready, now = serverNowMs() }: {
   edge: FleetEdgeItem; states: EdgeSignalState[]; ready: boolean; now?: number;
 }) {
   if (isRevoked(edge)) return <p>Trust revoked. Live and replicated data are unavailable.</p>;
-  const signals = signalSnapshot(edge, states);
+  const signals = signalSnapshot(edge, states, now);
   return <dl className="mt-3 grid gap-2 text-[12px] text-fx-muted sm:grid-cols-3">
     <div><dt className="font-semibold text-fx-ink">Heartbeat</dt>
       <dd>{age(edge.last_seen_at, now)}</dd>

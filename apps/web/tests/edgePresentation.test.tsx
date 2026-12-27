@@ -2,9 +2,10 @@ import React from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server.browser';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { configureDisplay } from '../src/lib/displayFormat';
 import type { FleetEdgeItem } from '../src/features/edge/types';
 import type { EdgeSignalState } from '../src/types';
-import { EdgeDiagnostics, EdgeReadings, age, deliveryLabel, edgeName, fleetDisplayNames, signalSnapshot } from '../src/pages/16_Edge/edgePresentation';
+import { EdgeDiagnostics, EdgeReadings, age, deliveryLabel, edgeName, fleetDisplayNames, fleetSampleAges, signalSnapshot, stamp } from '../src/pages/16_Edge/edgePresentation';
 
 const edge = {
   id: 'e1', label: 'https://edge.local:8000', peer_endpoint: 'https://edge.local:8000',
@@ -38,7 +39,7 @@ test('Edge alias prefers the active mount and disambiguates collisions even on c
 test('Heartbeat, acquisition and sync have separate clocks and cannot imply a history write', () => {
   const now = Date.parse('2026-12-27T10:00:10Z');
   const view = (item: FleetEdgeItem) => render(<EdgeReadings edge={item} states={states} ready now={now} />);
-  assert.deepEqual(signalSnapshot(edge, states), { active: 3, fresh: 1, latest: states[0].lastAcquiredAt });
+  assert.deepEqual(signalSnapshot(edge, states, now), { active: 3, fresh: 1, latest: states[0].lastAcquiredAt });
   const current = view(edge);
   for (const text of ['10 s ago', '1 s ago', '1 of 3', 'History writes are not reported']) assert.ok(current.includes(text), current);
   assert.doesNotMatch(current, /https|abcdefgh|UP_TO_DATE/);
@@ -48,4 +49,21 @@ test('Heartbeat, acquisition and sync have separate clocks and cannot imply a hi
   const revoked = { ...edge, enrollment_state: 'REVOKED' };
   assert.deepEqual(signalSnapshot(revoked, states), { active: 0, fresh: 0, latest: null });
   assert.doesNotMatch(view(revoked), /ago|Last successful sync/);
+});
+
+test('fleet rows separate live, offline, revoked and clock-skewed origins and use the profile time zone', () => {
+  const now = Date.parse('2026-12-27T10:00:10Z');
+  const offline = { ...edge, id: 'e2', origin_installation_id: 'another', link_status: 'OFFLINE' } as FleetEdgeItem;
+  const revoked = { ...edge, id: 'e3', enrollment_state: 'REVOKED' } as FleetEdgeItem;
+  const ages = fleetSampleAges([edge, offline, revoked], states, true, now);
+  assert.equal(ages.get('e1'), '10 s ago · 1/3 good and fresh');
+  assert.equal(ages.get('e2'), 'Last known · 5 s ago');
+  assert.equal(ages.get('e3'), 'Trust revoked');
+  assert.equal(fleetSampleAges([edge], states, false, now).get('e1'), 'Checking…');
+  const future = { ...states[0], lastAcquiredAt: '2026-12-27T10:00:11Z' };
+  assert.equal(fleetSampleAges([edge], [future], true, now).get('e1'), 'Clock ahead · 0/1 good and fresh');
+  try {
+    configureDisplay({ timezone: 'UTC' });
+    assert.equal(stamp(edge.last_seen_at), '2026-12-27 10:00:09 UTC');
+  } finally { configureDisplay(); }
 });

@@ -1,4 +1,4 @@
-import { deliveryLabel, displayState, fleetDisplayNames, stamp } from './edgePresentation';
+import { deliveryLabel, displayState, fleetDisplayNames, fleetSampleAges, stamp } from './edgePresentation';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
@@ -10,6 +10,7 @@ import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
 import { ModalPortal } from '../../components/modals/ModalPortal';
+import { useApp } from '../../store/AppContext';
 import { useInstallation } from '../../features/installation';
 import {
   createCenterPairingCode,
@@ -35,6 +36,11 @@ export const EdgeInstancesPage: React.FC = () => {
   const { capabilities } = useInstallation();
 
   const [items, setItems] = useState<FleetEdgeItem[]>([]);
+  const { installationSignalStates, latestValuesLoaded } = useApp();
+  const sampleAges = React.useMemo(
+    () => fleetSampleAges(items, installationSignalStates, latestValuesLoaded),
+    [items, installationSignalStates, latestValuesLoaded],
+  );
   const [summary, setSummary] = useState<FleetSummary>({ total: 0, online: 0, offline: 0, catching_up: 0, revoked: 0 });
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -223,6 +229,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     <dt>Runtime</dt><dd>{displayState(edge.runtime_health)}</dd>
                     <dt>Delivery</dt><dd>{deliveryLabel(edge)}</dd>
                     <dt>Last seen</dt><dd>{stamp(edge.last_seen_at)}</dd>
+                    <dt>Latest visible sample</dt><dd>{sampleAges.get(edge.id)}</dd>
                     <dt>Last sync</dt><dd>{stamp(edge.last_successful_sync_at)}</dd>
                   </dl>
                 </Link>
@@ -240,7 +247,7 @@ export const EdgeInstancesPage: React.FC = () => {
                   <th className="px-4 py-3">Link</th>
                   <th className="px-4 py-3">Health</th>
                   <th className="px-4 py-3">Delivery</th>
-                  <th className="px-4 py-3">Last seen</th>
+                  <th className="px-4 py-3">Last seen / Latest visible sample</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF2F7]">
@@ -267,6 +274,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#657794]">
                       {stamp(edge.last_seen_at)}
+                      <div className="text-fx-body">{sampleAges.get(edge.id)}</div>
                     </td>
                   </tr>
                 ))}

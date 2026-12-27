@@ -39,8 +39,9 @@ export function CalculationVerdict({ item }: { item: Calculation }) {
   if (!trace) return null;
   const held = item.observations?.some(o => o.quality !== 'GOOD');
   return <InlineNotice tone={trace.fallbacks || trace.unresolved || held ? 'warning' : 'info'} className="my-2">
-    <strong>{trace.fallbacks ? `Fallback used in ${trace.fallbacks} of ${trace.calls} coalesce calls.` : 'No coalesce fallback used.'}</strong>
-    {trace.unresolved > 0 && ` No value returned by ${trace.unresolved} coalesce call(s).`}
+    {trace.unresolved > 0 && <strong>{trace.unresolved} of {trace.calls} coalesce calls returned no value. </strong>}
+    {trace.fallbacks > 0 && <strong>Fallback used in {trace.fallbacks} of {trace.calls} coalesce calls.</strong>}
+    {!trace.unresolved && !trace.fallbacks && <strong>No coalesce fallback used.</strong>}
     {held && ' Check input quality before using this result.'}
   </InlineNotice>;
 }
@@ -58,15 +59,18 @@ export function CalculationEvidence({ item, latest }: { item: Calculation; lates
       {latest && <p className="mt-1">Result · {latest.value_json == null ? 'Unavailable' : typeof latest.value_json === 'object'
         ? JSON.stringify(latest.value_json) : String(latest.value_json)} · {String(latest.quality || 'Quality unknown')}</p>}
     </div>
+    {latest?.freshness === 'STALE' && <InlineNotice tone="warning">
+      This result is stale. Input ages refer to the calculation time.
+    </InlineNotice>}
     <CalculationVerdict item={item} />
     {trace && <div>
       <p className="font-semibold">Inputs read at evaluation</p>
-      <p className="text-xs text-fx-muted">Only timing, status and units were retained. Names follow the current catalog.</p>
+      <p className="text-xs text-fx-muted">Latest evaluation only. Timing, status and units were retained. Names follow the current catalog.</p>
       <ul className="divide-y divide-fx-border">
         {item.observations?.map(o => <li key={o.point_id} className="space-y-0.5 py-2">
           <strong>{[o.origin_label, ...o.asset_path, o.label].filter(Boolean).join(' › ')}</strong>
           <p>{o.key} · {o.unit || 'No unit'} · {o.quality} · {usage(o)}</p>
-          <p>At evaluation · {sampleAge(o.sample_at, item.evaluated_at)}</p>
+          <p>At evaluation · {o.received_time_used && 'Time since receipt · '}{sampleAge(o.sample_at, item.evaluated_at)}</p>
           <div className="text-xs text-fx-muted">{o.received_time_used ? 'Received' : 'Source time'} · {evaluationTime(o.sample_at, item.site_timezone)}</div>
         </li>)}
       </ul>
