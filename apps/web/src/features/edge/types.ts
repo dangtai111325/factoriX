@@ -59,6 +59,7 @@ export interface FleetEdgeItem {
   applied_policy_revision: number;
   last_seen_at: string | null;
   last_successful_sync_at: string | null;
+  last_history_applied_at?: string | null;
   health_summary: Record<string, unknown>;
   version: number;
   mount_status: MountStatus;

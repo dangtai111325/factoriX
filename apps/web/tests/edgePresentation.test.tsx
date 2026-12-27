@@ -2,10 +2,10 @@ import React from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server.browser';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureDisplay } from '../src/lib/displayFormat';
+import { configureDisplay, displayTimeZone } from '../src/lib/displayFormat';
 import type { FleetEdgeItem } from '../src/features/edge/types';
 import type { EdgeSignalState } from '../src/types';
-import { EdgeDiagnostics, EdgeReadings, age, deliveryLabel, edgeName, fleetDisplayNames, fleetSampleAges, signalSnapshot, stamp } from '../src/pages/16_Edge/edgePresentation';
+import { EdgeDiagnostics, EdgeReadings, age, deliveryLabel, edgeName, fleetDisplayNames, fleetSampleAges, historyApplied, signalSnapshot, stamp } from '../src/pages/16_Edge/edgePresentation';
 
 const edge = {
   id: 'e1', label: 'https://edge.local:8000', peer_endpoint: 'https://edge.local:8000',
@@ -41,7 +41,7 @@ test('Heartbeat, acquisition and sync have separate clocks and cannot imply a hi
   const view = (item: FleetEdgeItem) => render(<EdgeReadings edge={item} states={states} ready now={now} />);
   assert.deepEqual(signalSnapshot(edge, states, now), { active: 3, fresh: 1, latest: states[0].lastAcquiredAt });
   const current = view(edge);
-  for (const text of ['10 s ago', '1 s ago', '1 of 3', 'History writes are not reported']) assert.ok(current.includes(text), current);
+  for (const text of ['10 s ago', '1 s ago', '1 of 3', 'Last history write', 'Not confirmed']) assert.ok(current.includes(text), current);
   assert.doesNotMatch(current, /https|abcdefgh|UP_TO_DATE/);
   assert.equal(age('2026-12-27T10:00:20Z', now), 'Clock ahead');
   assert.equal(age(null, now), 'Not reported');
@@ -65,5 +65,22 @@ test('fleet rows separate live, offline, revoked and clock-skewed origins and us
   try {
     configureDisplay({ timezone: 'UTC' });
     assert.equal(stamp(edge.last_seen_at), '2026-12-27 10:00:09 UTC');
+  } finally { configureDisplay(); }
+});
+
+test('Only a confirmed Center history write sets the Edge clock, even if the link is now offline', () => {
+  const applied = { ...edge, last_history_applied_at: '2026-12-27T09:57:04.123456Z' };
+  try {
+    configureDisplay({ timezone: 'Asia/Ho_Chi_Minh' });
+    const clock = '2026-12-27 16:57:04.123 ' + displayTimeZone();
+    assert.equal(historyApplied(applied), clock);
+    assert.equal(historyApplied({ ...applied, link_status: 'OFFLINE' }), clock);
+    const detail = render(<EdgeReadings edge={applied} states={[]} ready={false} />);
+    assert.ok(detail.includes(clock) && detail.includes('including backfill'));
+    for (const value of [undefined, null, '', 'invalid']) {
+      assert.equal(historyApplied({ ...edge, last_history_applied_at: value }), 'Not confirmed');
+    }
+    assert.equal(historyApplied({ ...applied, enrollment_state: 'REVOKED' }), 'Unavailable');
+    assert.equal(historyApplied({ ...applied, link_status: 'REVOKED' }), 'Unavailable');
   } finally { configureDisplay(); }
 });

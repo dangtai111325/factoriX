@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.fleet.history import public_summary
 from factorix.application.fleet.progress import (
     FLEET_HAS_PENDING_SQL,
     fleet_sync_progress as _fallback_fleet_sync_progress,
@@ -2084,7 +2085,7 @@ async def get_replica_connection(session: AsyncSession, tenant_id: UUID, connect
 
 def _normalize_health_summary(raw: Any) -> dict[str, Any]:
     parsed = _json_val(raw, {})
-    return parsed if isinstance(parsed, dict) else {}
+    return public_summary(parsed) if isinstance(parsed, dict) else {}
 
 
 async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, Any]:

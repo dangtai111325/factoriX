@@ -1,4 +1,4 @@
-import { deliveryLabel, displayState, fleetDisplayNames, fleetSampleAges, stamp } from './edgePresentation';
+import { deliveryLabel, displayState, fleetDisplayNames, fleetSampleAges, historyApplied, stamp } from './edgePresentation';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
@@ -230,6 +230,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     <dt>Delivery</dt><dd>{deliveryLabel(edge)}</dd>
                     <dt>Last seen</dt><dd>{stamp(edge.last_seen_at)}</dd>
                     <dt>Latest visible sample</dt><dd>{sampleAges.get(edge.id)}</dd>
+                    <dt>Last history write</dt><dd>{historyApplied(edge)}</dd>
                     <dt>Last sync</dt><dd>{stamp(edge.last_successful_sync_at)}</dd>
                   </dl>
                 </Link>
@@ -247,7 +248,7 @@ export const EdgeInstancesPage: React.FC = () => {
                   <th className="px-4 py-3">Link</th>
                   <th className="px-4 py-3">Health</th>
                   <th className="px-4 py-3">Delivery</th>
-                  <th className="px-4 py-3">Last seen / Latest visible sample</th>
+                  <th className="px-4 py-3">Edge activity</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF2F7]">
@@ -273,8 +274,9 @@ export const EdgeInstancesPage: React.FC = () => {
                       {deliveryLabel(edge)}
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#657794]">
-                      {stamp(edge.last_seen_at)}
-                      <div className="text-fx-body">{sampleAges.get(edge.id)}</div>
+                      <div>Last seen · {stamp(edge.last_seen_at)}</div>
+                      <div className="text-fx-body">Latest visible sample · {sampleAges.get(edge.id)}</div>
+                      <div>Last history write · {historyApplied(edge)}</div>
                     </td>
                   </tr>
                 ))}

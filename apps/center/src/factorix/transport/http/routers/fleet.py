@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -97,7 +98,26 @@ class PolicySaveIn(BaseModel):
     rules: list[dict[str, Any]] = Field(default_factory=list)
 
 
-@router.get("/api/v1/fleet/edges")
+class FleetEdgeView(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    origin_installation_id: str
+    origin_tenant_id: str
+    last_history_applied_at: datetime | None = Field(
+        default=None,
+        description="Verified Center apply time for this Edge's latest replicated history batch, including backfill. "
+                    "Null when no retained and readable receipt confirms the write.",
+    )
+
+
+class FleetEdgePage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    items: list[FleetEdgeView]
+
+
+@router.get("/api/v1/fleet/edges", response_model=FleetEdgePage)
 async def fleet_edges(
     q: str | None = None,
     link_status: str | None = None,
@@ -187,7 +207,7 @@ async def fleet_pairing_code_revoke(
     return await revoke_pairing_code(session, tenant_id=tenant_id, actor_id=actor_id)
 
 
-@router.get("/api/v1/fleet/edges/{edge_id}")
+@router.get("/api/v1/fleet/edges/{edge_id}", response_model=FleetEdgeView)
 async def fleet_edge_detail(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),

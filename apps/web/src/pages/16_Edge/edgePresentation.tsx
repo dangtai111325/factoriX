@@ -54,6 +54,13 @@ export function stamp(value: string | null) {
   return value && Number.isFinite(Date.parse(value)) ? displayTimestamp(value, false) + ' ' + displayTimeZone() : 'Not reported';
 }
 
+export function historyApplied(edge: FleetEdgeItem) {
+  if (isRevoked(edge)) return 'Unavailable';
+  const value = edge.last_history_applied_at;
+  return value && Number.isFinite(Date.parse(value))
+    ? displayTimestamp(value, true) + ' ' + displayTimeZone() : 'Not confirmed';
+}
+
 export function age(value: string | null, now: number) {
   const delta = value ? (now - Date.parse(value)) / 1000 : NaN;
   if (!Number.isFinite(delta)) return 'Not reported';
@@ -103,7 +110,7 @@ export function EdgeReadings({ edge, states, ready, now = serverNowMs() }: {
 }) {
   if (isRevoked(edge)) return <p>Trust revoked. Live and replicated data are unavailable.</p>;
   const signals = signalSnapshot(edge, states, now);
-  return <dl className="mt-3 grid gap-2 text-[12px] text-fx-muted sm:grid-cols-3">
+  return <dl className="mt-3 grid gap-2 text-[12px] text-fx-muted sm:grid-cols-2 xl:grid-cols-4">
     <div><dt className="font-semibold text-fx-ink">Heartbeat</dt>
       <dd>{age(edge.last_seen_at, now)}</dd>
       <dd>{stamp(edge.last_seen_at)}</dd>
@@ -117,7 +124,11 @@ export function EdgeReadings({ edge, states, ready, now = serverNowMs() }: {
     </div>
     <div><dt className="font-semibold text-fx-ink">Last successful sync</dt>
       <dd>{stamp(edge.last_successful_sync_at)}</dd>
-      <dd>May include catalog updates. History writes are not reported here.</dd>
+      <dd>May include catalog updates.</dd>
+    </div>
+    <div><dt className="font-semibold text-fx-ink">Last history write</dt>
+      <dd>{historyApplied(edge)}</dd>
+      <dd>Center apply time for this Edge, including backfill.</dd>
     </div>
   </dl>;
 }

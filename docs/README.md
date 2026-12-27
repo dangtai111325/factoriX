@@ -2485,6 +2485,23 @@ vars `FACTORIX_RABBITMQ_LIVE_QUEUE`, `..._BINDING_PATTERN`, `..._LIVE_BINDING_PA
 
 ### Pairing, Trust & Fleet Contract (Phase 2)
 
+#### Reading an Edge card on Center
+
+**Last seen** is the heartbeat. **Latest visible sample** describes live signal freshness.
+**Last sync** can include catalog work. **Last history write** is the Center apply timestamp
+assigned to the latest confirmed replicated history batch for this Edge, in the profile time zone.
+Backfill counts even when the samples are old. A write says nothing about completeness,
+the age of the newest observation or the current availability of the time-series database.
+
+The list and detail GET routes under `/api/v1/fleet/edges` return `last_history_applied_at`
+as an ISO timestamp or null. Center stores one private receipt reference per Edge with the
+existing materializer transaction. It verifies the retained APPLIED receipt, TDengine acknowledgement,
+journal row, mapping, source epoch, stream generation and current read scope. A model field
+recording requires access to that field. A checkpoint alone cannot establish a write.
+**Not confirmed** includes upgrades awaiting a fresh batch, ambiguous generations,
+missing evidence and lost read access. The card never falls back to an earlier accessible
+sample when the latest batch's evidence is unavailable. Revoked peers show no write time.
+
 #### Tables (`0017_fleet_trust_and_pairing`)
 - `fleet_installations`: unique `(tenant_id, origin_installation_id)`; distinct `id` vs `origin_installation_id`; tracks `enrollment_state`, `link_status`, `runtime_health`, `sync_state`, `desired_paused`, `desired_policy_revision`, `applied_policy_revision`, `last_seen_at`, `last_successful_sync_at`.
 - `peer_trust`: sensitive table (blocked from `factorix_explorer_ro`); stores SHA-256 `token_hash` on Center (`CENTER_TO_EDGE`) and Fernet-encrypted `encrypted_token` on Edge (`EDGE_TO_CENTER`), enforcing at most one active `EDGE_TO_CENTER` binding via partial unique index.

@@ -2340,12 +2340,16 @@ async def _materialize_peer_rows(
             )
         elif str(inbox_id) in td_succeeded_inbox_ids:
             confirmed.append(item)
+    last_history = {}
     if confirmed:
         await _write_history_batch(session, confirmed, now=now, td_applied=td_client is not None)
         applied += len(confirmed)
         for item in confirmed:
             touched_seqs.setdefault(item["stream_key"], []).append(item["seq"])
             touched_edges.add((item["tid"], item["oiid"]))
+            # All confirmed rows share one apply timestamp. Keep a single
+            # witness per Edge, not an entry for every signal or history row.
+            last_history[(item["tid"], item["oiid"])] = item
 
     # O(1) incremental contiguous_applied checkpoints (EDGE-019)
     for (tid, oiid, skind, sgen), new_seq_list in sorted(touched_seqs.items(), key=lambda x: (str(x[0][0]), str(x[0][1]), x[0][2], str(x[0][3]))):
@@ -2373,14 +2377,26 @@ async def _materialize_peer_rows(
         )
 
     for tid, oiid in sorted(touched_edges, key=lambda x: (str(x[0]), str(x[1]))):
+        witness = last_history.get((tid, oiid))
+        ref = canonical_json({
+            "id": str(witness["row"]["id"]),
+            "generation": str(witness["sgen"]),
+            "mapped": str(witness["mapped_id"]),
+        }) if witness else None
         await execute(
             session,
             """
             UPDATE fleet_installations
-            SET last_successful_sync_at = :now, sync_state = 'UP_TO_DATE', updated_at = :now
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND desired_paused = FALSE
+            SET last_successful_sync_at = CASE WHEN desired_paused THEN last_successful_sync_at ELSE :now END,
+                sync_state = CASE WHEN desired_paused THEN sync_state ELSE 'UP_TO_DATE' END,
+                health_summary_json = CASE WHEN origin_tenant_id=CAST(:otid AS uuid)
+                    THEN jsonb_set(health_summary_json,'{_center_history}',CAST(:ref AS jsonb))
+                    ELSE health_summary_json END,
+                updated_at = :now
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid
+              AND (desired_paused = FALSE OR origin_tenant_id=CAST(:otid AS uuid))
             """,
-            {"now": now, "tid": tid, "oiid": oiid},
+            {"now": now, "tid": tid, "oiid": oiid, "otid": witness["otid"] if witness else None, "ref": ref},
         )
 
     # Central Managed Recording hook (EDGE-014, R20): ONLY trigger from confirmed live streams when Edge is ONLINE,

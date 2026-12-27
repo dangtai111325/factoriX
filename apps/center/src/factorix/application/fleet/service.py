@@ -24,6 +24,7 @@ from factorix.application.fleet.endpoint_policy import (
     resolve_and_check_target,
     validate_peer_https_url,
 )
+from factorix.application.fleet.history import attach_history, public_summary
 from factorix.application.fleet.progress import (
     FLEET_HAS_PENDING_SQL,
     fleet_sync_progress as _fleet_sync_progress,
@@ -779,6 +780,7 @@ async def handle_pair_register(session: AsyncSession, body: dict[str, Any]) -> d
             SET label = :label, peer_endpoint = :edge_endpoint, tls_fingerprint = :edge_fp,
                 software_version = :sw, protocol_min = :pmin, protocol_max = :pmax,
                 enrollment_state = 'REGISTERED', link_status = 'PAIRING',
+                health_summary_json = health_summary_json - '_center_history',
                 revoked_at = NULL, version = version + 1, updated_at = :now
             WHERE id = :fleet_id
             """,
@@ -1177,7 +1179,8 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "applied_policy_revision": int(row["applied_policy_revision"]),
         "last_seen_at": row.get("last_seen_at"),
         "last_successful_sync_at": row.get("last_successful_sync_at"),
-        "health_summary": dict(row.get("health_summary_json") or {}),
+        "last_history_applied_at": None,
+        "health_summary": public_summary(row.get("health_summary_json") or {}),
         "version": int(row["version"]),
         "mount_status": effective_mount_status(row.get("mount_status") or "UNBOUND", root_id=row.get("origin_root_id"),
             root_exists=row.get("origin_root_center_id"), parent_id=row.get("center_parent_id"),
@@ -1261,6 +1264,7 @@ async def list_fleet_edges(
 
     total_filtered = len(items)
     sliced = items[page_offset : page_offset + page_limit]
+    await attach_history(session, tenant_id, sliced, rows)
     return {"items": sliced, "total": total_filtered, "limit": page_limit, "offset": page_offset, "summary": summary}
 
 
@@ -1293,7 +1297,9 @@ async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UU
     )
     if row is None:
         raise AppError(404, "NOT_FOUND", "Edge installation not found.")
-    return _serialize_fleet_row(row)
+    item = _serialize_fleet_row(row)
+    await attach_history(session, tenant_id, [item], [row])
+    return item
 
 
 async def patch_fleet_edge(
@@ -1680,7 +1686,8 @@ async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id:
         session,
         """
         UPDATE fleet_installations
-        SET enrollment_state = 'REVOKED', link_status = 'REVOKED', revoked_at = :now, version = version + 1, updated_at = :now
+        SET enrollment_state = 'REVOKED', link_status = 'REVOKED', revoked_at = :now, version = version + 1, updated_at = :now,
+            health_summary_json = health_summary_json - '_center_history'
         WHERE id = :fid AND tenant_id = :tid
         """,
         {"fid": fleet_id, "tid": tenant_id, "now": now},
@@ -1894,7 +1901,12 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
             link_status = 'ONLINE',
             runtime_health = :rh,
             software_version = COALESCE(CAST(:version AS text), software_version),
-            health_summary_json = CAST(:summary AS jsonb),
+            -- Preserve the Center-owned pointer in the same row update, even if a
+            -- history batch committed after the heartbeat started.
+            health_summary_json = CAST(:summary AS jsonb) ||
+                CASE WHEN health_summary_json ? '_center_history'
+                     THEN jsonb_build_object('_center_history', health_summary_json->'_center_history')
+                     ELSE '{}'::jsonb END,
             updated_at = :now
         WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
         RETURNING desired_paused, desired_policy_revision, applied_policy_revision,
