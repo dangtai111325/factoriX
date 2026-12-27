@@ -5,6 +5,7 @@ import {
   allowedChildTypes,
   buildAttributesPayload,
   confirmedMove,
+  undoResourceMove,
   confirmResourceCreation,
   formatAttributeValue,
   incomingReferences,
@@ -235,4 +236,35 @@ test('confirmed site survives a failed scope reload without offering another cre
   assert.deepEqual(await confirmResourceCreation(site), { id: 'site-root', reloadFailed: false });
   await assert.rejects(() => confirmResourceCreation(null), /Reload the model/);
   await assert.rejects(() => confirmResourceCreation({ id: '  ' }), /Reload the model/);
+});
+
+test('Undo checks parent and version, and never retries against a newer revision', async () => {
+  const moved = node('M', 'B', { attributes: { version: '8' } });
+  let current = { id: 'M', parent_id: 'B', version: 8 };
+  const read = async () => current;
+  let writes = 0;
+  const move = async (resource: ResourceNode, parent: string) => {
+    writes++;
+    if (Number(resource.attributes?.version) !== current.version) return { success: false, error: 'Conflict' };
+    current = { ...current, parent_id: parent, version: current.version + 1 };
+    return { success: true };
+  };
+  for (const changed of [{ parent_id: 'C', version: 8 }, { parent_id: 'B', version: 9 }]) {
+    current = { id: 'M', ...changed };
+    const result = await undoResourceMove(moved, 'A', read, move);
+    assert.equal(result.success, false);
+    assert.match(result.error!, /changed/);
+    assert.equal(writes, 0);
+  }
+  current = { id: 'M', parent_id: 'B', version: 8 };
+  const race = await undoResourceMove(moved, 'A', read, (resource, parent) => {
+    current = { id: 'M', parent_id: 'C', version: 9 };
+    return move(resource, parent);
+  });
+  assert.deepEqual(race, { success: false, error: 'Conflict' });
+  assert.equal(writes, 1);
+  assert.equal(current.parent_id, 'C');
+  current = { id: 'M', parent_id: 'B', version: 8 };
+  assert.equal((await undoResourceMove(moved, 'A', read, move)).success, true);
+  assert.deepEqual(current, { id: 'M', parent_id: 'A', version: 9 });
 });

@@ -559,6 +559,22 @@ export function confirmedMove(
   return { ...resource, parentId, attributes: { ...resource.attributes, version: String(receipt.version) } }
 }
 
+/** An undo is conditional on the original move, never a fresh move using someone else's revision. */
+export async function undoResourceMove(
+  moved: ResourceNode,
+  previousParent: string,
+  read: (id: string) => Promise<{ id: string; parent_id: string | null; version: number }>,
+  move: (node: ResourceNode, parentId: string) => Promise<{ success: boolean; error?: string }>,
+): Promise<{ success: boolean; error?: string }> {
+  const current = await read(moved.id)
+  if (!current || current.id !== moved.id || current.parent_id !== moved.parentId
+    || current.version !== Number(moved.attributes?.version)) {
+    return { success: false, error: 'The resource changed after the move. Review its current location before moving it again.' }
+  }
+  // The server checks this same receipt version under the hierarchy lock if an edit races the read.
+  return move(moved, previousParent)
+}
+
 /** Only an unconfirmed POST belongs in the creation dialog's error state. Reload is a read. */
 export async function confirmResourceCreation(
   receipt: { id: string } | null,

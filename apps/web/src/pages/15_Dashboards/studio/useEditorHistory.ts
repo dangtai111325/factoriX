@@ -89,3 +89,15 @@ export function useEditorHistory(initial: Omit<EditorSnapshot, 'id'>) {
     [state, savedId, apply, undo, redo, reset, beginSave, markSaved],
   );
 }
+
+/** Keep edits made while the request is in flight, including on a rejected or conflicting write. */
+export async function saveSnapshot<T>(
+  history: Pick<ReturnType<typeof useEditorHistory>, 'present' | 'beginSave' | 'markSaved'>,
+  write: (snapshot: EditorSnapshot) => Promise<T>,
+): Promise<T> {
+  const snapshot = history.present;
+  history.beginSave();
+  const saved = await write(snapshot);
+  history.markSaved(snapshot.id);
+  return saved;
+}

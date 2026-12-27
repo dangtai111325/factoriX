@@ -67,6 +67,7 @@ import {
   ancestorPath,
   buildResourceTree,
   confirmedMove,
+  undoResourceMove,
   childrenOf,
   filterResourcesWithAncestors,
   hasChildren,
@@ -812,11 +813,20 @@ export const FactoryStructurePage: React.FC = () => {
         ? {
             label: 'Undo',
             run: async () => {
-              const undo = await moveTo(undoTarget, oldParentId);
+              const undo = await undoResourceMove(
+                undoTarget,
+                oldParentId,
+                (id) => api<{ id: string; parent_id: string | null; version: number }>(
+                  `/api/v1/resources/${encodeURIComponent(id)}`, { cache: 'no-store' },
+                ),
+                moveTo,
+              ).catch((error) => ({ success: false, error: translateApiError(error) }));
               if (undo.success) {
                 showToast({ message: `Moved "${moved.name}" back`, tone: 'info' });
               } else {
+                expectRef.current = null;
                 showToast({ message: `Undo failed: ${undo.error || 'Move failed'}`, tone: 'error' });
+                await safeRefresh();
               }
             },
           }

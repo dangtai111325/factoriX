@@ -118,7 +118,7 @@ import { useSourceNavigation } from '../../../features/dashboard/components/Sour
 import { FirstWidget } from './StudioPrompts';
 import { DataPanel, LayersPanel, SettingsPanel, ShapesPanel, SymbolsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
 import { ConflictDialog, CustomSymbolDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
-import { useEditorHistory } from './useEditorHistory';
+import { saveSnapshot, useEditorHistory } from './useEditorHistory';
 
 // ------------------------------------------------------------------ page (load + guards)
 
@@ -564,25 +564,24 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         show({ message: `The dashboard is larger than ${(byteLimit / 1e6).toFixed(1)} MB (images count). Remove an image or widgets.`, tone: 'error' });
         return null;
       }
-      const snap = history.present;
-      history.beginSave();
       savingRef.current = true;
       setSaving(true);
       try {
-        const res = await patchDashboard(dashboardId, {
+        const res = await saveSnapshot(history, (snap) => patchDashboard(dashboardId, {
           version: opts.versionOverride ?? meta.version,
           name: snap.name.trim(),
           description: snap.description,
           document: snap.document,
-        });
+        }));
         setMeta(metaOf(res));
-        history.markSaved(snap.id);
         if (!opts.quiet) show({ message: 'Draft saved.', tone: 'success', durationMs: 2500 });
         return res;
       } catch (e) {
         const info = errorInfo(e);
-        if (info.status === 409 && info.code !== 'ARCHIVED') setConflict(true);
-        else if (info.status === 422 && info.issues.length) {
+        if (info.status === 409 && info.code === 'RESOURCE_VERSION_CONFLICT') {
+          setPublishOpen(false);
+          setConflict(true);
+        } else if (info.status === 422 && info.issues.length) {
           validationRequest.current?.abort();
           setValidation({ open: true, loading: false, error: null, issues: info.issues });
           show({ message: 'The draft was not saved: fix the issues listed.', tone: 'error' });
