@@ -1,5 +1,6 @@
 """No network, collector or production data required."""
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -78,7 +79,9 @@ async def test_diagnostics_allowlist_and_admin_audit(monkeypatch):
     source["peer_total"] = 102
     source["integration"]["outputs"] *= 203
     source["integration"]["channels"].append({"channel": secret, "category": secret})
-    bundle = routes._bundle(source, uuid4())
+    download = await routes.diagnostics(routes.Window(minutes=15), principal, object())
+    assert download.status_code == 200
+    bundle = json.loads(download.body)
     assert secret not in repr(bundle)
     assert bundle["outputs_truncated"] and len(bundle["outputs"]) == 200
     for group, expected in {"connections": (1, 201), "peers": (1, 102), "channels": (1, 2), "outputs": (200, 203)}.items():
