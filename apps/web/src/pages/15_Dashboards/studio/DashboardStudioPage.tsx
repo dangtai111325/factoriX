@@ -689,7 +689,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     const owner = widget || object;
     if (!owner) return null;
     const title = widget ? widget.title || defs.get(widget.type)?.label || widget.type : object?.label || object?.kind || id;
-    return bindingId ? title + ' — ' + issueSourceLabel(owner.bindings, bindingId, catalog) : title;
+    return { title, source: bindingId ? issueSourceLabel(owner.bindings, bindingId, catalog) : null };
   }, [doc.widgets, doc.objects, defs, catalog]);
 
   // ---------------------------------------------------------------- more actions

@@ -140,12 +140,17 @@ export function issueSourceLabel(
   const token = source.kind === 'signal' ? source.signal_id
     : source.kind === 'model_field' ? `mod:${source.model_id}:${source.field_path}` : '';
   const item = catalog.byToken.get(token);
-  const resource = item?.resource_id ? catalog.resourcesById.get(item.resource_id) : undefined;
+  // A model can combine inputs from several sites. Its picker group is not field provenance.
+  const resource = source.kind === 'signal' && item?.resource_id
+    ? catalog.resourcesById.get(item.resource_id) : undefined;
   const origin = item?.origin_label || item?.provenance?.origin_label || resource?.origin_label;
   const field = source.kind === 'model_field' ? source.field_path
     : source.kind === 'signal_key' ? source.variable + ' / ' + source.key
     : source.kind === 'role' ? source.role
     : item?.key || (label ? null : source.signal_id);
-  const details = [origin, ...resourcePath(resource, catalog.resourcesById), resource?.name, item?.model_name, label, item?.label, field];
+  const composite = item?.model_name && field ? item.model_name + ' · ' + field : undefined;
+  const details = source.kind === 'model_field'
+    ? [origin, label === composite ? null : label, item?.model_name, field]
+    : [origin, ...resourcePath(resource, catalog.resourcesById), resource?.name, label, item?.label, field];
   return ['Source ' + (index + 1), ...new Set(details.filter(Boolean))].join(' · ');
 }

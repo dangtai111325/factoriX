@@ -291,3 +291,22 @@ test('validation keeps six warning links distinct across three charts and four m
     'Source 1 · Edge Beta · Output · pressure', 'Source 2 · Edge Alpha · Output · flow',
   ]);
 });
+
+test('Studio never assigns an equipment group to an independent model field or repeats its path', () => {
+  const model = 'Line summary · Combined';
+  const title = model + ' · output.rate';
+  const value = item({
+    kind: 'model_field', token: 'mod:m:output.rate', model_id: 'm', model_name: model, field_path: 'output.rate',
+    label: title, key: 'output.rate', resource_id: 'meter',
+  });
+  const resource = { id: 'meter', name: 'Meter', parent_id: null, path: ['Area'], code: 'M', type_key: 'unit', origin_label: 'Unrelated site' };
+  const catalog = { byToken: new Map([[value.token, value]]), resourcesById: new Map([[resource.id, resource]]) };
+  const binding = { id: 'slot', source: value.source!, label: 'Throughput', unit: null, color: null, scale: 1, offset: 0 };
+  assert.equal(issueSourceLabel([binding], 'slot', catalog), 'Source 1 · Throughput · ' + title);
+  value.provenance = { origin_label: 'Known site' };
+  assert.equal(issueSourceLabel([{ ...binding, label: title }], 'slot', catalog), 'Source 1 · Known site · ' + title);
+  const sensor = item({ kind: 'signal', token: 'rate', resource_id: 'meter', key: 'rate' });
+  catalog.byToken.set(sensor.token, sensor);
+  assert.equal(issueSourceLabel([{ ...binding, source: sensor.source! }], 'slot', catalog),
+    'Source 1 · Unrelated site · Area · Meter · Throughput · rate');
+});

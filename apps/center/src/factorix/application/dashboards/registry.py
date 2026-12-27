@@ -243,7 +243,7 @@ def _ref(key: str, label: str, kind: str, group: str = "data", **kw: Any) -> Opt
 
 _VALUE_MODES = ("latest", "min", "max", "avg", "sum", "count", "delta", "first")
 _HISTORY_MODE = _enum("history_mode", "History mode", ("operational", "recorded"), "operational", "data",
-                      help="operational = every acquired sample; recorded = rows of a managed recording.")
+                      help="Operational shows available samples. Recorded uses the history saved by your recording policy.")
 _MAX_POINTS = _int("max_points", "Max points", DEFAULT_MAX_POINTS, 100, MAX_POINTS, "data")
 _FONT_SIZES = ("sm", "md", "lg", "xl")
 

@@ -17,10 +17,12 @@ import { ValidationSummary } from './ValidationSummary';
 
 // ------------------------------------------------------------------ issues list
 
+type IssueLocation = (id: string, bindingId?: string) => { title: string; source: string | null } | null;
+
 export const IssueList: React.FC<{
   doc: DashboardDocument;
   issues: ValidationIssue[];
-  widgetTitle: (id: string, bindingId?: string) => string | null;
+  widgetTitle: IssueLocation;
   onPick?: (issue: ValidationIssue) => void;
 }> = ({ doc, issues, widgetTitle, onPick }) => {
   const errors = issues.filter((i) => i.severity === 'error');
@@ -35,20 +37,20 @@ export const IssueList: React.FC<{
       </p>
       <ul className="space-y-1 max-h-[50vh] overflow-y-auto">
         {[...errors, ...warnings].map((i, k) => {
-          const title = i.widget_id ? widgetTitle(i.widget_id, i.binding_id) : null;
+          const location = i.widget_id ? widgetTitle(i.widget_id, i.binding_id) : null;
           const body = (
             <>
               {i.severity === 'error' ? <CircleAlert className="w-4 h-4 text-red-600 shrink-0 mt-px" aria-hidden="true" /> : <TriangleAlert className="w-4 h-4 text-amber-600 shrink-0 mt-px" aria-hidden="true" />}
-              <span className="min-w-0">
-                {i.widget_id && <span className="block text-[11px] font-semibold text-[#111B37] [overflow-wrap:anywhere]">{title || i.widget_id}</span>}
-                <span className="block text-[12px] text-[#334568]">{i.message}</span>
-                <span className="block text-[10px] font-mono text-[#94A3B8]">{i.code}</span>
+              <span className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                {i.widget_id && <span className="block text-[13px] font-semibold text-[#111B37]">{location?.title || i.widget_id}</span>}
+                {location?.source && <span className="block text-[12px] font-medium text-[#334568]">{location.source}</span>}
+                <span className="block text-[12px] text-[#475569]" title={i.code}>{i.message}</span>
               </span>
             </>
           );
           return (
             <li key={`${i.code}-${i.widget_id || ''}-${i.binding_id || ''}-${k}`}>
-              {onPick && i.widget_id && title !== null ? (
+              {onPick && i.widget_id && location !== null ? (
                 <button type="button" onClick={() => onPick(i)} className="w-full flex items-start gap-2 p-2 rounded-lg border border-[#E3EAF3] text-left hover:bg-[#F9FAFD] hover:border-[#CBD5E1]" title={i.binding_id ? 'Show this data source' : 'Select this item'}>
                   {body}
                 </button>
@@ -69,7 +71,7 @@ export const ValidateDialog: React.FC<{
   loading: boolean;
   error: string | null;
   issues: ValidationIssue[];
-  widgetTitle: (id: string, bindingId?: string) => string | null;
+  widgetTitle: IssueLocation;
   onPick: (i: ValidationIssue) => void;
   onClose: () => void;
   onRerun: () => void;
@@ -78,7 +80,7 @@ export const ValidateDialog: React.FC<{
     open={open}
     onClose={onClose}
     title="Validation"
-    subtitle="Checks draft structure, limits and configured source bindings, including unsaved changes."
+    subtitle="Checks the layout and data sources, including unsaved changes. Select an issue to see where it occurs."
     width="md"
     footer={
       <>
@@ -104,7 +106,7 @@ export const PublishDialog: React.FC<{
   issues: ValidationIssue[];
   isEmpty: boolean;
   nextRevision: number;
-  widgetTitle: (id: string, bindingId?: string) => string | null;
+  widgetTitle: IssueLocation;
   onPick: (i: ValidationIssue) => void;
   onClose: () => void;
   onPublish: (note: string) => Promise<void>;

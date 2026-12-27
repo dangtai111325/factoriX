@@ -128,3 +128,11 @@ Choose four sectors with zero east and counterclockwise rotation. Enter edges `0
 ### Regression check
 
 Use three samples at 0, 60 and 120 seconds. Stop the displayed interval at 180 seconds. With a quality gap from 20 to 60 seconds, verify that no state bar crosses the gap. With no quality information, all three observations should be dots. Supply complete GOOD quality coverage and a change at 120 seconds. The earlier state should end there and the new state should be a dot. A sample exactly at 180 seconds belongs to the following range. Truncate the response and confirm that no estimated duration appears.
+
+## Finding a data source from a warning
+
+Choose **Validate** to check the current layout and data sources without saving the draft.
+Each warning lists the panel, the source position in that panel and the field it reads.
+Select a warning to open the matching source. Check the model name and field path before changing a recording policy.
+A model can combine inputs from several sites. Its position in the equipment tree alone does not identify where a field originated.
+When the catalog supplies a site for that field, the warning includes it.
