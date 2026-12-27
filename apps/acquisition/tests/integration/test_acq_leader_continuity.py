@@ -151,3 +151,21 @@ async def test_takeover_requires_uninterrupted_session_and_exact_lock(loss):
             await asyncio.gather(candidate, return_exceptions=True)
         await first.release()
         await second.release()
+
+
+@pytest.mark.asyncio
+async def test_always_guard_waits_for_first_grant_and_reconnect_but_not_ordinary_probes():
+    lock = PgLeaderLock(_test_dsn(), uuid4().int & ((1 << 62) - 1), takeover_policy="always", takeover_delay_s=0.2)
+    loop = asyncio.get_running_loop()
+    try:
+        async with asyncio.timeout(5):
+            for _ in range(2):
+                started = loop.time()
+                assert await lock.probe()
+                assert loop.time() - started >= lock.takeover_delay_s
+                conn = lock._conn
+                assert await lock.probe() and lock._conn is conn
+                conn.terminate()
+                assert not await lock.probe()
+    finally:
+        await lock.release()

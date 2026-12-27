@@ -150,6 +150,11 @@ async def build_and_run() -> None:
     lock_key = _env_int("FACTORIX_ACQUISITION_LOCK_KEY", DEFAULT_LOCK_KEY)
 
     asyncpg_dsn = to_asyncpg_dsn(dsn)
+    # Validate the optional HA policy before opening the pool, broker or spool.
+    leader_lock = PgLeaderLock(
+        asyncpg_dsn, lock_key=lock_key, takeover_delay_s=_takeover_delay_s(),
+        takeover_policy=os.environ.get("FACTORIX_ACQUISITION_TAKEOVER_POLICY", "contended").strip().lower(),
+    )
     # Lazy pool: a cold start with PostgreSQL down must still run the
     # bounded leader probes. No OT job starts before the lock is acquired.
     pool = await asyncpg.create_pool(asyncpg_dsn, min_size=0, max_size=8, timeout=5.0)
@@ -168,7 +173,6 @@ async def build_and_run() -> None:
     secrets = PgSecretStore(data_key, pool)
     config_provider = ConfigProvider(pool, secrets, LkgSnapshotStore(lkg_path))
     control_plane = PgControlPlane(pool, instance_id=instance_id)
-    leader_lock = PgLeaderLock(asyncpg_dsn, lock_key=lock_key, takeover_delay_s=_takeover_delay_s())
     notify_listener = PgNotifyListener(asyncpg_dsn)
 
     runtime = AcquisitionRuntime(

@@ -538,9 +538,15 @@ class PgLeaderLock:
         self, dsn: str, lock_key: int = DEFAULT_LOCK_KEY, *,
         grace_probes: int = LEADER_GRACE_PROBES,
         takeover_delay_s: float = LEADER_TAKEOVER_DELAY_S,
+        takeover_policy: str = "contended",
     ) -> None:
         if not 0 <= takeover_delay_s <= 60:
             raise ValueError("Acquisition takeover delay must be between 0 and 60 seconds.")
+        if takeover_policy not in {"contended", "always"}:
+            raise ValueError("Acquisition takeover policy must be contended or always.")
+        if takeover_policy == "always" and (grace_probes or not takeover_delay_s):
+            raise ValueError("Always guarding acquisition requires a positive delay and no grace probes.")
+        self.takeover_policy = takeover_policy
         self.takeover_delay_s = takeover_delay_s
         self._observed_busy = False
         self._checking_takeover = False
@@ -586,7 +592,7 @@ class PgLeaderLock:
         self.session_lost.clear()
         try:
             if self.takeover_delay_s:
-                logger.info("Acquisition standby holding candidate lock for %s s", self.takeover_delay_s)
+                logger.info("Acquisition holding candidate lock for %s s", self.takeover_delay_s)
                 try:
                     async with asyncio.timeout(self.takeover_delay_s):
                         await self.session_lost.wait()
@@ -613,11 +619,11 @@ class PgLeaderLock:
         conn = self._conn
         acquired = await conn.fetchval("SELECT pg_try_advisory_lock($1)", self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S)
         if not acquired:
-            # Only actual contention triggers the delay. Keep this evidence
+            # The default guard applies after actual contention. Keep this evidence
             # across failed probes and standby reconnects until promotion.
             self._observed_busy = True
             return False
-        if self._observed_busy:
+        if self._observed_busy or self.takeover_policy == "always":
             if not await self._confirm_takeover(conn):
                 return False
             self._observed_busy = False

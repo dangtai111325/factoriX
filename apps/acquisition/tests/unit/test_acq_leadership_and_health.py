@@ -448,3 +448,13 @@ async def test_cancelled_takeover_discards_candidate_session_and_keeps_contentio
         assert len(sessions) == 2
     finally:
         await lock.release()
+
+
+@pytest.mark.parametrize("options", [
+    {"takeover_policy": "invalid"},
+    {"takeover_policy": "always", "takeover_delay_s": 0},
+    {"takeover_policy": "always", "grace_probes": 1},
+])
+def test_unsafe_ha_settings_are_rejected(options):
+    with pytest.raises(ValueError):
+        cp.PgLeaderLock("postgresql://x/y", **options)
