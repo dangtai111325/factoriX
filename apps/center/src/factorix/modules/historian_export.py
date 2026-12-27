@@ -231,8 +231,8 @@ async def stage_download(session: AsyncSession, tenant: UUID, job: UUID, size: i
             WHERE tenant_id=:tid AND id=:job AND status IN ('COMPLETED','READY')
               AND (expires_at IS NULL OR expires_at > now()) AND octet_length(csv_text)=:size
         )
-        SELECT substring(data FROM pos FOR :chunk) FROM artifact
-        CROSS JOIN LATERAL generate_series(1, octet_length(data), :chunk) AS seq(pos)
+        SELECT substring(data FROM pos FOR CAST(:chunk AS integer)) FROM artifact
+        CROSS JOIN LATERAL generate_series(1, octet_length(data), CAST(:chunk AS integer)) AS seq(pos)
         ORDER BY pos
     """).execution_options(yield_per=2), {"tid": tenant, "job": job, "chunk": CHUNK_BYTES, "size": size})
     result = None
