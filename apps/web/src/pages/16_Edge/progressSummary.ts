@@ -5,10 +5,13 @@ type QueueEntry = SyncProgressResponse['stream_counts'][number];
 type Checkpoint = SyncProgressResponse['checkpoints'][number];
 
 export function syncStateLabel(edge: Pick<FleetEdgeItem, 'sync_state' | 'sync_progress' | 'link_status'>) {
-  // The heartbeat contract permits UP_TO_DATE with a small, healthy live queue.
+  // Older peers can report UP_TO_DATE while a live batch is still in flight.
+  if (edge.link_status === 'ONLINE' && edge.sync_progress === 'TRANSMITTING'
+      && (edge.sync_state === 'CATCHING_UP' || edge.sync_state === 'UP_TO_DATE')) {
+    return 'Transmitting';
+  }
   if (edge.sync_state !== 'UP_TO_DATE') return edge.sync_state;
   if (edge.link_status !== 'ONLINE') return 'Unknown';
-  if (edge.sync_progress === 'TRANSMITTING') return 'Transmitting';
   return edge.sync_progress === 'EMPTY' ? 'No pending sends' : 'Unknown';
 }
 

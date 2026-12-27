@@ -40,6 +40,11 @@ test('Coverage resumes after a break and is never subtracted to produce backlog'
 test('A transmitting peer need not be empty, even if its heartbeat says UP_TO_DATE', () => {
   const base = { sync_state: 'UP_TO_DATE', link_status: 'ONLINE' } as const;
   assert.equal(syncStateLabel({ ...base, sync_progress: 'TRANSMITTING' }), 'Transmitting');
+  const active = { ...base, sync_state: 'CATCHING_UP', sync_progress: 'TRANSMITTING' } as const;
+  assert.equal(syncStateLabel(active), 'Transmitting');
+  assert.equal(syncStateLabel({ ...active, link_status: 'OFFLINE' }), 'CATCHING_UP');
+  assert.equal(syncStateLabel({ ...active, sync_state: 'PAUSED' }), 'PAUSED');
+  assert.equal(syncStateLabel({ ...active, sync_progress: 'EMPTY' }), 'CATCHING_UP');
   assert.equal(syncStateLabel({ ...base, sync_progress: 'EMPTY' }), 'No pending sends');
   assert.equal(syncStateLabel({ ...base, link_status: 'OFFLINE', sync_progress: 'EMPTY' }), 'Unknown');
   assert.equal(syncStateLabel({ ...base, sync_state: 'PAUSED' }), 'PAUSED');
