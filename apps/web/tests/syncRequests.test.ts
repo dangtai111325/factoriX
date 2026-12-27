@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import { backfillIntent, backfillQuery, backfillResult, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
 import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
 
 const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
@@ -115,4 +115,16 @@ test('Run Sync Now waits for a successful read and stays disabled while an actio
   assert.equal(canRunSync(ready, false, true, null), false);
   assert.equal(canRunSync(ready, false, false, 'Timeout'), false);
   assert.equal(canRunSync(ready, false, false, null), true);
+});
+
+
+test('a completed scan distinguishes no readings, missing counts and queued rows', () => {
+  const result = (known_count: number | null, produced_count = 0) => backfillResult({ known_count, produced_count });
+  assert.equal(result(0).label, 'No source rows found');
+  assert.equal(result(0).queued, false);
+  assert.match(result(0).hint, /time range/);
+  assert.equal(result(null).label, 'No rows queued');
+  assert.equal(result(5).label, 'No rows queued');
+  assert.equal(result(5, 3).label, 'Scan complete');
+  assert.equal(result(null, 1).queued, true);
 });

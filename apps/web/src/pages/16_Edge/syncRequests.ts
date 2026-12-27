@@ -1,4 +1,4 @@
-import type { ReplicationGapPage, SyncStatusResponse } from '../../features/edge';
+import type { BackfillJobItem, ReplicationGapPage, SyncStatusResponse } from '../../features/edge';
 
 export type SyncTab = 'policies' | 'progress' | 'backfill' | 'health';
 
@@ -29,6 +29,14 @@ export function gapCount(page: ReplicationGapPage, offset: number): string {
   const range = count ? `${offset + 1}–${offset + count}` : '0';
   const open = page.unresolved == null ? '' : ` · ${page.unresolved} unresolved`;
   return `${range} of ${page.total} groups${open}`;
+}
+
+export function backfillResult(job: Pick<BackfillJobItem, 'known_count' | 'produced_count'>) {
+  if (job.produced_count > 0) return { queued: true, label: 'Scan complete', hint: '' };
+  if (job.known_count === 0) {
+    return { queued: false, label: 'No source rows found', hint: 'Check the time range and how long the Edge keeps readings.' };
+  }
+  return { queued: false, label: 'No rows queued', hint: 'Check the selected sources and the history mode.' };
 }
 
 export function canCancelBackfill(status: string): boolean {

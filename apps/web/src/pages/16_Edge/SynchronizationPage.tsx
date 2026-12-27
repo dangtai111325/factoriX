@@ -1,5 +1,5 @@
 import { useReplicationAccess } from './useReplicationAccess';
-import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
+import { backfillIntent, backfillQuery, backfillResult, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
 import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -45,6 +45,17 @@ import { ReplicationProgress } from './ReplicationProgress';
 import { syncStateLabel } from './progressSummary';
 import { sourceMatches } from './syncCatalog';
 import { backfillSelector, listBackfillSources, sourceKey, sourceKinds, sourceLabels, type BackfillMode, type SourceOption, type SourceScope } from './backfillSources';
+
+function BackfillStatus({ job }: { job: BackfillJobItem }) {
+  if (job.status !== 'COMPLETE') {
+    return <Badge variant={job.status === 'FAILED' ? 'error' : 'info'}>{job.status}</Badge>;
+  }
+  const result = backfillResult(job);
+  return <>
+    <Badge variant={result.queued ? 'info' : 'neutral'}>{result.label}</Badge>
+    {!result.queued && <span className="mt-1 block max-w-64 text-slate-600">{result.hint}</span>}
+  </>;
+}
 
 function localDateTime(time: number) {
   const date = new Date(time);
@@ -759,7 +770,7 @@ export const SynchronizationPage: React.FC = () => {
           <Card className="overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#E3EAF3]">
               <h2 className="text-[15px] font-bold text-[#111B37]">Backfill Jobs</h2>
-              <p className="mt-1 text-xs text-slate-600">Produced counts rows queued by the Edge. Scanned counts source rows examined. Verify stored rows in Historian.</p>
+              <p className="mt-1 text-xs text-slate-600">The Edge queues rows for delivery. After the scan, check Historian for stored readings and Sync Health for unresolved gaps.</p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12px]">
@@ -769,7 +780,7 @@ export const SynchronizationPage: React.FC = () => {
                     <th className="px-4 py-2.5">Mode</th>
                     <th className="px-4 py-2.5">Window</th>
                     <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Produced / Scanned</th>
+                    <th className="px-4 py-2.5">Queued / Scanned</th>
                     <th className="px-4 py-2.5 text-right">Action</th>
                   </tr>
                 </thead>
@@ -784,8 +795,8 @@ export const SynchronizationPage: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-4 py-2.5 font-mono">{j.history_mode}</td>
-                      <td className="px-4 py-2.5">{new Date(j.from_ts).toLocaleString()} {'->'} {new Date(j.to_ts).toLocaleString()}</td>
-                      <td className="px-4 py-2.5"><Badge variant={j.status === 'COMPLETE' ? 'good' : j.status === 'FAILED' ? 'error' : 'info'}>{j.status}</Badge></td>
+                      <td className="px-4 py-2.5">{new Date(j.from_ts).toLocaleString()} {'→'} {new Date(j.to_ts).toLocaleString()}</td>
+                      <td className="px-4 py-2.5"><BackfillStatus job={j} /></td>
                       <td className="px-4 py-2.5 font-mono">{j.produced_count} / {j.known_count ?? '—'}</td>
                       <td className="px-4 py-2.5 text-right">
                         {manageSync && canCancelBackfill(j.status) ? (
