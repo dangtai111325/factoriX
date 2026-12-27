@@ -21,11 +21,11 @@ export function normalizeQuality(value: unknown): QualityCode {
 const qualityPercent = (ratio: number) => displayNumber(ratio, { style: 'percent', maximumFractionDigits: 2 })
 
 /** Reserve 0% and 100% for exact counts, even in very large fleets. */
-export function formatGoodQualityPercent(good: number, active: number): string {
-  if (active <= 0 || good < 0 || good > active) return '—'
-  const ratio = good / active
-  if (good > 0 && ratio < 0.0001) return '<' + qualityPercent(0.0001)
-  if (good < active && ratio > 0.9999) return '>' + qualityPercent(0.9999)
+export function formatQualityPercent(count: number, total: number): string {
+  if (total <= 0 || count < 0 || count > total) return '—'
+  const ratio = count / total
+  if (count > 0 && ratio < 0.0001) return '<' + qualityPercent(0.0001)
+  if (count < total && ratio > 0.9999) return '>' + qualityPercent(0.9999)
   return qualityPercent(ratio)
 }
 

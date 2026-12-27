@@ -26,7 +26,7 @@ import { useInstallation } from '../../features/installation';
 import { api } from '../../api/client';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
 import { serverNowMs } from '../../lib/liveStream';
-import { formatGoodQualityPercent, formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
+import { formatQualityPercent, formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { qualityLine, summarizeQualities, useValuesReady } from './signalSummary';
@@ -818,7 +818,7 @@ export const OverviewPage: React.FC = () => {
                         ? 'No connection to appliance'
                         : qualityCounts.active === 0 || incompleteReads
                           ? signalLine.text
-                          : `${formatGoodQualityPercent(qualityCounts.good, qualityCounts.active)} good quality${
+                          : `${formatQualityPercent(qualityCounts.good, qualityCounts.active)} of active signals are good${
                               qualityCounts.paused ? ` · ${qualityCounts.paused} paused` : ''
                             }${qualityCounts.disabled ? ` · ${qualityCounts.disabled} disabled` : ''}`}
                 </span>
@@ -983,7 +983,7 @@ export const OverviewPage: React.FC = () => {
                 <DonutChart
                   title=""
                   total={qualityCounts.total}
-                  centerLabel="signals"
+                  centerLabel="all signals"
                   segments={[
                     { label: 'Good', value: qualityCounts.good, color: '#0DBA67' },
                     { label: 'Uncertain', value: qualityCounts.uncertain, color: '#F59E0B' },

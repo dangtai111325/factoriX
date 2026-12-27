@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatQualityPercent } from '../../lib/format';
 
 interface DonutSegment {
   label: string;
@@ -29,14 +30,12 @@ export const DonutChart: React.FC<DonutChartProps> = ({
 
   return (
     <div className="flex flex-col h-full justify-between">
-      <div className="flex items-center justify-between mb-2">
-        <h4 className="text-[13px] font-bold text-[#111B37]">{title}</h4>
-      </div>
+      {title && <h4 className="mb-2 text-[13px] font-bold text-[#111B37]">{title}</h4>}
 
       <div className="flex flex-wrap items-center justify-around gap-4 py-2 min-w-0">
         {/* SVG Donut */}
         <div className="relative flex items-center justify-center shrink-0" style={{ width: size, height: size }}>
-          <svg width={size} height={size} className="transform -rotate-90">
+          <svg aria-hidden="true" width={size} height={size} className="transform -rotate-90">
             <circle
               cx={size / 2}
               cy={size / 2}
@@ -62,7 +61,7 @@ export const DonutChart: React.FC<DonutChartProps> = ({
                   strokeDasharray={strokeDasharray}
                   strokeDashoffset={strokeDashoffset}
                   fill="transparent"
-                  strokeLinecap="round"
+                  strokeLinecap="butt"
                   className="transition-all duration-300"
                 />
               );
@@ -79,13 +78,13 @@ export const DonutChart: React.FC<DonutChartProps> = ({
         {/* Legend */}
         <div className="space-y-1.5">
           {segments.map((seg, idx) => {
-            const pct = total > 0 ? Math.round((seg.value / total) * 100) : 0;
+            const pct = formatQualityPercent(seg.value, total);
             return (
               <div key={idx} className="flex items-center gap-2 text-[12px]">
                 <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: seg.color }} />
                 <span className="text-[#657794] min-w-[70px]">{seg.label}</span>
                 <span className="font-bold text-[#111B37] tabular-nums">{seg.value}</span>
-                <span className="text-[11px] text-[#94A3B8] tabular-nums">({pct}%)</span>
+                <span className="text-[12px] text-[#52627A] tabular-nums whitespace-nowrap">({pct})</span>
               </div>
             );
           })}
