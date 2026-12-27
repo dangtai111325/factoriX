@@ -77,6 +77,7 @@ async def test_one_packet_two_event_jobs_cannot_ack_partial_or_full_spool(tmp_pa
             pub.max_pending = 100
         await asyncio.wait_for(worker, 2)
         assert not conn.durable_pending and conn.redeliveries == 1
+        assert conn.durable_rows_with_dup_flag == (0 if cancel else 2)
         if cancel:
             assert not seen and not conn.durable_rows
         else:
@@ -94,9 +95,11 @@ async def test_invalid_json_persists_bad_fields_before_ack(tmp_path):
     conn.client.ack.return_value = 0
     try:
         msg = _packet()
+        msg.dup = False
         msg.payload = b"not JSON"
         await asyncio.to_thread(conn.on_message, conn.client, None, msg)
         assert conn.decode_errors == 1 and conn.durable_rows == 2
+        assert conn.redeliveries == conn.durable_rows_with_dup_flag == 0
         assert all(b"INVALID_JSON" in row["payload"] for row in runtime.publisher.spool.pending(2))
         conn.client.ack.assert_called_once_with(31, 1)
     finally:

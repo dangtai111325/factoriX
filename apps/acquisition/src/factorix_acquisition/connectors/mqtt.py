@@ -113,6 +113,8 @@ class MqttConnector:
         self.durable_rows = 0
         self.event_errors = 0
         self.redeliveries = 0
+        # A DUP flag says the broker tried delivery before, not that we previously stored it.
+        self.durable_rows_with_dup_flag = 0
         self.unprotected = 0
         self.coalesced = 0
         self._previous_drops = 0
@@ -361,7 +363,10 @@ class MqttConnector:
         if qos != 1:
             self.unprotected += 1
         try:
-            self.durable_rows += await self.store_events(item, invalid)
+            stored = await self.store_events(item, invalid)
+            self.durable_rows += stored
+            if duplicate:
+                self.durable_rows_with_dup_flag += stored
             return self._started
         except Exception as exc:  # noqa: BLE001 - a failed handoff must not be acknowledged
             self._event_failed(type(exc).__name__)

@@ -108,6 +108,9 @@ async def test_unacknowledged_event_survives_client_restart_after_sqlite_commit(
                 assert conn.session_present and conn.redeliveries >= 1
                 assert await conn.wait_subscribed([topic]) == {topic: 1}
                 assert spool.pending_count() >= 1
+                assert conn.durable_rows_with_dup_flag == conn.durable_rows == spool.pending_count() - 1
+                print(f"MQTT {version}: one input, recovered rows={spool.pending_count()}, "
+                      f"DUP packets={conn.redeliveries}, rows written from DUP={conn.durable_rows_with_dup_flag}")
             else:
                 assert conn.durable_pending and spool.pending_count() == 1
         finally:
@@ -165,6 +168,7 @@ async def test_mixed_connection_persists_both_event_jobs_and_throttles_latest_on
                 await asyncio.sleep(0.01)
             assert pub.fast_buffered == 1
             assert conn.durable_rows == 2 and spool.pending_count() == 2
+            assert conn.durable_rows_with_dup_flag == 0
             assert len({row["signal_id"] for row in spool.pending(10)}) == 2
             assert runtime.connection_report()[connection]["samples"] == 3
     finally:

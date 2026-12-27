@@ -638,6 +638,7 @@ class AcquisitionRuntime:
                 "durable_rows": connector.durable_rows,
                 "durable_pending": connector.durable_pending,
                 "redeliveries": connector.redeliveries,
+                "durable_rows_with_dup_flag": connector.durable_rows_with_dup_flag,
                 "event_errors": connector.event_errors,
                 "unprotected": connector.unprotected,
                 "connects": connector.connects,
