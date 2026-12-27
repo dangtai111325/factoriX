@@ -31,13 +31,14 @@ export function fitColumns(cols: Col[], width: number): Col[] {
   return kept;
 }
 
-export function TableShell({ theme, fontSize, children, footer }: { theme: ThemeTokens; fontSize: number; children: React.ReactNode; footer?: React.ReactNode }) {
+export function TableShell({ theme, fontSize, children, footer, minWidth }: { minWidth?: number; theme: ThemeTokens; fontSize: number; children: React.ReactNode; footer?: React.ReactNode }) {
   ensureWidgetStyles();
   const vars = { '--fx-w-hover': hexAlpha(theme.accent, theme.dark ? 0.08 : 0.04), '--fx-w-thumb': theme.border } as React.CSSProperties;
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', ...vars }}>
-      <div className="fx-w-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
-        <table className="fx-w-table" style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'separate', borderSpacing: 0, fontSize, color: theme.text, ...TABULAR }}>
+      <div className="fx-w-scroll" tabIndex={minWidth ? 0 : undefined}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: minWidth ? 'auto' : 'hidden' }}>
+        <table className="fx-w-table" style={{ width: '100%', minWidth, tableLayout: 'fixed', borderCollapse: 'separate', borderSpacing: 0, fontSize, color: theme.text, ...TABULAR }}>
           {children}
         </table>
       </div>

@@ -76,9 +76,9 @@ export function HistogramWidget({ options: o, data, theme, size, mode }: WidgetR
     }
     const mean = n ? values.reduce((a, b) => a + b, 0) / n : null;
     const median = n ? quantile(values, 0.5) : null;
-    notes.push(`${n.toLocaleString('en-US')} sample${n === 1 ? '' : 's'}`);
-    if (missing) notes.push(`${missing.toLocaleString('en-US')} missing`);
-    if (bad) notes.push(`${bad.toLocaleString('en-US')} BAD excluded`);
+    notes.push(`${formatNumber(n, 0)} sample${n === 1 ? '' : 's'}`);
+    if (missing) notes.push(`${formatNumber(missing, 0)} missing`);
+    if (bad) notes.push(`${formatNumber(bad, 0)} BAD excluded`);
     if (k) notes.push(`${k} bin${k === 1 ? '' : 's'}${binCount > 0 ? '' : ' (auto)'}`);
     if (s.history?.downsampled) notes.push('distribution of bucket averages');
     notes.push(...historyNotes(s.history).filter((x) => !x.startsWith('downsampled')));
@@ -108,7 +108,7 @@ export function HistogramWidget({ options: o, data, theme, size, mode }: WidgetR
           const a = lo + i * width;
           const b = a + width;
           const c = counts[i];
-          return `<div style="font-weight:600">${esc(fmt(a))} – ${esc(fmt(b))}</div><div>${c.toLocaleString('en-US')} sample${c === 1 ? '' : 's'} <span style="color:${theme.text_muted}">(${formatNumber((c / n) * 100, 1)}%)</span></div>`;
+          return `<div style="font-weight:600">${esc(fmt(a))} – ${esc(fmt(b))}</div><div>${formatNumber(c, 0)} sample${c === 1 ? '' : 's'} <span style="color:${theme.text_muted}">(${formatNumber((c / n) * 100, 1)}%)</span></div>`;
         },
       },
       xAxis: { type: 'value', min: lo, max: hi, name: '', nameLocation: 'end', ...valueAxisStyle(theme, fs), splitLine: { show: false }, axisLine: { show: true, lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, showMinLabel: false, showMaxLabel: false, formatter: axisFmt } },

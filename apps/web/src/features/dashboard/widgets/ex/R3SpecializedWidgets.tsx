@@ -16,7 +16,7 @@ import { displayNumber } from '../../../../lib/displayFormat';
 import { polarDistribution, polarStart } from '../polarDistribution';
 import { deviationTrace, deviationReadings } from '../deviation';
 import { StateTimelineWidget } from '../StateTimelineWidget';
-import { formatValue, isNumber } from '../../format';
+import { formatNumber, formatValue, isNumber } from '../../format';
 import { isNumericSeries, modeValue, numericPoints, timeFull, timeTick } from '../data';
 import { PositionedMarkers } from '../PositionedMarkers';
 import { contributions, contributionGraph } from '../contributions';
@@ -442,7 +442,7 @@ export function SpcWidget({ options: o, data, theme, size, timeRange, mode }: Wi
     limitMode === 'supplied' ? 'Supplied limits' : 'Window estimate',
     spc.useZones ? `WE flags: ${spc.violations.length}` : `Outside limits: ${spc.violations.length}`,
     ...(showMR && !drawMR ? [`MR̄ ${formatValue(spc.mrBar, { decimals })} · Expand for chart`] : []),
-    ...(spc.cpk !== null ? [`Est. Cpk ${spc.cpk.toFixed(2)} (n=${spc.points.length})`] : []),
+    ...(spc.cpk !== null ? [`Est. Cpk ${formatNumber(spc.cpk, 2)} (n=${spc.points.length})`] : []),
   ];
 
   return (
@@ -523,7 +523,7 @@ export function FrequencySpectrumWidget({ options: o, data, theme, size, mode }:
         ...(showPeaks ? fft.dominantPeaks.map((p) => `Peak ${label(p.freqHz)} ${unit}`) : []),
         ...(axisScale === 'log' ? ['dB relative to 1 unit, minimum −120 dB'] : []),
         `N ${fft.size}${fft.size === fftSize ? '' : ` of ${fftSize} requested`}`,
-        `Fs ≈ ${fft.sampleRateHz.toFixed(2)} Hz`, `Nyquist ${fft.nyquistHz.toFixed(2)} Hz`, `${win} window`,
+        `Fs ≈ ${formatNumber(fft.sampleRateHz, 2)} Hz`, `Nyquist ${formatNumber(fft.nyquistHz, 2)} Hz`, `${win} window`,
       ]} height={FOOTNOTE_H} />
     </div>
   );
@@ -593,8 +593,8 @@ export function CapabilityDistributionWidget({ options: o, data, theme, size, mo
     `n=${built.count}`,
     `μ=${formatValue(built.mean, { decimals })}`,
     `σ=${formatValue(built.sigma, { decimals })}`,
-    ...(showIndices && built.spc?.cp !== null && built.spc?.cp !== undefined ? [`Est. Cp=${built.spc.cp.toFixed(2)}`] : []),
-    ...(showIndices && built.spc?.cpk !== null && built.spc?.cpk !== undefined ? [`Est. Cpk=${built.spc.cpk.toFixed(2)}`] : []),
+    ...(showIndices && built.spc?.cp !== null && built.spc?.cp !== undefined ? [`Est. Cp=${formatNumber(built.spc.cp, 2)}`] : []),
+    ...(showIndices && built.spc?.cpk !== null && built.spc?.cpk !== undefined ? [`Est. Cpk=${formatNumber(built.spc.cpk, 2)}`] : []),
   ];
 
   return (

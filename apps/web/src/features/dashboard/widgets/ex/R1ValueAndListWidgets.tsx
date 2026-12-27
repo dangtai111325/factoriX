@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, LayoutDashboard, Search } from 'lucide-react';
 import type { DashboardSummary, Mapping, SeriesData, WidgetRendererProps } from '../../types';
-import { formatAge, formatValue, isNumber, mapValue, thresholdColor, type ValueMode } from '../../format';
+import { formatAge, formatNumber, formatValue, isNumber, mapValue, thresholdColor, type ValueMode } from '../../format';
 import { listDashboards } from '../../api';
 import { modeValue, VALUE_MODES } from '../data';
 import {
@@ -238,7 +238,7 @@ export function RangeIndicatorWidget({ options: o, data, theme, size, mode }: Wi
           {showDev !== 'none' && devAbs !== null && (
             <span style={{ fontSize: 11, color: theme.text_muted }}>
               {showDev === 'percent' && devPct !== null
-                ? `${devPct >= 0 ? '+' : ''}${devPct.toFixed(1)}%`
+                ? `${devPct >= 0 ? '+' : ''}${formatNumber(devPct, 1)}%`
                 : `${devAbs >= 0 ? '+' : ''}${formatValue(devAbs, { decimals, unit: valS.unit, showUnit: true })}`}
             </span>
           )}

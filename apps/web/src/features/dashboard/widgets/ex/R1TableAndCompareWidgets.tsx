@@ -7,7 +7,7 @@
  */
 import React, { useMemo, useState } from 'react';
 import type { Mapping, SeriesData, WidgetRendererProps } from '../../types';
-import { formatValue, isNumber, mapValue, thresholdColor, type ValueMode } from '../../format';
+import { formatNumber, formatValue, isNumber, mapValue, thresholdColor, type ValueMode } from '../../format';
 import { historyNotes, modeValue, numericPoints, stats, timeTick, uniqueNotes, unitOf, VALUE_MODES } from '../data';
 import {
   BodyMessage,
@@ -203,8 +203,8 @@ export function SummaryTableWidget({ options: o, data, theme, size, mode, onPopu
 
   const renderVal = (m: StatMetric, v: number | null, unit: string) => {
     if (v === null) return '—';
-    if (m === 'count') return v.toLocaleString('en-US');
-    if (m === 'coverage') return `${v.toFixed(1)}%`;
+    if (m === 'count') return formatNumber(v, 0);
+    if (m === 'coverage') return `${formatNumber(v, 1)}%`;
     return formatValue(v, { decimals, unit, showUnit: showUnits });
   };
 

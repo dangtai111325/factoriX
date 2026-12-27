@@ -8,6 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DashboardHeading, DashboardSampleTime } from '../src/features/dashboard/components/DashboardHeading';
 import { WidgetFrame, type WidgetFrameProps } from '../src/features/dashboard/components/WidgetFrame';
+import { HistoryTableWidget } from '../src/features/dashboard/widgets/HistoryTableWidget';
+import { SummaryTableWidget } from '../src/features/dashboard/widgets/ex/R1TableAndCompareWidgets';
+import { trendCsv } from '../src/features/dashboard/runtime/trend';
 import { DividerWidget } from '../src/features/dashboard/widgets/DividerWidget';
 import { placeMenu } from '../src/components/common/controlGeometry';
 import { BUILTIN_TOKENS } from '../src/features/dashboard/theme';
@@ -17,7 +20,7 @@ const theme = BUILTIN_TOKENS.factorix_light;
 const label = 'Factory with a complete process description and a long asset name';
 
 test('phone and tablet menus stay within viewport near both sides of the toolbar', () => {
-  for (const [width, height] of [[320, 568], [375, 812], [768, 840], [1440, 900]]) {
+  for (const [width, height] of [[320, 568], [375, 812], [768, 840], [1440, 900], [2048, 1152]]) {
     for (const left of [12, width / 3, width - 135]) {
       for (const align of ['left', 'right'] as const) {
         const panel = Math.min(0.92 * width, align === 'left' ? 340 : 460);
@@ -122,4 +125,28 @@ test('full action menu fits beyond a clipped one-row widget at both ends of the 
       assert.ok(!top.upwards && top.maxHeight >= 160);
     }
   }
+});
+
+test('narrow history keeps source and quality, while counts follow the profile without changing CSV', () => {
+  const t = Date.parse('2026-12-27T17:00:01Z');
+  const raw = Array.from({ length: 1234 }, (_, i) => ({ t: t + (i - 1233) * 1000, v: 1.234, q: 'GOOD' }));
+  const series = ['Flow', 'Return flow'].map(label => ({
+    label, binding: { id: label }, history: { points: raw, status: 'OK', truncated: false, downsampled: false },
+  }));
+  const props = {
+    theme, size: { width: 225, height: 270 }, mode: 'view', data: { series },
+    options: { decimals: 3, metrics: ['last', 'count', 'coverage'] },
+  } as unknown as WidgetRendererProps;
+  try {
+    configureDisplay({ timezone: 'Asia/Ho_Chi_Minh', locale: 'vi-VN' });
+    const html = render(<HistoryTableWidget {...props} />);
+    for (const part of ['overflow-x:auto', 'Series', 'Quality', 'Return flow', '2026-12-28 00:00:01', '1,234']) {
+      assert.ok(html.includes(part), part);
+    }
+    assert.match(html, /tabindex="0"/i);
+    const summary = render(<SummaryTableWidget {...props} />);
+    assert.match(summary, />1\.234</);
+    assert.match(summary, /100,0%/);
+    assert.ok(trendCsv([{ caption: 'Flow', raw, exact: true }])?.endsWith('2026-12-27T17:00:01.000Z,1.234,"GOOD"'));
+  } finally { configureDisplay(); }
 });
