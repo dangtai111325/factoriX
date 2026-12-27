@@ -424,7 +424,7 @@ pub fn manage(
     );
     match action {
         "stop" => {
-            lifecycle::stop(d, &i, &j)?;
+            lifecycle::stop(d, &root, &mut i, &j)?;
             i.state = "STOPPED".into();
             registry::write_json(&root.join("installation.json"), &i)?;
             Ok(instance_view(&i))
@@ -439,7 +439,7 @@ pub fn manage(
                 );
             }
             if action == "restart" {
-                lifecycle::stop(d, &i, &j)?;
+                lifecycle::stop(d, &root, &mut i, &j)?;
             }
             let fresh = action == "resume" && j.kind == "install" && j.state != "COMPLETE";
             j.begin_attempt(&root)?;
@@ -501,6 +501,7 @@ mod tests {
         daemon_id: String,
         project: String,
         containers: Vec<MockContainer>,
+        stop_state: Option<Value>,
         calls: Mutex<Vec<Vec<String>>>,
     }
 
@@ -533,6 +534,12 @@ mod tests {
                         .map(|container| format!("{}\n", container.id))
                         .collect::<String>()
                 }
+                Some("stop") if self.stop_state.is_some() => {
+                    assert_eq!(&args[..3], &["stop", "--time", "25"]);
+                    assert_eq!(_timeout, Duration::from_secs(50));
+                    assert!(self.containers.iter().any(|c| c.id == args[3]));
+                    args[3].clone()
+                }
                 Some("container") => {
                     assert_eq!(args.get(1).map(String::as_str), Some("inspect"));
                     assert_eq!(args.get(2).map(String::as_str), Some("--format"));
@@ -544,6 +551,10 @@ mod tests {
                         .find(|container| &container.id == id)
                         .ok_or_else(|| anyhow::anyhow!("unknown fixture container"))?;
                     match format.as_str() {
+                        "{{json .State}}" if self.stop_state.is_some() => {
+                            assert_eq!(container.service, "app");
+                            serde_json::to_string(self.stop_state.as_ref().unwrap())?
+                        }
                         "{{json .Config.Labels}}" => serde_json::to_string(&container.labels)? + "\n",
                         "{{.Image}}" => format!("{}\n", container.image_id),
                         "{{json .Mounts}}" => serde_json::to_string(&container.mounts)? + "\n",
@@ -743,10 +754,15 @@ mod tests {
         }
 
         fn docker(&self) -> (Docker, Arc<ObserverDocker>) {
+            self.docker_with_stop_state(None)
+        }
+
+        fn docker_with_stop_state(&self, stop_state: Option<Value>) -> (Docker, Arc<ObserverDocker>) {
             let mock = Arc::new(ObserverDocker {
                 daemon_id: "fixture-daemon".into(),
                 project: self.installation.plan.project.clone(),
                 containers: self.containers.clone(),
+                stop_state,
                 calls: Mutex::new(Vec::new()),
             });
             let docker = Docker::with_mock("fixture-daemon", mock.clone());
@@ -765,6 +781,39 @@ mod tests {
                 .unwrap()
                 .id
         }
+    }
+
+    #[test]
+    fn manager_stop_checks_the_app_exit_before_recording_success() -> Result<()> {
+        let state = json!({"Running":false,"Status":"exited","ExitCode":0,"OOMKilled":false});
+        for (action, change, expected, stops) in [
+            ("stop", json!({}), "STOPPED", 4),
+            ("stop", json!({"ExitCode":1}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"ExitCode":137}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"OOMKilled":true}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"ExitCode":null}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"Running":true,"Status":"running"}), "RECOVERY_REQUIRED", 1),
+            ("restart", json!({"ExitCode":1}), "RECOVERY_REQUIRED", 4),
+        ] {
+            let f = TestInstall::new()?;
+            let mut observed = state.clone();
+            for (key, val) in change.as_object().unwrap() {
+                observed[key] = val.clone();
+            }
+            let (d, mock) = f.docker_with_stop_state(Some(observed));
+            let result = manage(&d, &f.registry, f.id, action, None, None, false);
+            if expected == "STOPPED" {
+                assert_eq!(result?["state"], expected);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("pending data"));
+            }
+            let saved: Installation = registry::read_json(&f.root.join("installation.json"))?;
+            assert_eq!(saved.state, expected);
+            let calls = mock.calls.lock().unwrap();
+            assert_eq!(calls.iter().filter(|call| call[0] == "stop").count(), stops);
+            assert_eq!(calls.iter().find(|call| call[0] == "stop").unwrap()[3], "4".repeat(64));
+        }
+        Ok(())
     }
 
     #[test]

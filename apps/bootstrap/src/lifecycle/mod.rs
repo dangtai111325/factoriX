@@ -993,14 +993,46 @@ pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<
     verification::verify_runtime(d, root, &i.plan.project, &m, &i.plan.url)
 }
 
-pub fn stop(d: &Docker, i: &Installation, j: &Journal) -> Result<()> {
+/// Docker reports a successful stop even after SIGKILL or a failed worker
+/// drain. Only the app's exit state can distinguish those from a clean exit.
+pub fn stop(d: &Docker, root: &Path, i: &mut Installation, j: &Journal) -> Result<()> {
     let ids = project_containers(d, i, j)?;
+    ensure!(
+        ids.contains_key("app") || !j.owned_resources.contains_key("container:app"),
+        "The recorded application is missing. Check the installation before stopping its data services."
+    );
+    if let Err(error) = stop_services(d, &ids, true) {
+        i.state = "RECOVERY_REQUIRED".into();
+        registry::write_json(&root.join("installation.json"), i)?;
+        return Err(error.context(
+            "Could not confirm a clean shutdown. Check container status and logs. Use Start to recover pending data, then verify live and replay queues."
+        ));
+    }
+    Ok(())
+}
+
+fn stop_services(d: &Docker, ids: &BTreeMap<String, String>, verify_app: bool) -> Result<()> {
+    let mut clean = true;
     for svc in SERVICES {
         if let Some(id) = ids.get(svc) {
             d.check_identity()?;
             d.run(&["stop", "--time", "25", id], None, 50)?;
+            if svc == "app" && verify_app {
+                d.check_identity()?;
+                let state = d.json(&["container", "inspect", "--format", "{{json .State}}", id])?;
+                // Preserve storage while the application might still be running.
+                // If it has exited, finish stopping the requested data services
+                // even when recovery will be required on the next start.
+                ensure!(
+                    state["Running"] == false
+                        && matches!(state["Status"].as_str(), Some("exited" | "created")),
+                    "Application did not reach a stopped state"
+                );
+                clean = state["ExitCode"].as_i64() == Some(0) && state["OOMKilled"] == false;
+            }
         }
     }
+    ensure!(clean, "Application exit was unsuccessful or could not be verified");
     Ok(())
 }
 
@@ -1081,7 +1113,8 @@ pub fn uninstall(
     j.kind = mode.into();
     j.state = "IN_PROGRESS".into();
     j.stage(root, "Stopping")?;
-    stop(d, i, j)?;
+    // Removal can resume with already stopped or partially removed services.
+    stop_services(d, &project_containers(d, i, j)?, false)?;
     for (svc, id) in project_containers_for_root(root, d, i, j)? {
         j.stage(root, &format!("Removing:{svc}"))?;
         d.check_identity()?;
