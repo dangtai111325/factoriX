@@ -56,6 +56,8 @@ Vai trò lưu trong `installation_profile`. Edge chạy các worker thu thập v
 
 Edge đọc thiết bị, đưa quan sát qua RabbitMQ và ghi lịch sử vào TDengine. Worker kiểm tra epoch của tín hiệu, nhận diện mẫu trùng bằng `event_uid` và xác nhận với RabbitMQ sau khi ghi thành công. Khi mất kết nối tới broker, Edge lưu mẫu vào spool để phát lại. Center nhận dữ liệu qua kênh đồng bộ riêng theo chính sách chia sẻ. [Hợp đồng dữ liệu và kiến trúc](docs/README.md)
 
+Trên Center, **Last history write** trên thẻ Edge giúp phân biệt việc ghi lịch sử với trạng thái kết nối. Xem [hướng dẫn đối chiếu đồng bộ](wiki/README.md#đồng-bộ-trực-tiếp-lịch-sử-và-backfill) và [cách xử lý sự kiện MQTT phát lại](docs/README.md#mqtt-structured-event-receipts).
+
 ### 5. Data Models v2
 
 Model kết hợp tín hiệu và quy tắc tính toán thành các trường có nghĩa cho vận hành. Engine giải quyết truy vấn lịch sử `value_at` theo từng vòng và giới hạn bộ nhớ đệm theo tenant và epoch. [Tạo model và kiểm tra quy tắc](wiki/README.md#4-data-models-và-rules)
@@ -63,6 +65,8 @@ Model kết hợp tín hiệu và quy tắc tính toán thành các trường c�
 ### 6. Storage & Historian
 
 **Raw** cho phép xem lịch sử quan sát. **Stored** hiển thị dữ liệu được ghi theo chính sách. Với `ON_CHANGE`, thay đổi chất lượng hoặc lý do vẫn tạo bản ghi khi giá trị giữ nguyên. [Cấu hình lưu trữ và xem lịch sử](wiki/README.md#5-storage-và-historian)
+
+Xuất CSV hoặc JSON theo trang với tối đa 100.000 mẫu và 32 MiB mỗi lượt. [Cách tạo, hủy và tải tệp](wiki/README.md#truy-vấn-đối-chiếu-và-xuất-lịch-sử).
 
 ### 7. Dashboard Studio
 

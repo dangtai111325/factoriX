@@ -158,7 +158,7 @@ export function ReplicationProgress({ status, progress }: Props) {
         <div className="px-5 py-4 flex flex-wrap gap-3 items-center justify-between">
           <div className="space-y-1 text-[12px] text-fx-muted">
             <h2 className="text-[15px] font-bold text-[#111B37]">Retained records by state</h2>
-            <p>Includes completed, excluded and quarantined records. Loaded separately from the active queue.</p>
+            <p>Includes completed, excluded and quarantined records. Loaded separately from the active queue. Refreshes within five seconds may show the same totals. Check the snapshot time.</p>
             {ledger && <p role="status">Snapshot {stamp(ledger.sampled_at)} · {count(ledger.stream_counts.reduce((sum, row) => sum + row.cnt, 0))} retained</p>}
             {error && <p role="alert" className="text-red-700">{error}</p>}
           </div>

@@ -126,6 +126,8 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 | `BACnet/IP` | IPv4 unicast UDP, thường 47808; Device Instance và DNET/DADR nếu qua route tĩnh | `analog-value,1,present-value`; chọn object, instance, property |
 | `SQL / Database` | PostgreSQL, MySQL/MariaDB hoặc SQL Server; tài khoản chỉ `SELECT`, database và CA tin cậy | Ví dụ `SELECT temperature FROM samples WHERE machine_id = :machine_id`; map cột `temperature` |
 
+Với MQTT lưu mọi sự kiện, nguồn nên gắn định danh riêng cho từng lần đo. Khi dùng [CloudEvents có định danh](../docs/README.md#mqtt-structured-event-receipts), thiết bị có thể phát lại cùng gói sau khi mất xác nhận mà không tạo thêm hàng khi biên nhận còn hiệu lực. Hai lần đo hợp lệ cùng giá trị cần hai mã khác nhau. Với JSON thông thường, cờ DUP không đủ để loại trùng.
+
 Để dùng UDP, chọn đúng `Transport` trong Advanced và cấp riêng `udp://host:port` trong allowlist Collector. Cổng TCP được phép không cấp quyền UDP. Không tự dò frame hay encoding. Mitsubishi hiện dùng định dạng thiết bị tương thích QnA; 1E (A-series), mã thiết bị iQ-R mở rộng và Rockwell PCCC (SLC/PLC-5) chưa hỗ trợ.
 
 Trong bộ chọn Connection (và các bộ lọc nguồn liên quan), **12 giao thức được hiển thị ngang hàng theo thứ tự chữ cái, không chia nhóm hay tab**; tìm kiếm theo tên giao thức, hãng hoặc alias, cũng như mã giao thức đã lưu, giữ nguyên cách hoạt động.
@@ -271,6 +273,8 @@ Chuyển sang **`PostgreSQL (read-only)`** để tra metadata. `Relationships` x
 3. `Records` (hoặc `Records (buckets)` khi dữ liệu được downsample) xem hàng hoặc bucket; `Events` xem chuyển chất lượng và gap. `Exports` tạo job CSV/JSON, theo dõi và tải khi xong. Bảo vệ file xuất theo quyền và chính sách lưu giữ của nhà máy.
 4. Dùng `Save view…` để lưu lựa chọn chuỗi và thời gian thường dùng, mở lại qua `Views`. View lưu cấu hình truy vấn, không phải bản sao dữ liệu.
 
+Mỗi lượt xuất hỗ trợ tối đa 100.000 mẫu và 32 MiB sau mã hóa. Nếu vượt giới hạn, chia nhỏ khung thời gian hoặc chọn ít nguồn hơn. Giữ nguyên trang đến khi nhận kết quả. Nếu hủy gần lúc hoàn tất, kiểm tra danh sách **Exports** trước khi thử lại.
+
 > **Raw và Stored khác nhau ở nguồn ghi.** `Raw` đọc bảng vận hành của chính signal (mọi mẫu thu thập được). `Stored` chỉ đọc những gì một luật ghi đã lưu cho signal đó. Với signal của Data Model, luật ghi nằm trên **trường của model**, nên dữ liệu được ghi vào bảng riêng của từng máy, ví dụ `condition_aa10_01_ambient_temp`; panel `Stored` nêu rõ tên bảng đang đọc. Vì vậy cùng một khung giờ, `Raw` và `Stored` có thể khác số hàng mà không phải lỗi. Nếu `Stored` trống trong khi `Raw` có dữ liệu, kiểm tra luật ghi của trường model đang bật và đúng máy, không phải chỉ kiểm tra signal.
 
 > **Dữ liệu replica ở Center được gắn nhãn theo loại stream.** Mỗi điểm mang `Replicated live` (stream vận hành) hoặc `Replicated recorded` (stream do Managed Recording tạo), kèm `quality_reason` và cờ `is_null`. Chế độ `operational` chỉ đọc stream live, chế độ `recorded` chỉ đọc stream recorded, nên một bản ghi đã lưu theo chính sách không còn bị hiển thị như quan sát vận hành thô.
@@ -345,6 +349,8 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 *29 — Canvas v2 minh họa ở chế độ xem: sơ đồ đầy đủ tại zoom 49%, trend hai trục và KPI `Supply Pressure` đã hiển thị.*
 
 ### Lưu, xuất bản và vận hành
+
+Trong **Validate**, chọn một cảnh báo để mở đúng nguồn của biểu đồ. Đọc thứ tự nguồn, nhãn, tên model và đường dẫn trường. Tên thiết bị nhóm các nguồn trong danh mục chưa đủ để xác định nơi phát của một trường tổng hợp.
 
 - **`Preview`** để thử dữ liệu, time range và bố cục; **`Validate`** để sửa lỗi cấu hình; **`Save`** để lưu draft; **`Publish`** để tạo revision cho người xem. Mở lại qua `Open` để kiểm tra đúng revision và quyền.
 - Trong catalog, `Duplicate` để làm biến thể; `Import JSON`/`Export JSON` để chuyển cấu hình. Sau khi import, xem lại các tham chiếu dữ liệu vì ID tại môi trường khác có thể không tồn tại. `Archive` để đưa khỏi danh sách active; xem mục `Archived` để khôi phục khi cần.
@@ -469,6 +475,10 @@ sequenceDiagram
 *31 — `Policies` trong trạng thái `Edge Not Paired`; ảnh không hiển thị một chính sách đã áp dụng.*
 
 ### Đồng bộ trực tiếp, lịch sử và backfill
+
+Trên **Edge Instances**, xem **Last history write** để biết lần gần nhất Center xác nhận ghi lịch sử cho từng Edge. Nếu chưa có bằng chứng sau nâng cấp hoặc mất quyền xem, mốc này có thể để trống. Một lô bù dữ liệu cũ vẫn làm thay đổi mốc ghi. Xem tuổi mẫu và kết nối riêng.
+
+Trong **Progress**, số việc đang chờ được cập nhật riêng. Khi mở tổng các bản ghi còn giữ, hãy so thời điểm của hai lần đo. Các yêu cầu trong năm giây có thể dùng chung kết quả. Với **Historian**, nếu thiếu biên nhận khớp trường, bản ghi đó được bỏ khỏi kết quả. Nếu không xác minh được độ phủ hoặc vượt 5.000 hàng cần đối chiếu, chọn khoảng hẹp hơn. Trạng thái UNKNOWN chưa đủ để kết luận mất dữ liệu.
 
 - `latest_signal`/`latest_model` có thể gộp về giá trị mới nhất trên từng nguồn; khi hai sự kiện trùng epoch và timestamp, thứ tự đầy đủ `(epoch, timestamp, sequence)` quyết định giá trị mới nhất, nên event có sequence lớn hơn vẫn thắng. Không dùng lane latest để suy ra số bản ghi lịch sử. Catalog truyền metadata theo chunk và delta, bao gồm storage inventory/binding; mọi thay đổi metadata (resource, signal — kể cả bulk, connection, Data Model, dashboard đã xuất bản) đều ghi một delta trong cùng giao dịch nghiệp vụ, nên thay đổi không bị mất khi Edge offline. Revision catalog cấp tuần tự theo tenant bằng một counter có khóa; sender chỉ gửi dải revision **liên tục** và chỉ tiến `last_pushed_catalog_rev` sau khi gửi thành công, nên một lỗ hổng revision sẽ giữ các delta phía sau lại thay vì bỏ qua. Dữ liệu cần metadata tương ứng trước khi materialize. Mỗi chunk snapshot có tối đa 250 mục theo mặc định và payload JSON chuẩn hóa không vượt 512 KiB (không tính phần bao ngoài). Nếu riêng một mục không vừa, Edge báo `CATALOG_ITEM_TOO_LARGE` và không gửi snapshot; kiểm tra các mục metadata hoặc dashboard có cấu hình quá lớn trước khi thử lại.
 - Center kiểm tra phiên bản envelope và `canonical_hash`. `RECEIVED` xác nhận tiếp nhận, **không** xác nhận truy vấn Historian được. Bản ghi lịch sử chỉ `APPLIED` sau khi ghi TDengine thành công; các STables `rep_*` phân kiểu và dùng `(ts, event_key)` để không gộp nhầm hai sự kiện cùng timestamp. Checkpoint theo dải liên tiếp không che lỗ hổng giữa các dải.
