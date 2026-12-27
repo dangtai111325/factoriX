@@ -49,6 +49,12 @@ with urlopen(request, timeout=10) as response:
 
 Kiểm tra đúng trạng thái và freshness trước khi dùng giá trị. Một bản tin Live có thể đại diện cho nhiều lần đọc. Dùng lịch sử để kiểm tra đầy đủ các thời điểm đã lưu. Thiếu dữ liệu hoặc thiếu căn cứ so sánh đồng hồ có thể làm tuổi dữ liệu không xác định. Đừng biến giá trị đó thành 0 hoặc dùng thời gian nhận gói thay cho thời gian đo.
 
+## Kiểm số mẫu dùng để tính
+
+Giữ nguyên hợp đồng đóng của `POST /history/aggregate`. Nếu hệ thống nhận cần mẫu số tường minh, chọn `POST /history/aggregate/details` trong Explorer. Cả hai dùng cùng request, quyền `history.read`, cửa sổ, giới hạn 1 MiB và quy tắc chất lượng. Kiểm đường dẫn qua OpenAPI trước khi dùng với máy cũ. Không gửi thêm trường tùy chọn vào request cũ.
+
+Mỗi khoảng có tổng quan sát `sample_count`, số GOOD khác null `good_count`, số không đạt điều kiện `ineligible_count`, số thực sự đóng góp `used_count` và số còn lại `excluded_count`. Hai số cuối luôn cộng thành tổng. Khi có một mẫu BAD trong ba mẫu, hai mẫu GOOD vẫn được đếm nhưng phép tính nghiêm ngặt không tạo giá trị. Khi đó `status=INCOMPLETE`, `value=null`, số dùng bằng 0 và số loại bằng 3. Nếu có khoảng hở vượt ngưỡng thì cả các mẫu tốt cũng không được dùng. Không đổi giá trị thiếu thành số 0 ở hệ thống nhận.
+
 ## Cấu hình phía nhận
 
 Xem [các bước tạo Output và kiểm thử với MES, ERP hoặc WMS](outputs.md). **Preview payload** dùng ví dụ cục bộ. **Send test** gửi một bản tin thử tới đích thật. Nên thực hiện trên bản nháp trước khi kích hoạt. Với đích đang hoạt động, lần thử thành công có thể khôi phục nhịp gửi thật sau lỗi cấu hình.

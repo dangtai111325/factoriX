@@ -258,6 +258,13 @@ async def test_aggregate_quality_and_half_open_buckets(history):
     assert buckets[2].status == "EMPTY" and buckets[2].value is None
     assert buckets[0].end == buckets[1].start
     assert buckets[-1].end == END
+    from factorix.application.data_api.history_contracts import DetailedAggregateResponse
+
+    detail = DetailedAggregateResponse.model_validate(result, from_attributes=True)
+    assert [(b.used_count, b.excluded_count, b.ineligible_count) for b in detail.series[0].buckets[:3]] == [
+        (2, 0, 0), (0, 2, 1), (0, 0, 0),
+    ]
+    assert "used_count" not in result.model_dump_json()
     history.provider.query_raw.return_value = HistoricalPage([point(1), point(2), point(3)], None)
     with pytest.raises(AppError) as error:
         await history.service.aggregate(PRINCIPAL, query.model_copy(update={"limit": 2}))

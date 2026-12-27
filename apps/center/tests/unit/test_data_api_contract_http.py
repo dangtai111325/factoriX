@@ -90,7 +90,7 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
     assert set(document["paths"]) == {"/points", "/points/{point_id}", "/points/latest", "/points/{point_id}/latest",
                                        "/alarms/active", "/alarms/history",
                                        "/reports", "/reports/{run_id}", "/reports/{run_id}/download",
-                                       "/asset-types", "/assets/{asset_id}/relations", "/history/aggregate",
+                                       "/asset-types", "/assets/{asset_id}/relations", "/history/aggregate", "/history/aggregate/details",
                                        "/points/{point_id}/history", "/points/{point_id}/history/availability",
                                        "/assets", "/origins", "/assets/{asset_id}", "/assets/{asset_id}/children",
                                        "/assets/{asset_id}/points", "/assets/{asset_id}/ancestors",
@@ -283,3 +283,55 @@ def test_read_budget_error_and_recovery(environment, monkeypatch):
     assert response.json()["error"]["retryable"]
     clock[0] += int(response.headers["Retry-After"])
     assert client.get("/info").status_code == 200
+
+
+def test_opt_in_counts_preserve_closed_aggregate_schema(environment, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from factorix.application.data_api.history import _bucket
+    from factorix.application.data_api.history_contracts import (
+        AggregateResponse, AggregateSeries, HistoryPoint,
+    )
+
+    client, ctx = environment
+    point_id = str(uuid4())
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=1)
+    points = [
+        HistoryPoint(id=str(i), timestamp=start + timedelta(seconds=i), source_time=None, value=v,
+                     quality=q, unit=None)
+        for i, (v, q) in enumerate([(10, "GOOD"), (20, "GOOD"), (80, "BAD")])
+    ]
+    series = AggregateSeries(point_id=point_id, origin_id="station", mode="operational", epoch=1,
+                             unit=None, buckets=[_bucket(points, start, end, None, "avg")])
+    original = AggregateResponse(method="avg", bucket_ms=60000, series=[series])
+    read = AsyncMock(return_value=original)
+    monkeypatch.setattr(api.HistoryReader, "aggregate", read)
+    args = {"series": [{"point_id": point_id, "mode": "operational"}], "from": start.isoformat(),
+            "to": end.isoformat(), "bucket_ms": 60000, "method": "avg"}
+    old = client.post("/history/aggregate", json=args)
+    assert old.status_code == 200
+    assert AggregateResponse.model_validate_json(old.content) == original
+    detail = "/history/aggregate/details"
+    response = client.post(detail, json=args)
+    assert response.status_code == 200
+    row = response.json()["series"][0]["buckets"][0]
+    assert (row["sample_count"], row["good_count"], row["ineligible_count"]) == (3, 2, 1)
+    assert (row["used_count"], row["excluded_count"], row["value"]) == (0, 3, None)
+    assert api.public_schema()["paths"][detail]["post"]["x-required-permission"] == "history.read"
+    assert client.post(detail, json={**args, "ignore_gaps": True}).status_code == 422
+    assert client.get(detail).status_code == 405
+    assert read.await_count == 2
+    monkeypatch.setattr(api, "MAX_BYTES", len(old.content))
+    assert client.post(detail, json=args).status_code == 422
+
+
+def test_detailed_history_propagates_scope_denial(environment, monkeypatch):
+    client, _ = environment
+    blocked = AsyncMock(side_effect=AppError(403, "FORBIDDEN", "Access denied."))
+    monkeypatch.setattr(api.HistoryReader, "aggregate", blocked)
+    args = {"series": [{"point_id": str(uuid4()), "mode": "operational"}],
+            "from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:01:00Z",
+            "bucket_ms": 60000, "method": "sum"}
+    assert client.post("/history/aggregate/details", json=args).status_code == 403
+    blocked.assert_awaited_once()

@@ -34,7 +34,8 @@ from factorix.application.data_api.monitoring import (
 from factorix.application.data_api.points import PointReader
 from factorix.application.data_api.history import HistoryReader, HistoryRequest, HistoryResponse
 from factorix.application.data_api.history_contracts import (
-    MAX_LIMIT, MAX_ROWS, MAX_SERIES, MAX_WINDOW, AggregateRequest, AggregateResponse,
+    MAX_BYTES, MAX_LIMIT, MAX_ROWS, MAX_SERIES, MAX_WINDOW, AggregateRequest, AggregateResponse,
+    DetailedAggregateResponse,
     HistoryAvailability, HistoryQuery, HistorySeries,
 )
 from factorix.application.data_api.signal_reader import SignalReader
@@ -422,6 +423,17 @@ async def query_history(ctx: Auth, args: HistoryRequest) -> HistoryResponse:
 async def aggregate_history(ctx: Auth, args: AggregateRequest) -> AggregateResponse:
     async with _history(ctx) as reader:
         return await reader.aggregate(ctx.principal, args)
+
+
+@read("/history/aggregate/details", "aggregateHistoryWithCounts", post=True, permission="history.read")
+async def aggregate_history_with_counts(ctx: Auth, args: AggregateRequest) -> DetailedAggregateResponse:
+    """Aggregate with separate quality and contribution counts. The original aggregate schema is unchanged."""
+    async with _history(ctx) as reader:
+        base = await reader.aggregate(ctx.principal, args)
+        result = DetailedAggregateResponse.model_validate(base, from_attributes=True)
+        if len(result.model_dump_json().encode("utf-8")) > MAX_BYTES:
+            raise AppError(422, "HISTORY_TOO_LARGE", "Reduce the window or increase the bucket size to fit 1 MiB.")
+        return result
 
 
 @read("/points/{point_id}/history/availability", "getHistoryAvailability", permission="history.read")

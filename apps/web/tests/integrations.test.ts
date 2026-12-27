@@ -18,9 +18,10 @@ test('endpoint browser lists only readable operations from the published schema'
     '/api/integration/v1/points/latest': { post: {} },
     '/api/integration/v1/applications': { post: {}, patch: {} },
     '/api/integration/v1/history/query': { post: {} },
+    '/api/integration/v1/history/aggregate/details': { post: {}, get: {} },
   } };
   assert.deepEqual(endpoints(schema).map(e => e.key).sort(), [
-    'GET /points/{point_id}/latest', 'POST /history/query', 'POST /points/latest',
+    'GET /points/{point_id}/latest', 'POST /history/query', 'POST /points/latest', 'POST /history/aggregate/details',
   ].sort());
   assert.equal(endpoints(schema).find(e => e.method === 'GET')?.parameters[0].name, 'id');
 });
@@ -43,4 +44,6 @@ test('Explorer only enables routes covered by the selected application scope', (
   assert.equal(endpointPermitted('/models/{model_id}/latest', ['models.read']), false);
   assert.equal(endpointPermitted('/system/health', ['assets.read', 'signals.read', 'monitoring.read']), false);
   assert.equal(endpointPermitted('/history/aggregate', ['history.read']), true);
+  assert.equal(endpointPermitted('/history/aggregate/details', ['history.read']), true);
+  assert.equal(endpointPermitted('/history/aggregate/details', ['signals.read']), false);
 });
