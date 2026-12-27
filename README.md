@@ -10,6 +10,7 @@ Xem [kiến trúc, dữ liệu và điều kiện tương thích](docs/industria
 
 - [Data Model](wiki/data-models.md) cho phép xem dữ liệu, kiểm kiểu và đánh giá ánh xạ trước khi nhân bản. [Dashboard Studio](wiki/thao-tac-web-console.md#tìm-và-dùng-ký-hiệu-trong-studio) có bảng lưới và canvas giám sát. Chọn nguồn theo quyền và cấu hình từng nơi.
 - [Output](wiki/outputs.md) có mẫu JSON dùng tại chỗ. Đối chiếu [hợp đồng v1](docs/output-v1.md) trước khi kết nối bên nhận qua HTTPS hoặc MQTT.
+- [Đối soát dữ liệu gửi ra](wiki/tich-hop-du-lieu.md) giải thích số mẫu được dùng trong một khoảng và cách tra lỗi khi đích đã bị thu hồi. [Kiểm tra trước khi quay về LEGACY](docs/legacy-preflight.md) liệt kê liên kết có nguy cơ không tương thích.
 - [Tiêu chí bàn giao](harness/rules/industrial-delivery.md) áp dụng cho từng thay đổi. Phiên bản ứng dụng đang chạy, mã Git và bộ cài đã phát hành được xác minh riêng. Các tính năng mô tả ở nhánh này có thể chưa có trong gói tải xuống.
 
 ## Tải bộ cài · Demo Preview

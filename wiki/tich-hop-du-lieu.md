@@ -72,6 +72,8 @@ Nếu gặp 401, kiểm tra máy, khóa, hạn và trạng thái ứng dụng. V
 
 ## Đối soát luồng gửi
 
+Khi thu hồi đích, hệ thống hủy lần gửi đang chờ hoặc chờ thử lại, xóa nội dung có thể giao lại và từ chối phát lại. Các lỗi gửi đã kết thúc vẫn giữ trạng thái FAILED, thời điểm và mã lỗi để tra cứu theo ID sự kiện hoặc ID lần gửi. Nếu bản cũ từng chuyển bản ghi thành CANCELLED, hãy mở chi tiết từng lần thử để tìm nguyên nhân ban đầu. Không suy từ trạng thái cuối rằng hệ thống nhận đã lưu dữ liệu.
+
 Mở **Delivery Monitor**, chọn đích, tìm bằng **Event or delivery ID** rồi mở **Details** để kiểm tra từng lần thử. **Track event** mở thẳng bản ghi sau khi xếp hàng Test hoặc Replay. Đối chiếu lần gửi thật ở cột Live, tách riêng Test và Replay. Khi MQTT Latest mất xác nhận, mẫu mới có thể thay mẫu đang chờ và vẫn giữ thời điểm thử lại. Với webhook, giữ nguyên ID sự kiện khi thử lại và xử lý trùng ở phía nhận. Đọc riêng số sự kiện duy nhất, số lần giao, lần thử, retry và số lần gửi best effort. Một lần gửi QoS 0 thành công tại máy gửi chưa có xác nhận của broker.
 
 ## Đối soát báo cáo
