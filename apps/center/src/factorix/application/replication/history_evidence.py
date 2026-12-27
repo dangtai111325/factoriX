@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from factorix.modules.history_budget import MAX_ROWS
-from factorix.modules.storage_bindings import split_field_path
+from factorix.modules import storage_bindings as SB
 
 
 def window_params(
@@ -17,7 +17,7 @@ def window_params(
     """Only grant-checked paths can participate in matching a receipt."""
     if "model_snapshot" in modes:
         permitted = [
-            {**item, "paths": [split_field_path(path) for path in item["fields"] if path]}
+            {**item, "paths": [SB.split_field_path(path) for path in item["fields"] if path]}
             for item in permitted
         ]
     return {
