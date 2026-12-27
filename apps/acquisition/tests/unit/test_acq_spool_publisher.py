@@ -328,6 +328,7 @@ def test_multi_chunk_ack_rollback_keeps_latest_index(spool: AcquisitionSpool) ->
     ids = [f"u-{i}" for i in range(501)]
     spool.add_many([_row(uid, uid, raw=b"x") for uid in ids])
     expected = spool._newest.copy()
+    head = spool._oldest_pending_created
     # Deny the second UPDATE on this temporary SQLite connection.
     attempts = 0
 
@@ -346,6 +347,7 @@ def test_multi_chunk_ack_rollback_keeps_latest_index(spool: AcquisitionSpool) ->
     finally:
         spool.connection.set_authorizer(None)
     assert spool._newest == expected
+    assert head and spool._oldest_pending_created == head
     assert spool.pending_count() == 501 and spool.count_by_state() == {"PENDING": 501}
 
 
@@ -453,3 +455,78 @@ async def test_spill_full_acknowledges_known_uid_and_rejects_mixed_packet(spool:
     assert await pub._spill([earlier, _obs("new", "B")], durable=True) is None
     assert spool.pending_count() == 100
     assert [r["event_uid"] for r in spool.pending(100)][-1] == "known"
+
+
+def test_pending_age_cached_for_heartbeat_and_uses_partial_index(spool: AcquisitionSpool) -> None:
+    clock = datetime.now(timezone.utc)
+    early = (clock - timedelta(seconds=90)).isoformat()
+    late = (clock - timedelta(seconds=15)).isoformat()
+    pub = ObservationPublisher(None, spool)
+    key = "spool_oldest_pending_age_s"
+    assert pub.publish_metrics()[key] is None
+    queries: list[str] = []
+    spool.connection.set_trace_callback(queries.append)
+    spool.add_many([_row("newer", "b", late), _row("older", "a", early)])
+    assert not any("spool_pending_created_idx" in q for q in queries)
+    queries.clear()
+    assert 90 <= pub.publish_metrics()[key] < 100
+    assert pub.publish_metrics()["fast_head_age_s"] is None and not queries
+    spool.mark_sent(["older"])
+    assert 15 <= pub.publish_metrics()[key] < 25
+    (head,) = [q for q in queries if "spool_pending_created_idx" in q]
+    spool.connection.set_trace_callback(None)
+    plan = " ".join(row[3] for row in spool.connection.execute("EXPLAIN QUERY PLAN " + head))
+    assert "spool_pending_created_idx" in plan and "TEMP B-TREE" not in plan and "LIMIT 1" in head
+    with pytest.raises(ValueError):
+        spool.mark_state(["newer"], "invalid")
+    assert 15 <= spool.oldest_pending_age_s() < 25
+    spool.mark_sent(["newer"])
+    assert pub.publish_metrics()[key] is None
+
+
+def test_pending_age_restart_bad_time_and_diagnostic_read_failure(spool: AcquisitionSpool) -> None:
+    now = datetime.now(timezone.utc)
+    early = (now - timedelta(seconds=90)).isoformat()
+    spool.add_many([_row("legacy", "a", ""), _row("valid", "b", early)])
+    assert spool.oldest_pending_age_s() is None
+
+    def deny_head(op: int, table: str, column: str, *_: Any) -> int:
+        if op == sqlite3.SQLITE_READ and table == "spool" and column == "created_at":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    spool.connection.set_authorizer(deny_head)
+    try:
+        spool.mark_sent(["legacy"])
+    finally:
+        spool.connection.set_authorizer(None)
+    assert spool.pending_count() == 1 and spool.oldest_pending_age_s() is None
+    reopened = AcquisitionSpool(spool.path)
+    try:
+        assert 90 <= reopened.oldest_pending_age_s() < 100
+        reopened.purge_tenant()
+        assert reopened.oldest_pending_age_s() is None
+    finally:
+        reopened.close()
+
+
+def test_pending_age_survives_sqlite_writer_contention_and_ignores_old_duplicate(spool: AcquisitionSpool) -> None:
+    pub = ObservationPublisher(None, spool)
+    key = "spool_oldest_pending_age_s"
+    now = datetime.now(timezone.utc)
+    spool.add_many([_row("kept", "a", (now - timedelta(seconds=30)).isoformat())])
+    spool.add_many([_row("kept", "a", (now - timedelta(days=1)).isoformat())])
+    busy = sqlite3.connect(spool.path)
+    spool.connection.execute("PRAGMA busy_timeout = 0")
+    try:
+        busy.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            spool.mark_sent(["kept"])
+        assert spool.pending_count() == 1
+        assert 30 <= pub.publish_metrics()[key] < 40
+    finally:
+        busy.close()
+    spool.mark_sent(["kept"])
+    assert pub.publish_metrics()[key] is None
+    spool.add_many([_row("future", "clock", (now + timedelta(hours=1)).isoformat())])
+    assert pub.publish_metrics()[key] is None

@@ -18,6 +18,7 @@ import os
 import shutil
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from itertools import islice
 from pathlib import Path
 from typing import Iterable
@@ -94,6 +95,7 @@ class AcquisitionSpool:
         )
         self.connection.commit()
         self._pending = 0
+        self._oldest_pending_created: str | None = None
         self.overflow_dropped_count = 0  # kept for metrics compatibility; pending rows are never evicted
         self.expired_count = 0
         self._count_alarm = False
@@ -134,7 +136,6 @@ class AcquisitionSpool:
                 max_age_hours = 0.0
         if max_age_hours <= 0:
             return 0
-        from datetime import datetime, timezone, timedelta
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
         with self._lock:
             with self.connection:
@@ -167,6 +168,36 @@ class AcquisitionSpool:
                     "GROUP BY signal_id ORDER BY max(seq)"
                 )
             }
+            self._refresh_pending_head()
+
+    def _refresh_pending_head(self) -> None:
+        """One indexed lookup per rebuild or terminal batch, never from a heartbeat."""
+        self._oldest_pending_created = None
+        if self._pending:
+            try:
+                row = self.connection.execute(
+                    "SELECT created_at FROM spool INDEXED BY spool_pending_created_idx "
+                    "WHERE state = 'PENDING' ORDER BY created_at LIMIT 1"
+                ).fetchone()
+                if row and isinstance(row[0], str):
+                    self._oldest_pending_created = row[0]
+            except sqlite3.Error:
+                # Diagnostics must not change the outcome of a committed ACK.
+                pass
+
+    def oldest_pending_age_s(self) -> float | None:
+        """Age since SQLite admission, independent of the observation's source time."""
+        stamp = self._oldest_pending_created
+        if not stamp or not self._pending:
+            return None
+        try:
+            created = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                return None
+            age = (datetime.now(timezone.utc) - created).total_seconds()
+            return round(age, 3) if age >= 0 else None
+        except (ValueError, OverflowError):
+            return None
 
     def _compact_if_bloated(self) -> None:
         with self._lock:
@@ -292,6 +323,15 @@ class AcquisitionSpool:
             for sig_id, seq in inserted_signals.items():
                 self._newest.pop(sig_id, None)
                 self._newest[sig_id] = seq
+            # Spill timestamps use the same canonical UTC format as the partial index.
+            # Only committed, non-duplicate rows can move the head earlier.
+            earliest = min(row[6] if isinstance(row[6], str) else "" for row in fresh)
+            if not self._pending:
+                self._oldest_pending_created = earliest
+            elif self._oldest_pending_created is not None:
+                self._oldest_pending_created = min(self._oldest_pending_created, earliest)
+            else:
+                self._refresh_pending_head()
             self._pending += added
             self._bytes_alarm = False
             self._occupied_estimate = (
@@ -385,6 +425,8 @@ class AcquisitionSpool:
     def _remove_terminal(self, changed: list[sqlite3.Row]) -> None:
         """Apply committed transitions only. An ACK for an older sample must not evict its successor."""
         self._pending = max(0, self._pending - len(changed))
+        if changed:
+            self._refresh_pending_head()
         for seq, signal_id in changed:
             if signal_id is not None and self._newest.get(signal_id) == seq:
                 del self._newest[signal_id]

@@ -391,6 +391,7 @@ class ObservationPublisher:
             "gap_rejected_by_protocol": dict(self._gap_by_protocol),
             "replay_max_obs_s": self.replay_max_obs_s,
             "fast_head_age_s": queue_age,
+            "spool_oldest_pending_age_s": self.spool.oldest_pending_age_s(),
             "emitted_by_protocol": dict(self._emitted_by_protocol),
             "stage_calls": dict(self._stage_calls),
             "stage_seconds": {stage: round(seconds, 4) for stage, seconds in self._stage_seconds.items()},
