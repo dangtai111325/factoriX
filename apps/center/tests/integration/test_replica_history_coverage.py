@@ -139,3 +139,61 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
         assert degraded["coverage"] == "PARTIAL" and degraded["total"] == 1
         assert any("could not be read" in note for note in degraded["notes"])
         assert (await _sql(db, "SELECT 1")).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_recorded_signal_mixes_native_and_backfill_tables_without_dropping_ties(monkeypatch):
+    from apps.center.tests.integration.test_edge_review_integration import _td
+
+    tenant, origin, sender, source, mapped = (uuid4() for _ in range(5))
+    start = datetime.now(timezone.utc) - timedelta(seconds=5)
+    end = start + timedelta(seconds=1)
+    args = dict(kind="signal", mapped_source_id=mapped, origin_installation_id=origin,
+                provenance={"effective_mode": "FULL_HISTORY"})
+    async with _pg() as db, _td(tenant) as td:
+        await _seed_tenant(db, tenant)
+        await _map_signal(db, tenant, origin, sender, source, mapped)
+        await td.ensure_replica_schema(tenant, keep_days=30, cache_mb=16)
+        monkeypatch.setattr(history_repository, "get_history_provider",
+                            lambda: history_repository.TDengineHistoryRepository(td))
+
+        def row(key, val, vt="float64", stream="signal_recorded", epoch=1, quality="GOOD"):
+            return dict(inbox_id=str(uuid4()), mapped_id=mapped, origin_inst_id=origin, stream_kind=stream,
+                        event_key=key, event_time=start, value_type=vt, value=val,
+                        source_quality=quality, origin_epoch=epoch, content_hash="a" * 64)
+
+        data = [
+            row("z", 42), row("b", {"reading": 2}, "json", quality="BAD"),
+            row("a", 1), row("c", {"reading": None}, "json"),
+            row("wrong_epoch", {"reading": 77}, "json", epoch=2),
+            row("wrong_mode", 99, stream="signal_operational"),
+        ]
+        assert not (await td.write_replica_records(tenant, data)).failures
+
+        async def query(limit, after=None, offset=0, resolution="raw"):
+            return await adapters.query_replica_history(
+                db, tenant, SimpleNamespace(value_type="float64"), args, start, end, limit, mode="recorded",
+                _request_grants={mapped: ReadGrant(origin, "signal")}, resolution=resolution,
+                after=after, at_offset=offset,
+            )
+
+        full = await query(4)
+        assert [(p["value"], p["quality"]) for p in full["points"]] == [
+            (1, "GOOD"), (2, "BAD"), (None, "GOOD"), (42, "GOOD"),
+        ]
+        assert "UNKNOWN" in full["notes"][0] and full["coverage"] == "PARTIAL"
+        pages = []
+        for offset in range(4):
+            page = await query(1, start if offset else None, offset)
+            pages.extend(page["points"])
+            cursor = page["next_cursor"]
+            if offset < 3:
+                assert cursor.endswith(f"#{offset + 1}")
+            else:
+                assert cursor is None
+        assert pages == full["points"]
+        for resolution in ("auto", "bucket"):
+            partial = await query(2, resolution=resolution)
+            assert partial["truncated"] and not partial["downsampled"]
+            assert "raw events" in partial["notes"][0]
+            assert partial["points"] == full["points"][:2]

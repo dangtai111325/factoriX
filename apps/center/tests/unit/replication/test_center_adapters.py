@@ -338,7 +338,10 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     ]
     client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx"), query_rows=AsyncMock(return_value=result))
     repo = history_repository.TDengineHistoryRepository(client)
-    monkeypatch.setattr(repo, "query_replica_history", AsyncMock(return_value=(raw, True)))
+    async def typed_rows(*args, **kwargs):
+        return ([], False) if kwargs["value_type"] == "json" else (raw, True)
+
+    monkeypatch.setattr(repo, "query_replica_history", AsyncMock(side_effect=typed_rows))
     monkeypatch.setattr(history_repository, "get_history_provider", lambda: repo)
     monkeypatch.setattr(adapters, "_safe_one", AsyncMock(return_value={
         "current_epoch": 3, "effective_mode": "FULL_HISTORY", "replicated_from": start, "replicated_to": end,

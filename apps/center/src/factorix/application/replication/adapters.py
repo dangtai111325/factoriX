@@ -19,6 +19,7 @@ from factorix.application.fleet.progress import (
 )
 from factorix.application.live.freshness_service import freshness_service
 from factorix.application.replication.read_access import ReadGrant, replica_grants
+from factorix.application.replication.recorded_history import read_wrapped_recordings, unpack_signal_value
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import as_uuid, audit, fetch_all, fetch_one, iso_ms, parse_uuid, utcnow
 from factorix.platform.errors import AppError
@@ -1008,13 +1009,26 @@ async def query_replica_history(
     truncated = False
     rows: list[dict[str, Any]] = []
     interval = None
+    scalar_recorded = stream_kinds == ("signal_recorded",) and td_value_type in {
+        "float64", "int64", "bool", "string", "enum",
+    }
+    mixed_page = None
     hp = get_history_provider()
     if hp is not None and hasattr(hp, "query_replica_history"):
+        if scalar_recorded:
+            mixed_page = await read_wrapped_recordings(
+                hp, tenant_id, mapped_source_id=mapped_id, value_type=td_value_type,
+                active_epoch=active_epoch, strict_epoch=True, start_dt=after or start_dt,
+                end_dt=end_dt, max_points=max_points, at_offset=at_offset,
+            )
         can_bucket = (
             len(stream_kinds) == 1 and src_kind == "signal" and td_value_type in {"float64", "int64"}
             and hasattr(hp, "query_replica_buckets")
         )
-        if not (can_bucket and resolution == "bucket"):
+        if mixed_page is not None:
+            rows, truncated = mixed_page
+            can_bucket = False
+        elif not (can_bucket and resolution == "bucket"):
             rows, truncated = await hp.query_replica_history(
                 tenant_id, mapped_source_id=mapped_id, stream_kinds=stream_kinds, value_type=td_value_type,
                 active_epoch=active_epoch, strict_epoch=True, start_dt=after or start_dt, end_dt=end_dt,
@@ -1153,6 +1167,8 @@ async def query_replica_history(
         else:
             val = raw_val
         skind = str(r.get("stream_kind") or "signal_operational")
+        if scalar_recorded:
+            val = unpack_signal_value(val, td_value_type)
         pt: dict[str, Any] = {
             "ts": sample_timestamp(et),
             "data_epoch": active_epoch,
@@ -1194,6 +1210,9 @@ async def query_replica_history(
     # the wire enum stable and distinguish uncertainty from observed gaps.
     notes: list[str] = []
     coverage = "PARTIAL" if points or gap_items or active_backfills or truncated else "UNAVAILABLE"
+    if mixed_page is not None and (resolution == "bucket" or (resolution == "auto" and truncated)):
+        notes.append("Recorded backfill includes column values. Showing raw events because a numeric "
+                     "bucket would omit those values. Use a shorter window or page through Raw.")
     if eff_mode != "FULL_HISTORY" and not points:
         notes.append("Edge replication mode is LATEST. Historical series are not currently replicated to Center.")
     if gaps is None or active_backfills is None:
