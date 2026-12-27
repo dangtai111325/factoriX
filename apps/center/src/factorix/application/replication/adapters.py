@@ -919,6 +919,55 @@ def _unavailable_history(reason: str = "Source is not currently shared.") -> dic
     }
 
 
+async def _verified_history_gaps(
+    session: AsyncSession, gaps: list[dict[str, Any]], rows: list[dict[str, Any]],
+    *, tenant: UUID, origin: UUID, mapped: UUID, identity: dict[str, Any], kind: str,
+) -> list[dict[str, Any]]:
+    """Require direct evidence, not the latest checkpoint of an unrelated generation.
+
+    A gap has no field path. A stream-wide incident or a model gap cannot be
+    attributed to one signal/field. Buckets, empty pages and older journals
+    can also lack a witness. Leave these in Sync Health and report UNKNOWN.
+    """
+    if kind != "signal":
+        return []
+    candidates = [
+        g for g in gaps if g.get("mapped_source_id") == mapped and g.get("stream_generation")
+        and g.get("from_ts") is not None and g.get("to_ts") is not None and g["from_ts"] <= g["to_ts"]
+    ]
+    if not candidates or not identity.get("source_id") or not identity.get("origin_tenant_id"):
+        return []
+    # Bound the extra work to one batch of indexed event-key lookups, even for
+    # large exports. A missing witness is uncertainty, never proof of no gaps.
+    streams = {g["stream_kind"] for g in candidates}
+    keys = [
+        {"stream": row["stream_kind"], "key": row["event_key"]}
+        for row in rows[:64] if row.get("event_key") and row.get("stream_kind") in streams
+    ]
+    if not keys:
+        return []
+    matches = await _optional_rows(
+        session,
+        """
+        SELECT DISTINCT k.stream, receipt.stream_generation
+        FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(stream text, key text)
+        CROSS JOIN LATERAL (
+            SELECT i.stream_generation
+            FROM replication_inbox i
+            WHERE i.tenant_id=:tid AND i.origin_installation_id=:origin
+              AND i.stream_kind=k.stream AND i.event_key=k.key
+              AND i.origin_tenant_id=:otid AND i.source_epoch=:epoch
+              AND i.origin_source_id=:source AND i.source_kind='signal' AND i.state='APPLIED'
+            LIMIT 1
+        ) AS receipt
+        """,
+        {"keys": json.dumps(keys), "tid": tenant, "origin": origin, "otid": identity["origin_tenant_id"],
+         "epoch": identity["current_epoch"], "source": identity["source_id"]},
+    )
+    verified = {(m["stream"], m["stream_generation"]) for m in matches or []}
+    return [g for g in candidates if (g["stream_kind"], g["stream_generation"]) in verified]
+
+
 async def query_replica_history(
     session: AsyncSession,
     tenant_id: UUID,
@@ -960,7 +1009,7 @@ async def query_replica_history(
         session,
         """
         SELECT COALESCE(ep.current_epoch, 1) AS current_epoch,
-               m.origin_id AS source_id, resource.origin_id AS resource_id
+               m.origin_id AS source_id, m.origin_tenant_id, resource.origin_id AS resource_id
         FROM replica_identity_map m
         LEFT JOIN replica_origin_epochs ep ON ep.tenant_id=m.tenant_id
           AND ep.origin_installation_id=m.origin_installation_id AND ep.origin_tenant_id=m.origin_tenant_id
@@ -1046,7 +1095,7 @@ async def query_replica_history(
         raw_pg = await _optional_rows(
             session,
             """
-            SELECT event_time, source_time, value_json, source_quality, quality_reason, is_null, stream_kind
+            SELECT event_key, event_time, source_time, value_json, source_quality, quality_reason, is_null, stream_kind
             FROM replica_history_records
             WHERE tenant_id = :tid
               AND mapped_source_id = :msid
@@ -1076,6 +1125,7 @@ async def query_replica_history(
         for r in raw_pg[:max_points]:
             rows.append(
                 {
+                    "event_key": r.get("event_key"),
                     "event_time": r.get("event_time"),
                     "source_time": r.get("source_time"),
                     "value": _unwrap_v(r.get("value_json")),
@@ -1101,7 +1151,7 @@ async def query_replica_history(
     gaps = await _optional_rows(
         session,
         """
-        SELECT id, stream_kind, from_ts, to_ts, reason, estimated_count, resolution
+        SELECT id, stream_kind, mapped_source_id, stream_generation, from_ts, to_ts, reason, estimated_count, resolution
         FROM replication_gap_ranges
         WHERE tenant_id = :tid
           AND origin_installation_id = :oiid
@@ -1192,6 +1242,9 @@ async def query_replica_history(
         points.append(pt)
         times.append(et)
 
+    verified_gaps = await _verified_history_gaps(
+        session, gaps or [], rows, tenant=tenant_id, origin=oiid, mapped=mapped_id, identity=epoch_row, kind=src_kind,
+    )
     gap_items = [
         {
             "id": str(g["id"]),
@@ -1202,7 +1255,7 @@ async def query_replica_history(
             "estimated_count": g.get("estimated_count"),
             "resolution": str(g["resolution"]),
         }
-        for g in gaps or []
+        for g in verified_gaps
     ]
 
     # Capabilities combine modes and epochs. Even the extrema of the right
@@ -1223,7 +1276,10 @@ async def query_replica_history(
         notes.append("Historical backfill is still in progress for this source and time window.")
     if truncated:
         notes.append(f"Result truncated at max_points={max_points}. Query a narrower window.")
-    if not gap_items and not truncated and (points or eff_mode == "FULL_HISTORY"):
+    if len(gaps or []) > len(gap_items):
+        notes.append("Coverage UNKNOWN. Some Sync Health entries could not be matched to this source, "
+                     "field, time window and stream generation. This does not establish data loss.")
+    elif not gap_items and not truncated and (points or eff_mode == "FULL_HISTORY"):
         notes.append("Coverage UNKNOWN. Continuous coverage for this stream and epoch is unverified. "
                      "This does not establish data loss.")
 

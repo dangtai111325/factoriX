@@ -151,26 +151,36 @@ async def test_replica_latest_preserves_good_quality_and_last_value_during_wan_o
 
 
 @pytest.mark.asyncio
-async def test_query_replica_history_surfaces_gaps_without_interpolation(monkeypatch):
+@pytest.mark.parametrize("verified", [False, True])
+async def test_query_replica_history_surfaces_only_verified_gaps_without_interpolation(monkeypatch, verified):
     tenant_id = uuid4()
     sig_id = uuid4()
     edge_id = uuid4()
     start_dt = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
     end_dt = datetime(2026, 12, 1, 11, 0, 0, tzinfo=timezone.utc)
 
+    sender, source, generation = uuid4(), uuid4(), uuid4()
+
     async def fake_safe_one(session, sql, params):
-        return {"current_epoch": 2}
+        return {"current_epoch": 2, "source_id": source, "origin_tenant_id": sender}
 
     async def fake_safe_all(session, sql, params):
+        if "FROM replication_inbox" in sql:
+            assert params["otid"] == sender and params["source"] == source and params["epoch"] == 2
+            return [{"stream": "signal_operational", "stream_generation": generation if verified else uuid4()}]
+        if "FROM replication_backfill_jobs" in sql:
+            return []
         if "FROM replica_history_records" in sql:
             return [
-                {"event_time": start_dt + timedelta(minutes=5), "source_time": None, "value_json": {"v": 10.1}, "source_quality": "GOOD", "stream_kind": "signal_operational"},
+                {"event_key": "witness", "event_time": start_dt + timedelta(minutes=5), "source_time": None, "value_json": {"v": 10.1}, "source_quality": "GOOD", "stream_kind": "signal_operational"},
                 {"event_time": start_dt + timedelta(minutes=50), "source_time": None, "value_json": {"v": 12.3}, "source_quality": "GOOD", "stream_kind": "signal_operational"},
             ]
         return [
             {
                 "id": uuid4(),
                 "stream_kind": "signal_operational",
+                "mapped_source_id": sig_id,
+                "stream_generation": generation,
                 "from_ts": start_dt + timedelta(minutes=15),
                 "to_ts": start_dt + timedelta(minutes=40),
                 "reason": "EDGE_OUTAGE_RETENTION_EXPIRED",
@@ -193,8 +203,12 @@ async def test_query_replica_history_surfaces_gaps_without_interpolation(monkeyp
     res = await adapters.query_replica_history(_DummySession(), tenant_id, object(), meta, start_dt, end_dt, 500)
     assert len(res["points"]) == 2  # Never interpolates fake points inside the 25-minute gap
     assert res["coverage"] == "PARTIAL"
-    assert len(res["gap_ranges"]) == 1
-    assert res["gap_ranges"][0]["reason"] == "EDGE_OUTAGE_RETENTION_EXPIRED"
+    if verified:
+        assert len(res["gap_ranges"]) == 1
+        assert res["gap_ranges"][0]["reason"] == "EDGE_OUTAGE_RETENTION_EXPIRED"
+    else:
+        assert res["gap_ranges"] == []
+        assert "Coverage UNKNOWN" in res["notes"][0] and "stream generation" in res["notes"][0]
 
 
 @pytest.mark.asyncio

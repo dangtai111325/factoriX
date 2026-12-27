@@ -74,12 +74,15 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
             """, **params, request=str(uuid4()), selector=json.dumps(selector),
                 mode=mode, begin=start - timedelta(minutes=1), finish=finish)
 
-        async def gap(epoch, mode, target, stamp=start):
+        async def gap(epoch, mode, target, stamp=start, generation=None):
+            gap_id = uuid4()
             await _sql(db, """
                 INSERT INTO replication_gap_ranges
-                    (id, tenant_id, origin_installation_id, stream_kind, mapped_source_id, source_epoch, reason, from_ts)
-                VALUES (gen_random_uuid(), :tid, :edge, :mode, :target, :epoch, 'CAPTURE_FAILED', :stamp)
-            """, **params, mode=mode, target=target, epoch=epoch, stamp=stamp)
+                    (id, tenant_id, origin_installation_id, stream_kind, mapped_source_id, source_epoch, reason,
+                     from_ts, to_ts, stream_generation, estimated_count)
+                VALUES (:gap, :tid, :edge, :mode, :target, :epoch, 'CAPTURE_FAILED', :stamp, :stamp, :generation, 1)
+            """, **params, mode=mode, target=target, epoch=epoch, stamp=stamp, generation=generation, gap=gap_id)
+            return str(gap_id)
 
         await gap(1, stream, mapped)
         await gap(2, other, mapped)
@@ -122,10 +125,56 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
             """, **params)).scalar_one()
             await backfill({"signal_ids": [str(source)], "resource_ids": [str(resource)]})
         assert any("backfill" in note for note in (await query())["notes"])
+        # A stream-level, legacy or different-generation entry is not evidence
+        # for the selected series. A model gap cannot identify its field.
+        generation = uuid4()
         await gap(2, stream, mapped)
+        await gap(2, stream, None, generation=generation)
+        await gap(2, stream, mapped, generation=uuid4())
+        await _sql(db, """
+            INSERT INTO replication_inbox (id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind,
+                stream_generation, seq, event_key, source_kind, origin_source_id, source_epoch, payload_json,
+                content_hash, state)
+            VALUES (gen_random_uuid(), :tid, :edge, :otid, :stream, :generation, 1, 'kept', :kind, :source, 2,
+                    '{}'::jsonb, 'fixture', 'APPLIED')
+        """, **params, generation=generation, kind=kind)
         scoped = await query()
-        assert len(scoped["gap_ranges"]) == 1 and scoped["gap_ranges"][0]["stream_kind"] == stream
+        assert not scoped["gap_ranges"] and any("Coverage UNKNOWN" in note for note in scoped["notes"])
+        exact = await gap(2, stream, mapped, generation=generation)
+        scoped = await query()
+        assert [g["id"] for g in scoped["gap_ranges"]] == ([] if model else [exact])
+        assert any("Coverage UNKNOWN" in note for note in scoped["notes"])
+        assert scoped["points"] == one["points"]
+        for column, value in (("state", "RECEIVED"), ("origin_tenant_id", uuid4()),
+                              ("origin_source_id", uuid4()), ("source_epoch", 3), ("event_key", "absent")):
+            async with db.begin_nested() as transaction:
+                await _sql(db, f"UPDATE replication_inbox SET {column}=:value WHERE tenant_id=:tid",
+                           value=value, tid=tenant)
+                assert (await query())["gap_ranges"] == []
+                await transaction.rollback()
 
+        from factorix.application.replication import backfill_preview
+
+        async def grants(*_):
+            return {mapped: ReadGrant(edge, kind, frozenset({"rpm"}))}
+
+        monkeypatch.setattr(backfill_preview, "replica_grants", grants)
+
+        async def estimate():
+            result = await backfill_preview.center_backfill_preview(
+                db, tenant_id=tenant, origin_installation_id=edge, history_mode=stream,
+                selector={}, from_ts=start, to_ts=end,
+            )
+            return result["estimated_missing_records"]
+
+        assert await estimate() is None  # Do not count the other generations.
+        await _sql(db, """
+            UPDATE replication_gap_ranges SET resolution='RECOVERED' WHERE tenant_id=:tid AND id<>:gap
+        """, tid=tenant, gap=exact)
+        assert await estimate() == (None if model else 1)
+        await _sql(db, "UPDATE replication_inbox SET stream_generation=gen_random_uuid() WHERE tenant_id=:tid",
+                   tid=tenant)
+        assert await estimate() is None
         # A failed optional read must be reported as unknown and leave the session usable.
         read = adapters._optional_rows
 
@@ -182,10 +231,33 @@ async def test_recorded_signal_mixes_native_and_backfill_tables_without_dropping
             (1, "GOOD"), (2, "BAD"), (None, "GOOD"), (42, "GOOD"),
         ]
         assert "UNKNOWN" in full["notes"][0] and full["coverage"] == "PARTIAL"
+        # The wrapped BAD event came from a different physical subtable than
+        # the first scalar. A matching receipt, not quality, identifies its generation.
+        generation, incident = uuid4(), uuid4()
+        await _sql(db, """
+            INSERT INTO replication_inbox (id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind,
+                stream_generation, seq, event_key, source_kind, origin_source_id, source_epoch, payload_json,
+                content_hash, state)
+            VALUES (gen_random_uuid(), :tid, :origin, :sender, 'signal_recorded', :generation, 1, 'b', 'signal',
+                    :source, 1, '{}'::jsonb, :digest, 'APPLIED')
+        """, tid=tenant, origin=origin, sender=sender, generation=generation, source=source, digest="a" * 64)
+        await _sql(db, """
+            INSERT INTO replication_gap_ranges (id, tenant_id, origin_installation_id, mapped_source_id,
+                stream_kind, source_epoch, reason, from_ts, to_ts, stream_generation)
+            VALUES (:id, :tid, :origin, :mapped, 'signal_recorded', 1, 'CAPTURE_FAILED', :at, :at, gen_random_uuid())
+        """, id=incident, tid=tenant, origin=origin, mapped=mapped, at=start)
+        unrelated = await query(4)
+        assert unrelated["points"] == full["points"] and not unrelated["gap_ranges"]
+        assert any("Coverage UNKNOWN" in note for note in unrelated["notes"])
+        await _sql(db, "UPDATE replication_gap_ranges SET stream_generation=:generation WHERE id=:id",
+                   generation=generation, id=incident)
+        assert [g["id"] for g in (await query(4))["gap_ranges"]] == [str(incident)]
+
         pages = []
         for offset in range(4):
             page = await query(1, start if offset else None, offset)
             pages.extend(page["points"])
+            assert bool(page["gap_ranges"]) == (offset == 1)
             cursor = page["next_cursor"]
             if offset < 3:
                 assert cursor.endswith(f"#{offset + 1}")
