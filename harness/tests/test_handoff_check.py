@@ -1,6 +1,7 @@
 """Exercise the delivery gate with local Git state and disposable evidence."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -27,7 +28,7 @@ class HandoffCheck(TestCase):
         run = dict(self.proof, conclusion="success", commit=self.head)
         self.results = {
             "revision": self.head,
-            "items": {"A": self.proof.copy()},
+            "items": {"A": dict(self.proof, assessment="PASS", reason="All fixtures matched")},
             "review": {key: self.proof.copy() for key in REVIEW},
             "targets": {"station": dict(self.proof, image=self.image, running_image=self.image,
                                         built=self.head, served=self.head, running=self.head,
@@ -69,6 +70,29 @@ class HandoffCheck(TestCase):
             row[key] = good
         self.results["revision"] = "0" * 40
         self.assertEqual(self.verify("candidate"), "FAIL")
+
+    def test_focused_success_does_not_override_partial_acceptance(self):
+        item = self.results["items"]["A"]
+        for value in ("PARTIAL", "FOCUSED_PASS", "SKIP", "NOT_RUN", None):
+            item["assessment"] = value
+            self.assertEqual(self.verify("candidate"), "FAIL")
+        item.pop("assessment")
+        self.assertEqual(self.verify(), "FAIL")
+        item.update(assessment="PASS", reason="  ")
+        self.assertEqual(self.verify(), "FAIL")
+
+    def test_criteria_are_pinned_outside_the_checkout(self):
+        path = self.folder / "criteria.md"
+        path.write_bytes(b"check empty, full, replay and restart")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.scope.update(criteria=path.name, criteria_sha256=digest)
+        self.assertEqual(self.verify(), "FAIL")
+        self.results.update(criteria_sha256=digest)
+        self.assertEqual(self.verify(), "PASS")
+        path.write_bytes(b"check empty")
+        self.assertEqual(self.verify("candidate"), "FAIL")
+        self.scope.update(criteria="../criteria.md")
+        self.assertEqual(self.verify(), "FAIL")
 
     def test_clean_sources(self):
         self.assertEqual(len(list(artifacts(["src/a.pyc", "src/dist/a", "report.tmp", "src/main.py"]))), 3)

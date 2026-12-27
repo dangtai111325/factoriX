@@ -1,6 +1,7 @@
 """Read-only consistency checks for a scoped industrial delivery. No network or deployment."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -92,7 +93,25 @@ def check(root, scope_file, results_file, phase):
             findings.append(f"{key} differs from planned IDs (missing {len(expected - set(group))}, extra {len(set(group) - expected)})")
         return {k: passed(f"{key}.{k}", v) for k, v in group.items() if k in expected}
 
-    records("items", items)
+    item_rows = records("items", items)
+    for name, row in item_rows.items():
+        if row.get("assessment") != "PASS":
+            findings.append(f"items.{name} needs full acceptance against the planned criteria")
+        if not isinstance(row.get("reason"), str) or not row["reason"].strip():
+            findings.append(f"items.{name} needs an acceptance rationale")
+    # A focused test result and the acceptance decision are distinct. Bind
+    # observations to the approved plan when an external matrix is provided.
+    if "criteria" in scope:
+        ref = scope["criteria"]
+        plan = repo.safe_file(paths[0].parent, ref) if isinstance(ref, str) and ref else None
+        if not plan or not 0 < plan.stat().st_size <= 4 * 1024 * 1024:
+            findings.append("planned criteria file missing, empty or oversized")
+        else:
+            digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+            if digest != scope.get("criteria_sha256") or digest != observed.get("criteria_sha256"):
+                findings.append("the approved criteria and observed checks must have the same digest")
+    elif "criteria_sha256" in scope or "criteria_sha256" in observed:
+        findings.append("missing criteria reference")
     records("review", set(REVIEW))
     deployed = records("targets", targets)
     for name, row in deployed.items():
