@@ -222,6 +222,10 @@ Rule Engine phân tích AST (cây cú pháp), không chạy Python `eval`. Tham 
 | **Time & Quality** | 6 | `now()`, `ts($ref)`, `latest_ts($ref, ...)`, `age($ref)`, `quality($ref)`, `value_at($ref, time)` | Lấy giờ hệ thống, timestamp nguồn mới nhất (`source_timestamp`), độ trễ `age`, chất lượng `GOOD`/`UNCERTAIN`/`BAD`, truy xuất giá trị quá khứ `value_at` |
 | **Logic** | 3 | `if(cond, a, b)`, `coalesce(a, b, ...)`, `isnull(x)` | Rẽ nhánh điều kiện (chỉ tính nhánh được chọn), lấy giá trị khác `null` đầu tiên, kiểm tra `null` |
 
+### Đối chiếu giá trị 0 trong KPI
+
+Mở **Calculation** rồi **Previous calculations** cho trường tính cục bộ dùng `coalesce`. Kiểm tra nhánh đã chọn và tuổi mẫu tại lúc tính. Kết quả 0 có chất lượng tốt vẫn có thể đến từ giá trị dự phòng. Hệ thống kiểm tra tối đa năm biên nhận ngay trước lần hiện tại. Mục thiếu quyền đọc, khác phiên bản hoặc thiếu bằng chứng sẽ không hiện. Không dùng giá trị hiện tại để giải thích một lần tính cũ.
+
 ## 5. Storage và Historian
 
 ```mermaid
