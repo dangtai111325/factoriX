@@ -1066,6 +1066,25 @@ async def test_real_pg_td_calculated_and_model_streams_r09_r10(monkeypatch) -> N
             assert {r['stream_kind']: r['value'] for r in models} == {
                 'model_snapshot': {'temp': 12.25, 'state': 'Đang chạy'}, 'model_recorded': {'temp': 13.75}}
 
+            from types import SimpleNamespace
+            from factorix.application.replication import adapters
+            from factorix.application.replication.read_access import ReadGrant
+            from factorix.modules import history_repository
+
+            monkeypatch.setattr(history_repository, "get_history_provider", lambda: hp)
+            grant = ReadGrant(origin, "model", frozenset({"temp", "state"}))
+            for mode, field, expected in (("recorded", "temp", [13.75]), ("operational", "temp", [12.25]),
+                                          ("recorded", "state", [])):
+                meta = dict(kind="model_field", mapped_source_id=mapped_model, origin_installation_id=origin,
+                            field_path=field, provenance={})
+                history = await adapters.query_replica_history(
+                    center, tid, SimpleNamespace(), meta, now, now + timedelta(seconds=2), 5, mode=mode,
+                    _request_grants={mapped_model: grant},
+                )
+                assert [p["value"] for p in history["points"]] == expected
+                assert any(f"{len(expected)} across {len(expected)} stream" in n for n in history["notes"])
+                assert any("UNKNOWN" in n for n in history["notes"])
+
 
 @pytest.mark.asyncio
 async def test_real_pg_td_offline_epoch_transition_and_post_reset_model_r11_r12(monkeypatch) -> None:

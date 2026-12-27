@@ -136,8 +136,9 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
                 stream_generation, seq, event_key, source_kind, origin_source_id, source_epoch, payload_json,
                 content_hash, state)
             VALUES (gen_random_uuid(), :tid, :edge, :otid, :stream, :generation, 1, 'kept', :kind, :source, 2,
-                    '{}'::jsonb, 'fixture', 'APPLIED')
-        """, **params, generation=generation, kind=kind)
+                    CAST(:payload AS jsonb), 'fixture', 'APPLIED')
+        """, **params, generation=generation, kind=kind,
+            payload=json.dumps({"source": {"field_path": "rpm"}} if model else {}))
         scoped = await query()
         assert not scoped["gap_ranges"] and any("Coverage UNKNOWN" in note for note in scoped["notes"])
         exact = await gap(2, stream, mapped, generation=generation)
@@ -242,6 +243,11 @@ async def test_recorded_signal_mixes_native_and_backfill_tables_without_dropping
                     :source, 1, '{}'::jsonb, :digest, 'APPLIED')
         """, tid=tenant, origin=origin, sender=sender, generation=generation, source=source, digest="a" * 64)
         await _sql(db, """
+            INSERT INTO replica_history_records (tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
+                stream_kind, event_key, event_time, value_type, content_hash)
+            VALUES (:tid, :mapped, :origin, 1, 'signal_recorded', 'b', :at, 'json', :digest)
+        """, tid=tenant, mapped=mapped, origin=origin, at=start, digest="a" * 64)
+        await _sql(db, """
             INSERT INTO replication_gap_ranges (id, tenant_id, origin_installation_id, mapped_source_id,
                 stream_kind, source_epoch, reason, from_ts, to_ts, stream_generation)
             VALUES (:id, :tid, :origin, :mapped, 'signal_recorded', 1, 'CAPTURE_FAILED', :at, :at, gen_random_uuid())
@@ -257,7 +263,8 @@ async def test_recorded_signal_mixes_native_and_backfill_tables_without_dropping
         for offset in range(4):
             page = await query(1, start if offset else None, offset)
             pages.extend(page["points"])
-            assert bool(page["gap_ranges"]) == (offset == 1)
+            # Same window, same evidence, including pages without the witness.
+            assert [g["id"] for g in page["gap_ranges"]] == [str(incident)]
             cursor = page["next_cursor"]
             if offset < 3:
                 assert cursor.endswith(f"#{offset + 1}")
@@ -269,3 +276,102 @@ async def test_recorded_signal_mixes_native_and_backfill_tables_without_dropping
             assert partial["truncated"] and not partial["downsampled"]
             assert "raw events" in partial["notes"][0]
             assert partial["points"] == full["points"][:2]
+
+
+@pytest.mark.asyncio
+async def test_field_evidence_uses_full_window_receipts_not_neighbors_or_first_page(monkeypatch):
+    from factorix.application.replication import backfill_preview
+    from factorix.modules.history_budget import MAX_ROWS
+
+    tid, origin, sender, source, mapped, generation, another = (uuid4() for _ in range(7))
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(hours=1)
+    path = "axis/0/a~1b"
+    field = {"axis": [{"a/b": 0}]}
+    meta = dict(mapped_source_id=mapped, origin_installation_id=origin, provenance={"effective_mode": "FULL_HISTORY"},
+                kind="model_field", field_path=path)
+    allowed = {mapped: ReadGrant(origin, "model", frozenset({path}))}
+
+    async def grants(*_):
+        return allowed
+
+    monkeypatch.setattr(backfill_preview, "replica_grants", grants)
+    monkeypatch.setattr(history_repository, "get_history_provider", lambda: None)
+    async with _pg() as db:
+        params = dict(tid=tid, origin=origin, sender=sender, source=source, mapped=mapped)
+        await _seed_tenant(db, tid)
+        await _sql(db, """
+            INSERT INTO replica_identity_map (id, tenant_id, origin_installation_id, origin_tenant_id, kind,
+                                              origin_id, center_id)
+            VALUES (gen_random_uuid(), :tid, :origin, :sender, 'model', :source, :mapped)
+        """, **params)
+
+        async def query(mode="recorded", *, limit=100, after=None, offset=0, left=start, right=end):
+            return await adapters.query_replica_history(
+                db, tid, SimpleNamespace(value_type="float64"), meta, left, right, limit, mode=mode, after=after,
+                at_offset=offset, _request_grants=allowed,
+            )
+
+        async def preview(stream):
+            return (await backfill_preview.center_backfill_preview(
+                db, tenant_id=tid, origin_installation_id=origin, history_mode=stream,
+                selector={}, from_ts=start, to_ts=end,
+            ))["already_replicated_range"]
+
+        async def event(seq, data, *, stream="model_recorded", key=path, gen=generation, corrupt=False):
+            stamp = start + timedelta(seconds=seq)
+            body = dict(source={"field_path": key}, value=data)
+            args = dict(**params, seq=seq, stamp=stamp, stream=stream, key=f"m-{seq}",
+                        gen=gen, inbox=json.dumps(body), data=json.dumps({"v": data}))
+            await _sql(db, """
+                INSERT INTO replica_history_records
+                    (tenant_id, mapped_source_id, origin_installation_id, origin_epoch, stream_kind, event_key,
+                     event_time, value_type, value_json, source_quality, content_hash)
+                VALUES (:tid,:mapped,:origin,1,:stream,:key,:stamp,'json',CAST(:data AS jsonb),'BAD','fixture')
+            """, **args)
+            await _sql(db, """
+                INSERT INTO replication_inbox
+                    (id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind, stream_generation, seq,
+                     event_key, source_kind, origin_source_id, source_epoch, payload_json, content_hash, state)
+                VALUES (gen_random_uuid(),:tid,:origin,:sender,:stream,:gen,:seq,:key,'model',:source,1,
+                        CAST(:inbox AS jsonb),:digest,'APPLIED')
+            """, **args, digest="different" if corrupt else "fixture")
+            return stamp.isoformat()
+
+        # The recorder may use the same column name on two physical targets.
+        await event(1, field, key="other")
+        await event(2, {"axis": [{"a/b": 9}], "model_field_path": "other"})
+        first = await event(3, {"column": None})
+        last = await event(4, {"column": 14}, gen=another)
+        await event(5, {"column": 15}, corrupt=True)
+        await event(3600, field)
+        assert await preview("model_recorded") == {"from": first, "to": last}
+        snapshot = await event(6, json.dumps(field), stream="model_snapshot", key=None)
+        snapshot_null = await event(7, {"axis": [{"a/b": None}]}, stream="model_snapshot", key=None)
+        await event(8, {"axis": [{"sibling": 32}]}, stream="model_snapshot", key=None)
+        await event(9, "invalid JSON", stream="model_snapshot", key=None)
+        assert await preview("model_snapshot") == {"from": snapshot, "to": snapshot_null}
+
+        observed = await query()
+        assert [(p["value"], p["quality"]) for p in observed["points"]] == [(None, "BAD"), (14, "BAD")]
+        assert any("2 across 2 stream" in note for note in observed["notes"])
+        assert any("UNKNOWN" in note for note in observed["notes"])
+        other = await query("operational")
+        assert [p["value"] for p in other["points"]] == [0, None]
+        assert any("2 across 1 stream" in note for note in other["notes"])
+        first_page = await query(limit=1)
+        assert first_page["points"] == [] and first_page["next_cursor"]
+        assert any("2 across 2 stream" in note for note in first_page["notes"])
+        empty = await query(left=start + timedelta(minutes=2))
+        assert empty["coverage"] == "UNAVAILABLE" and any("UNKNOWN" in n for n in empty["notes"])
+
+        # Window evidence must not depend on the page or sample a prefix when over budget.
+        await _sql(db, """
+            INSERT INTO replica_history_records (tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
+                stream_kind, event_key, event_time, value_type, content_hash)
+            SELECT :tid,:mapped,:origin,1,'model_recorded','extra-'||n,:at,'json','test'
+            FROM generate_series(1,CAST(:n AS int)) n
+        """, **params, at=start + timedelta(minutes=1), n=MAX_ROWS)
+        assert any("shorter window" in n for n in (await query(limit=1))["notes"])
+        assert await preview("model_recorded") == {"from": None, "to": None}
+        assert await preview("model_snapshot") == {"from": snapshot, "to": snapshot_null}

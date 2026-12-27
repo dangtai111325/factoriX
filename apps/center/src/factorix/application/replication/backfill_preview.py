@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.replication.history_evidence import WINDOW_EVIDENCE, window_params
 from factorix.application.replication.read_access import replica_grants
 from factorix.modules.common import as_uuid, fetch_all, fetch_one
 from factorix.platform.errors import AppError
@@ -29,55 +29,35 @@ _CANDIDATES = """
       AND (CAST(:oiid AS uuid) IS NULL OR m.origin_installation_id=:oiid)
 """
 
-# The capabilities table combines representations and epochs. Use the applied
-# history journal's typed time and source index, not those broad bounds.
-_EVIDENCE = """
-    WITH permitted AS (
-        SELECT a.*, COALESCE(ep.current_epoch, 1) AS epoch
-        FROM jsonb_to_recordset(CAST(:permitted AS jsonb))
-             AS a(mapped uuid, origin uuid, otid uuid, source uuid, fields jsonb)
-        LEFT JOIN replica_origin_epochs ep ON ep.tenant_id=:tid
-          AND ep.origin_installation_id=a.origin AND ep.origin_tenant_id=a.otid
+# A signal journal is already source-specific. Keep its original bounds even
+# when the window is too large for receipt matching. Model rows are shared by
+# many fields, so only use the subset witnessed for the caller's grants.
+_EVIDENCE = WINDOW_EVIDENCE + """
+    , ranges AS (
+        SELECT h.event_time FROM permitted p
+        JOIN replica_history_records h ON h.tenant_id=:tid AND h.mapped_source_id=p.mapped
+          AND h.origin_installation_id=p.origin AND h.origin_epoch=p.epoch
+        WHERE CAST(:signal AS boolean) AND h.stream_kind=:hm
+          AND h.event_time >= :fts AND h.event_time < :tts
+        UNION ALL
+        SELECT event_time FROM matched WHERE NOT CAST(:signal AS boolean)
+    ), generations AS (
+        SELECT DISTINCT mapped, stream_generation FROM matched
     )
-    SELECT MIN(h.event_time) AS rf, MAX(h.event_time) AS rt,
-           -- Only estimate complete, source-specific signal ranges. A missing
-           -- generation witness in the bounded recent sample makes the entire
-           -- estimate unknown. The gap ledger has no model field identity.
+    SELECT MIN(event_time) AS rf, MAX(event_time) AS rt,
            (SELECT CASE WHEN bool_and(
-                g.estimated_count IS NOT NULL AND g.stream_generation IS NOT NULL
+                g.estimated_count IS NOT NULL AND verified.stream_generation IS NOT NULL
                 AND g.from_ts IS NOT NULL AND g.to_ts IS NOT NULL
                 AND g.from_ts >= :fts AND g.to_ts < :tts AND g.to_ts >= g.from_ts
-                AND EXISTS (
-                    SELECT 1 FROM (
-                        SELECT r.event_key, r.stream_kind, r.origin_epoch
-                        FROM replica_history_records r
-                        WHERE r.tenant_id=:tid AND r.mapped_source_id=p.mapped
-                          AND r.origin_installation_id=p.origin AND r.event_time >= :fts AND r.event_time < :tts
-                        ORDER BY r.event_time DESC, r.event_key DESC LIMIT 64
-                    ) sample
-                    JOIN replication_inbox i ON i.tenant_id=:tid AND i.origin_installation_id=p.origin
-                      AND i.stream_kind=sample.stream_kind AND i.event_key=sample.event_key
-                    WHERE sample.stream_kind=:hm AND sample.origin_epoch=p.epoch AND i.source_epoch=p.epoch
-                      AND i.origin_tenant_id=p.otid AND i.origin_source_id=p.source AND i.source_kind='signal'
-                      AND i.stream_generation=g.stream_generation AND i.state='APPLIED'
-                )
             ) THEN SUM(g.estimated_count) END FROM permitted p
             JOIN replication_gap_ranges g ON g.tenant_id=:tid AND g.mapped_source_id=p.mapped
               AND g.origin_installation_id=p.origin AND g.source_epoch=p.epoch
+            LEFT JOIN generations verified ON verified.mapped=p.mapped
+              AND verified.stream_generation=g.stream_generation
             WHERE CAST(:estimate AS boolean) AND g.stream_kind=:hm AND g.resolution='UNRESOLVED'
               AND (g.from_ts IS NULL OR g.from_ts < :tts) AND (g.to_ts IS NULL OR g.to_ts >= :fts)
            ) AS est
-    FROM permitted p
-    JOIN replica_history_records h ON h.tenant_id=:tid AND h.mapped_source_id=p.mapped
-      AND h.origin_installation_id=p.origin AND h.origin_epoch=p.epoch
-    WHERE h.stream_kind=:hm AND h.event_time >= :fts AND h.event_time < :tts
-      AND (:hm <> 'model_recorded' OR EXISTS (
-          SELECT 1 FROM replication_inbox e
-          WHERE e.tenant_id=h.tenant_id AND e.origin_installation_id=p.origin AND e.origin_tenant_id=p.otid
-            AND e.stream_kind=h.stream_kind AND e.event_key=h.event_key AND e.origin_source_id=p.source
-            AND e.source_epoch=p.epoch AND e.state='APPLIED'
-            AND jsonb_exists(p.fields, e.payload_json #>> '{source,field_path}')
-      ))
+    FROM ranges
 """
 
 
@@ -126,8 +106,8 @@ async def center_backfill_preview(
     evidence = {}
     if permitted:
         evidence = await fetch_one(session, _EVIDENCE, {
-            "tid": tenant_id, "hm": history_mode, "permitted": json.dumps(permitted), "fts": from_ts, "tts": to_ts,
-            "estimate": not selector and kind == "signal",
+            **window_params(tenant_id, permitted, (history_mode,), from_ts, to_ts),
+            "signal": kind == "signal", "estimate": not selector and kind == "signal",
         }) or {}
     # A missing gap ledger does not prove zero loss. Edge retention is not
     # inferable from a mixed-mode Center capability or from the applied span.

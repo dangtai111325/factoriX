@@ -166,8 +166,13 @@ async def test_query_replica_history_surfaces_only_verified_gaps_without_interpo
 
     async def fake_safe_all(session, sql, params):
         if "FROM replication_inbox" in sql:
-            assert params["otid"] == sender and params["source"] == source and params["epoch"] == 2
-            return [{"stream": "signal_operational", "stream_generation": generation if verified else uuid4()}]
+            import json
+
+            scope, = json.loads(params["permitted"])
+            assert scope["otid"] == str(sender) and scope["source"] == str(source)
+            assert params["fts"] == start_dt and params["tts"] == end_dt
+            return [{"stream": "signal_operational", "stream_generation": generation if verified else uuid4(),
+                     "epoch": 2, "exceeded": False}]
         if "FROM replication_backfill_jobs" in sql:
             return []
         if "FROM replica_history_records" in sql:

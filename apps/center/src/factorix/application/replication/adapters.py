@@ -18,6 +18,7 @@ from factorix.application.fleet.progress import (
     fleet_sync_state as _fallback_fleet_sync_state,
 )
 from factorix.application.live.freshness_service import freshness_service
+from factorix.application.replication.history_evidence import HISTORY_WITNESSES, RECORDED_SCOPE, window_params
 from factorix.application.replication.read_access import ReadGrant, replica_grants
 from factorix.application.replication.recorded_history import read_wrapped_recordings, unpack_signal_value
 from factorix.modules import storage_bindings as SB
@@ -919,53 +920,42 @@ def _unavailable_history(reason: str = "Source is not currently shared.") -> dic
     }
 
 
-async def _verified_history_gaps(
-    session: AsyncSession, gaps: list[dict[str, Any]], rows: list[dict[str, Any]],
-    *, tenant: UUID, origin: UUID, mapped: UUID, identity: dict[str, Any], kind: str,
-) -> list[dict[str, Any]]:
-    """Require direct evidence, not the latest checkpoint of an unrelated generation.
-
-    A gap has no field path. A stream-wide incident or a model gap cannot be
-    attributed to one signal/field. Buckets, empty pages and older journals
-    can also lack a witness. Leave these in Sync Health and report UNKNOWN.
-    """
-    if kind != "signal":
-        return []
+async def _window_gaps(
+    session: AsyncSession, gaps: list[dict[str, Any]], *, tenant: UUID, origin: UUID,
+    mapped: UUID, identity: dict[str, Any], field: str | None, modes: tuple[str, ...],
+    start: datetime, end: datetime,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Check the whole requested window, never just the current page or latest checkpoint."""
     candidates = [
         g for g in gaps if g.get("mapped_source_id") == mapped and g.get("stream_generation")
         and g.get("from_ts") is not None and g.get("to_ts") is not None and g["from_ts"] <= g["to_ts"]
     ]
-    if not candidates or not identity.get("source_id") or not identity.get("origin_tenant_id"):
-        return []
-    # Bound the extra work to one batch of indexed event-key lookups, even for
-    # large exports. A missing witness is uncertainty, never proof of no gaps.
-    streams = {g["stream_kind"] for g in candidates}
-    keys = [
-        {"stream": row["stream_kind"], "key": row["event_key"]}
-        for row in rows[:64] if row.get("event_key") and row.get("stream_kind") in streams
-    ]
-    if not keys:
-        return []
-    matches = await _optional_rows(
-        session,
-        """
-        SELECT DISTINCT k.stream, receipt.stream_generation
-        FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(stream text, key text)
-        CROSS JOIN LATERAL (
-            SELECT i.stream_generation
-            FROM replication_inbox i
-            WHERE i.tenant_id=:tid AND i.origin_installation_id=:origin
-              AND i.stream_kind=k.stream AND i.event_key=k.key
-              AND i.origin_tenant_id=:otid AND i.source_epoch=:epoch
-              AND i.origin_source_id=:source AND i.source_kind='signal' AND i.state='APPLIED'
-            LIMIT 1
-        ) AS receipt
-        """,
-        {"keys": json.dumps(keys), "tid": tenant, "origin": origin, "otid": identity["origin_tenant_id"],
-         "epoch": identity["current_epoch"], "source": identity["source_id"]},
-    )
-    verified = {(m["stream"], m["stream_generation"]) for m in matches or []}
-    return [g for g in candidates if (g["stream_kind"], g["stream_generation"]) in verified]
+    if not candidates and not field:
+        return [], None
+    if not identity.get("source_id") or not identity.get("origin_tenant_id"):
+        return [], None
+    allowed = {
+        "mapped": str(mapped), "origin": str(origin), "otid": str(identity["origin_tenant_id"]),
+        "source": str(identity["source_id"]), "fields": [field] if field else [],
+    }
+    witnesses = await _optional_rows(session, HISTORY_WITNESSES, window_params(tenant, [allowed], modes, start, end))
+    if not witnesses or any(w["epoch"] != identity["current_epoch"] for w in witnesses):
+        return [], "Coverage UNKNOWN. Applied receipts could not be verified for the selected epoch."
+    if witnesses[0]["exceeded"]:
+        return [], "Coverage UNKNOWN. Choose a shorter window to verify all applied receipts."
+    verified = {(w["stream"], w["stream_generation"]) for w in witnesses if w["stream_generation"]}
+    matching = [g for g in candidates if (g["stream_kind"], g["stream_generation"]) in verified]
+    if not field:
+        return matching, None
+    # A model-level incident has no field identity. Positive evidence for a
+    # field in one generation does not assign a missing event to that field.
+    observed = sum(w["observed"] for w in witnesses)
+    note = (f"Applied receipts for this field in the requested window: {observed} "
+            f"across {len(verified)} stream generation(s), regardless of quality. "
+            "Receipts do not prove continuous coverage.")
+    if matching:
+        note += " A model incident matches a generation but does not identify the affected field."
+    return [], note
 
 
 async def query_replica_history(
@@ -1191,6 +1181,18 @@ async def query_replica_history(
          "fields": json.dumps([{"model_id": source_id, "field_path": field_path}])},
     )
 
+    recordings = [r for r in rows if r.get("stream_kind") == "model_recorded" and r.get("event_key")]
+    field_scope = {}
+    if recordings and field_path:
+        scoped = await _optional_rows(session, RECORDED_SCOPE, {
+            "keys": [r["event_key"] for r in recordings], "times": [r["event_time"] for r in recordings],
+            "mapped": mapped_id, "tid": tenant_id, "origin": oiid, "otid": epoch_row["origin_tenant_id"],
+            "source": epoch_row["source_id"], "epoch": active_epoch, "path": field_path,
+        })
+        if scoped is None:
+            raise AppError(503, "REPLICA_HISTORY_UNAVAILABLE", "Recorded field identity could not be verified.")
+        field_scope = {item["event_key"]: bool(item["exact"]) for item in scoped}
+
     points: list[dict[str, Any]] = []
     times: list[datetime] = []
     for r in rows:
@@ -1207,9 +1209,15 @@ async def query_replica_history(
             except Exception:
                 pass
         if field_path:
-            if not isinstance(raw_val, dict):
-                continue
+            exact = field_scope.get(r.get("event_key")) if r.get("stream_kind") == "model_recorded" else None
+            if exact is False:
+                continue  # A sibling can use a physical column named like this logical field.
             found, val = SB.extract_field(raw_val, field_path)
+            if not found and exact and isinstance(raw_val, dict) and len(raw_val) == 1:
+                # Backfill wraps a single physical column. A verified field
+                # receipt is required before reading an alias, including null.
+                val = next(iter(raw_val.values()))
+                found = not isinstance(val, (dict, list))
             if not found:
                 # An unrelated field's sample cannot establish even a null
                 # observation for the requested path. Explicit null is kept.
@@ -1242,8 +1250,9 @@ async def query_replica_history(
         points.append(pt)
         times.append(et)
 
-    verified_gaps = await _verified_history_gaps(
-        session, gaps or [], rows, tenant=tenant_id, origin=oiid, mapped=mapped_id, identity=epoch_row, kind=src_kind,
+    verified_gaps, evidence_note = await _window_gaps(
+        session, gaps or [], tenant=tenant_id, origin=oiid, mapped=mapped_id, identity=epoch_row,
+        field=field_path, modes=stream_kinds, start=start_dt, end=end_dt,
     )
     gap_items = [
         {
@@ -1279,9 +1288,11 @@ async def query_replica_history(
     if len(gaps or []) > len(gap_items):
         notes.append("Coverage UNKNOWN. Some Sync Health entries could not be matched to this source, "
                      "field, time window and stream generation. This does not establish data loss.")
-    elif not gap_items and not truncated and (points or eff_mode == "FULL_HISTORY"):
+    elif not gap_items and (points or eff_mode == "FULL_HISTORY"):
         notes.append("Coverage UNKNOWN. Continuous coverage for this stream and epoch is unverified. "
                      "This does not establish data loss.")
+    if evidence_note:
+        notes.append(evidence_note)
 
     return {
         "status": "OK" if points else "NO_DATA",
