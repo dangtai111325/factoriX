@@ -1,7 +1,7 @@
 """Snapshot mapping test on a disposable database. No table creation or mutation."""
 
 import os
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import asyncpg
 import pytest
@@ -29,18 +29,25 @@ async def test_live_snapshot_conversion_and_timestamp_before_start():
     async def report(job_id, body):
         results.append(body)
 
-    async def no_credential(ref):
-        raise AssertionError("Isolated trust-authenticated database only.")
+    # The CI service requires password auth. Keep the fixture password out of
+    # the job and resolve it through the same secret callback as the collector.
+    password = unquote(parsed.password) if parsed.password is not None else None
+    secret_ref = "fixture-postgres" if password is not None else None
 
+    async def credential(ref):
+        assert ref == secret_ref and password is not None
+        return password
+
+    host, port = parsed.hostname, parsed.port or 5432
     config = {
-        "engine": "postgresql", "host": "127.0.0.1", "port": 5432, "database": "factorix_test",
+        "engine": "postgresql", "host": host, "port": port, "database": "factorix_test",
         "username": user, "tls_mode": "disable",
     }
-    commissioner = Commissioner(report, lambda p, c: parse_allowlist(["127.0.0.1:5432"]), no_credential)
+    commissioner = Commissioner(report, lambda p, c: parse_allowlist([f"{host}:{port}"]), credential)
 
     async def run(value, *, timestamp="'2026-05-08T21:20:00Z'", nullable=False, native="uint8", target="int64"):
         await commissioner.run({
-            "id": "job", "protocol": "sql_database", "config_json": config,
+            "id": "job", "protocol": "sql_database", "config_json": config, "secret_ref": secret_ref,
             "fields": [{"key": "test", "data_type": target,
                         "address": {"column": "v", "native_type": native, "nullable": nullable}}],
             "source_config": {
