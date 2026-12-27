@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import json
 import logging
+import re
 import ssl
 import time
 from typing import Any, Awaitable, Callable
@@ -38,6 +40,58 @@ RECONNECT_MIN_S = 1
 RECONNECT_MAX_S = 10
 
 Message = tuple[str, Any, str, str]  # (topic, decoded JSON payload, arrival time ISO, payload text as received)
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError("Non-JSON constant")
+
+
+def _unique_properties(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("Ambiguous event properties")
+    return document
+
+
+def _cloud_event_key(message: mqtt.MQTTMessage, payload: Any, mqtt5: bool) -> bytes | None:
+    """Recognize only explicitly signalled, structured JSON CloudEvents.
+
+    Neither the packet identifier nor DUP identifies a source event. Hash
+    exact bytes (including source and id) so even an ID collision with
+    changed content keeps both measurements. No source metadata is logged.
+    """
+    if message.qos != 1 or not isinstance(payload, dict) or payload.get("specversion") != "1.0":
+        return None
+    if mqtt5:
+        media = getattr(getattr(message, "properties", None), "ContentType", None)
+        if not isinstance(media, str) or not re.fullmatch(
+            r'application/cloudevents\+json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?',
+            media.strip(), re.IGNORECASE,
+        ):
+            return None
+    elif payload.get("fxdedupe") is not True:
+        # MQTT 3.1.1 has no Content Type. Require explicit producer opt-in.
+        return None
+    # Bound the extra validation pass, preserving ordinary admission above it.
+    if len(message.payload) > 256 * 1024 or "data" not in payload or "data_base64" in payload:
+        return None
+    for name, limit in (("source", 1024), ("id", 256), ("type", 256)):
+        value = payload.get(name)
+        if not isinstance(value, str) or not 0 < len(value) <= limit or value.strip() != value or not value.isprintable():
+            return None
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.\-]*:\S+", payload["source"]):
+        return None
+    try:
+        # Reject duplicate names and non-JSON constants in the identity path
+        # only. A failed check falls back to ordinary durable admission.
+        json.loads(message.payload, object_pairs_hook=_unique_properties, parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        return None
+    h = hashlib.sha256(b"mqtt-ce-v1\0")
+    h.update(message.topic.encode("utf-8"))
+    h.update(b"\0")
+    h.update(message.payload)
+    return h.digest()
 
 
 def has_topic_wildcard(topic: str) -> bool:
@@ -92,7 +146,7 @@ class MqttConnector:
         ca_pem: str | None = None,
         tls_insecure: bool = False,
         protocol_version: str = "3.1.1",
-        store_events: Callable[[Message, bool], Awaitable[int]] | None = None,
+        store_events: Callable[..., Awaitable[int | tuple[int, int]]] | None = None,
     ) -> None:
         assert_allowed(host, port, allowlist, scheme="mqtt")
         self.host = host
@@ -111,6 +165,7 @@ class MqttConnector:
         self._event_task: asyncio.Task[Any] | None = None
         self.preserve_subscriptions = False
         self.durable_rows = 0
+        self.deduplicated_rows = 0
         self.event_errors = 0
         self.redeliveries = 0
         # A DUP flag says the broker tried delivery before, not that we previously stored it.
@@ -354,7 +409,9 @@ class MqttConnector:
         if code != 0:
             self._call(self._set_down, "NETWORK", f"MQTT connection lost ({reason_code}).")
 
-    async def _commit_packet(self, item: Message, invalid: bool, duplicate: bool, qos: int) -> bool:
+    async def _commit_packet(
+        self, item: Message, invalid: bool, duplicate: bool, qos: int, event_key: bytes | None = None,
+    ) -> bool:
         if not self._started or self.store_events is None:
             return False
         self._event_task = asyncio.current_task()
@@ -363,7 +420,15 @@ class MqttConnector:
         if qos != 1:
             self.unprotected += 1
         try:
-            stored = await self.store_events(item, invalid)
+            if event_key is None:
+                result = await self.store_events(item, invalid)
+            else:
+                result = await self.store_events(item, invalid, event_key=event_key)
+            if isinstance(result, tuple):
+                stored, duplicates = result
+                self.deduplicated_rows += duplicates
+            else:
+                stored = result
             self.durable_rows += stored
             if duplicate:
                 self.durable_rows_with_dup_flag += stored
@@ -396,8 +461,9 @@ class MqttConnector:
             loop = self._loop
             if not self._started or loop is None or loop.is_closed():
                 return
+            event_key = _cloud_event_key(message, payload, self.protocol_version == mqtt.MQTTv5)
             pending = asyncio.run_coroutine_threadsafe(
-                self._commit_packet(item, invalid, bool(message.dup), message.qos), loop,
+                self._commit_packet(item, invalid, bool(message.dup), message.qos, event_key), loop,
             )
             try:
                 if not pending.result():

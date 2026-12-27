@@ -18,6 +18,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from pathlib import Path
@@ -25,6 +26,10 @@ from typing import Iterable
 
 logger = logging.getLogger(__name__)
 
+# One receipt per identified CloudEvent destination. A new packet beyond
+# this budget evicts old receipts only, never an observation.
+MQTT_RECEIPT_LIMIT = 65_536
+MQTT_RECEIPT_AGE_S = 24 * 3600
 TERMINAL_STATES = frozenset({"ACKED", "QUARANTINED", "DEAD"})
 # Full VACUUM copies every live page while holding the spool lock; only allow it when cheap.
 VACUUM_MAX_LIVE_BYTES = 64 * 1024 * 1024
@@ -225,12 +230,15 @@ class AcquisitionSpool:
     ) -> int:
         return self.add_many([(event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id)])
 
-    def add_durable(self, rows: Iterable[SpoolRow], *, max_pending: int = 0, max_bytes: int = 0) -> int:
+    def add_durable(
+        self, rows: Iterable[SpoolRow], *, max_pending: int = 0, max_bytes: int = 0,
+        receipts: dict[str, bytes] | None = None,
+    ) -> int:
         """Commit a complete MQTT event fan-out before PUBACK, including a WAL sync."""
         with self._lock:
             self.connection.execute("PRAGMA synchronous=FULL")
             try:
-                return self.add_many(rows, max_pending=max_pending, max_bytes=max_bytes)
+                return self.add_many(rows, max_pending=max_pending, max_bytes=max_bytes, receipts=receipts)
             finally:
                 self.connection.execute("PRAGMA synchronous=NORMAL")
 
@@ -275,7 +283,60 @@ class AcquisitionSpool:
                 del unique[existing[0]]
         return list(unique.values())
 
-    def add_many(self, rows: Iterable[SpoolRow], *, max_pending: int = 0, max_bytes: int = 0) -> int:
+    def _unreceipted(self, rows: list[SpoolRow], receipts: dict[str, bytes], now: int) -> list[SpoolRow]:
+        # Create the optional schema only on the first identified packet.
+        # All DDL and writes are in the caller's BEGIN IMMEDIATE transaction.
+        self.connection.execute(
+            """CREATE TABLE IF NOT EXISTS mqtt_receipts (
+                ordinal INTEGER PRIMARY KEY,
+                receipt BLOB NOT NULL UNIQUE,
+                event_uid TEXT NOT NULL UNIQUE,
+                tenant_id TEXT NOT NULL,
+                stored_s INTEGER NOT NULL,
+                confirmed INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        # Keep evidence beyond ordinary pruning of ACKED rows. A missing
+        # spool row alone is not proof of delivery (e.g. expired or DEAD).
+        self.connection.execute(
+            """CREATE TRIGGER IF NOT EXISTS mqtt_receipt_confirm
+               AFTER DELETE ON spool WHEN OLD.state = 'ACKED'
+               BEGIN
+                 UPDATE mqtt_receipts SET confirmed = 1 WHERE event_uid = OLD.event_uid;
+               END"""
+        )
+        fresh = []
+        for row in rows:
+            prior = self.connection.execute(
+                """SELECT s.state, r.confirmed, r.stored_s FROM mqtt_receipts r
+                   LEFT JOIN spool s ON s.event_uid = r.event_uid
+                   WHERE r.receipt = ?""",
+                (receipts[row[0]],),
+            ).fetchone()
+            if prior and 0 <= now - prior["stored_s"] < MQTT_RECEIPT_AGE_S:
+                if prior["state"] in ("PENDING", "ACKED") or prior["confirmed"]:
+                    continue
+            fresh.append(row)
+        return fresh
+
+    def _save_receipts(self, rows: list[SpoolRow], receipts: dict[str, bytes], now: int, max_bytes: int) -> None:
+        self.connection.executemany(
+            """INSERT OR REPLACE INTO mqtt_receipts (receipt, event_uid, tenant_id, stored_s)
+               VALUES (?, ?, ?, ?)""",
+            ((receipts[row[0]], row[0], row[1], now) for row in rows),
+        )
+        # Small spools must leave room for payloads and WAL even at steady state.
+        limit = min(MQTT_RECEIPT_LIMIT, max(1, max_bytes // 4096)) if max_bytes > 0 else MQTT_RECEIPT_LIMIT
+        # Indexed range deletion. Explicit INTEGER PRIMARY KEY survives VACUUM.
+        self.connection.execute(
+            "DELETE FROM mqtt_receipts WHERE ordinal <= (SELECT max(ordinal) FROM mqtt_receipts) - ?",
+            (limit,),
+        )
+
+    def add_many(
+        self, rows: Iterable[SpoolRow], *, max_pending: int = 0, max_bytes: int = 0,
+        receipts: dict[str, bytes] | None = None,
+    ) -> int:
         """Admit a complete spill under the SQLite writer lock, or roll it back.
 
         The byte policy charges live DB pages, retained WAL and a write
@@ -298,6 +359,9 @@ class AcquisitionSpool:
                 if self.connection.execute("PRAGMA data_version").fetchone()[0] != self._data_version:
                     self._rebuild_counters()
                 fresh = self._new_rows(items)
+                if receipts is not None and fresh:
+                    now = int(time.time())
+                    fresh = self._unreceipted(fresh, receipts, now)
                 added = len(fresh)
                 if not added:
                     return 0
@@ -306,7 +370,9 @@ class AcquisitionSpool:
                 payload_bytes = sum(len(row[4]) for row in fresh)
                 before = self._occupied_bytes()
                 # Preflight large batches before SQLite can spill dirty pages.
-                self._reserve_bytes(added, max(before, payload_bytes), payload_bytes, max_bytes)
+                writes = added if receipts is None else added * 2
+                estimate = payload_bytes if receipts is None else payload_bytes + added * ROW_OVERHEAD_BYTES
+                self._reserve_bytes(writes, max(before, estimate), estimate, max_bytes)
                 for event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id in fresh:
                     cur = self.connection.execute(
                         """
@@ -318,8 +384,10 @@ class AcquisitionSpool:
                     if signal_id is not None and cur.lastrowid is not None:
                         inserted_signals.pop(str(signal_id), None)
                         inserted_signals[str(signal_id)] = int(cur.lastrowid)
+                if receipts is not None:
+                    self._save_receipts(fresh, receipts, now, max_bytes)
                 occupied = self._occupied_bytes()
-                self._reserve_bytes(added, occupied, occupied - before, max_bytes)
+                self._reserve_bytes(writes, occupied, occupied - before, max_bytes)
             for sig_id, seq in inserted_signals.items():
                 self._newest.pop(sig_id, None)
                 self._newest[sig_id] = seq
@@ -335,7 +403,7 @@ class AcquisitionSpool:
             self._pending += added
             self._bytes_alarm = False
             self._occupied_estimate = (
-                occupied if max_bytes > 0 else self._occupied_estimate + payload_bytes + added * ROW_OVERHEAD_BYTES
+                occupied if max_bytes > 0 or receipts is not None else self._occupied_estimate + payload_bytes + added * ROW_OVERHEAD_BYTES
             )
             return added
 
@@ -505,6 +573,13 @@ class AcquisitionSpool:
                 else:
                     cur = self.connection.execute("DELETE FROM spool WHERE tenant_id = ?", (str(tenant_id),))
                 removed = max(0, cur.rowcount)
+                if self.connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mqtt_receipts'"
+                ).fetchone():
+                    if tenant_id is None:
+                        self.connection.execute("DELETE FROM mqtt_receipts")
+                    else:
+                        self.connection.execute("DELETE FROM mqtt_receipts WHERE tenant_id = ?", (str(tenant_id),))
             if removed:
                 self._rebuild_counters()
                 self.refresh_occupancy()

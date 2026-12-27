@@ -213,15 +213,19 @@ class AcquisitionRuntime:
         if not targets or any(qos != 1 for _, routes in targets for qos in routes.topics.values()):
             raise ConnectorError("CONFIG", "ALL_EVENTS requires QoS 1 on the shared MQTT connection.")
 
-        async def store(message: Message, invalid: bool) -> int:
+        async def store(
+            message: Message, invalid: bool, *, event_key: bytes | None = None,
+        ) -> int | tuple[int, int]:
             if not self._is_leader:
                 raise ConnectorError("CENTER", "MQTT event arrived after leadership ended.")
             batches = [(spec, samples) for spec, routes in targets if (samples := routes.event_samples(message, invalid))]
             if not batches:
                 return 0
-            count = await self.publisher.persist_mqtt_events(batches)
+            count = await self.publisher.persist_mqtt_events(batches, event_key=event_key)
             for spec, samples in batches:
                 self.record_ok(connection_id, None, len(samples), message[2], job_id=spec.job_id)
+            if event_key is not None:
+                return count, sum(len(samples) for _, samples in batches) - count
             return count
 
         return store
@@ -636,6 +640,7 @@ class AcquisitionRuntime:
                 "dropped": connector.dropped,
                 "coalesced": connector.coalesced,
                 "durable_rows": connector.durable_rows,
+                "deduplicated_rows": connector.deduplicated_rows,
                 "durable_pending": connector.durable_pending,
                 "redeliveries": connector.redeliveries,
                 "durable_rows_with_dup_flag": connector.durable_rows_with_dup_flag,

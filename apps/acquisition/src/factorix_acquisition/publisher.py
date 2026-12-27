@@ -23,6 +23,7 @@ Flow-control contract (v6):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import os
@@ -460,7 +461,9 @@ class ObservationPublisher:
         self._field_cache[key] = static
         return static
 
-    def build_observations(self, spec: JobSpec, samples: list[Sample], *, revision: int = 1) -> list[CanonicalObservation]:
+    def build_observations(
+        self, spec: JobSpec, samples: list[Sample], *, revision: int = 1, event_key: bytes | None = None,
+    ) -> list[CanonicalObservation]:
         created_iso = now_iso()
         observations: list[CanonicalObservation] = []
         eff_rev = max(1, int(spec.config_revision or revision or 1))
@@ -494,7 +497,9 @@ class ObservationPublisher:
                 source_field_id=static.field_uuid,
                 signal_id=static.signal_uuid,
                 acquired_at=acquired_dt,
-                sequence_or_key=seq,
+                # A restarted process can repeat the receipt millisecond and
+                # sequence for two different events. Keep their UIDs distinct.
+                sequence_or_key=seq if event_key is None else f"ce:{event_key.hex()}:{eff_rev}:{seq}",
                 data_epoch=epoch,
             )
             provenance = static.provenance
@@ -556,13 +561,26 @@ class ObservationPublisher:
         is_full = getattr(self.spool, "is_full", None)
         return bool(is_full(self.max_pending, self.max_spool_bytes)) if is_full is not None else False
 
-    async def persist_mqtt_events(self, batches: list[tuple[JobSpec, list[Sample]]]) -> int:
+    async def persist_mqtt_events(
+        self, batches: list[tuple[JobSpec, list[Sample]]], *, event_key: bytes | None = None,
+    ) -> int:
         """One inbound packet, one transaction. A full spool keeps the packet unacknowledged."""
-        observations = [obs for spec, samples in batches for obs in self.build_observations(spec, samples)]
+        observations = [obs for spec, samples in batches for obs in self.build_observations(spec, samples, event_key=event_key)]
         if len(observations) != sum(len(samples) for _, samples in batches):
             raise ValueError("MQTT event batch fenced by a generation change")
         if not observations:
             return 0
+        receipts = None
+        if event_key is not None:
+            receipts = {}
+            for obs in observations:
+                # Scope a source event independently for each destination.
+                # The receipt spans changes in local timestamps and sequence.
+                destination = (
+                    f"{obs.tenant_id}|{obs.data_epoch}|{obs.connection_id}|{obs.acquisition_job_id}|"
+                    f"{obs.source_field_id}|{obs.signal_id}|{obs.config_revision}"
+                )
+                receipts[obs.event_uid] = hashlib.sha256(event_key + destination.encode("ascii")).digest()
         while True:
             if self._closing:
                 # The persistent session retains this packet until a future
@@ -570,7 +588,7 @@ class ObservationPublisher:
                 raise RuntimeError("MQTT event received during publisher shutdown")
             if not all(self._is_current(obs) for obs in observations):
                 raise ValueError("MQTT event batch fenced by a generation change")
-            written = await self._spill(observations, durable=True)
+            written = await self._spill(observations, durable=True, receipts=receipts)
             if written is not None:
                 if not all(self._is_current(obs) for obs in observations):
                     raise ValueError("MQTT event batch fenced by a generation change")
@@ -583,7 +601,7 @@ class ObservationPublisher:
 
     async def _spill(
         self, observations: list[CanonicalObservation], *, requeue_on_failure: bool = False,
-        durable: bool = False,
+        durable: bool = False, receipts: dict[str, bytes] | None = None,
     ) -> int | None:
         """Write unconfirmed observations to the outage spool. ``None`` = not stored (full or I/O error)."""
         if not observations:
@@ -613,6 +631,7 @@ class ObservationPublisher:
                 written = await asyncio.to_thread(
                     self.spool.add_durable if durable else self.spool.add_many,
                     rows, max_pending=self.max_pending, max_bytes=self.max_spool_bytes,
+                    **({"receipts": receipts} if receipts is not None else {}),
                 )
             except SpoolCapacityExceeded as exc:
                 self._spool_error = f"Outage spool full ({exc}); entire spill rejected."
