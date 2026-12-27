@@ -266,7 +266,7 @@ async def ack(session, tenant, actor, iid, note, expected_revision):
     return row
 
 
-async def process_rule(session, row, sample, epoch, worker):
+async def process_rule(session, row, sample, epoch, worker, *, sequence=-1):
     config = RuleDraft.model_validate(row["spec"])
     runtime = row["runtime"] or {}
     active = row["active_incident"]
@@ -281,20 +281,21 @@ async def process_rule(session, row, sample, epoch, worker):
             await close_incident(session, row["tenant_id"], row, None, "Telemetry epoch changed", at)
             active = None
         runtime = {}
-    if (
-        sample.source_event_id
-        and runtime.get("last_event")
-        and [at.isoformat(), sample.source_event_id] <= runtime["last_event"]
-    ):
-        return
+    if sample.source_event_id and runtime.get("last_event"):
+        last_at, last_id = runtime["last_event"]
+        previous = (datetime.fromisoformat(last_at), runtime.get("last_event_sequence", -1), last_id)
+        if (at, sequence, sample.source_event_id) <= previous:
+            return
     state, edge = advance(
         config, runtime, sample, active=bool(active), continuous=row["owner_generation"] == worker
     )
     state["epoch"] = epoch
     if sample.source_event_id:
         state["last_event"] = [at.isoformat(), sample.source_event_id]
+        state["last_event_sequence"] = sequence
     elif runtime.get("last_event"):
         state["last_event"] = runtime["last_event"]
+        state["last_event_sequence"] = runtime.get("last_event_sequence", -1)
     if edge == "ACTIVATE":
         active = uuid4()
         opened = await fetch_one(
@@ -373,14 +374,15 @@ async def tick(session, worker, limit=100):
     queued = await fetch_all(
         session,
         """
-        SELECT r.id,p.event_id,p.received_at,p.source_at,p.value_json,p.quality,p.epoch
+        SELECT r.id,p.event_id,p.received_at,p.source_at,p.value_json,p.quality,p.epoch,p.source_seq
           FROM unnest(CAST(:ids AS uuid[]), CAST(:epochs AS bigint[])) AS due(rule_id, epoch)
           JOIN alarm_rules r ON r.id=due.rule_id
           JOIN LATERAL (
-              SELECT * FROM alarm_pending_samples s WHERE s.tenant_id=r.tenant_id AND s.rule_id=r.id
+              SELECT s.*, COALESCE((s.value_json->>'sequence')::bigint, -1) AS source_seq
+              FROM alarm_pending_samples s WHERE s.tenant_id=r.tenant_id AND s.rule_id=r.id
                 AND s.rule_revision=r.revision AND s.received_at <= :now AND s.epoch <= due.epoch
-              ORDER BY s.received_at,s.event_id,s.epoch LIMIT 65
-          ) p ON true ORDER BY r.id,p.received_at,p.event_id,p.epoch
+              ORDER BY s.received_at,source_seq,s.event_id COLLATE "C",s.epoch LIMIT 65
+          ) p ON true ORDER BY r.id,p.received_at,p.source_seq,p.event_id COLLATE "C",p.epoch
     """,
         {"ids": [r["id"] for r in rows], "epochs": [r["epoch"] for r in rows], "now": now},
     )
@@ -405,12 +407,17 @@ async def tick(session, worker, limit=100):
                 # Scheduler delay does not invalidate evidence that was fresh when received.
                 valid = timedelta(0) <= item["received_at"] - item["source_at"] <= timedelta(seconds=3)
                 qual = item["quality"] if item["quality"] in {"GOOD", "BAD", "UNCERTAIN"} else "UNKNOWN"
+                value = item["value_json"]
+                if isinstance(value, dict):
+                    if value.get("version") != 1 or type(value.get("sequence")) is not int:
+                        raise ValueError("Unsupported pending alarm sample")
+                    value = value["value"]
                 await process_rule(
                     session,
                     rule,
                     Sample(
                         at=item["received_at"],
-                        value=item["value_json"],
+                        value=value,
                         quality=qual,
                         freshness="FRESH" if valid else "STALE",
                         source_event_id=item["event_id"],
@@ -418,6 +425,7 @@ async def tick(session, worker, limit=100):
                     ),
                     rule["epoch"],
                     worker,
+                    sequence=item.get("source_seq", -1),
                 )
                 consumed.append(item)
             if consumed:

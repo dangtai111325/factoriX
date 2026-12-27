@@ -38,7 +38,12 @@ async def capture(conn, tenant, latest, prior, committed):
                     "event": str(row.get("event_uid") or row["observation_id"])[:256],
                     "source_at": row["event_time"].isoformat(),
                     "received_at": row["received_time"].isoformat(),
-                    "value": value,
+                    # This private queue used to contain only scalar JSON. Keep
+                    # scalar rows readable and carry the sequence durably for
+                    # sequenced observations without altering their event UID.
+                    "value": value if row.get("source_sequence") is None else {
+                        "version": 1, "sequence": row["source_sequence"], "value": value,
+                    },
                     "quality": row["quality"],
                 }
             )
