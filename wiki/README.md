@@ -673,3 +673,9 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
 Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Chỉ những gói online không hỗ trợ OTA và đáp ứng điều kiện trong runbook mới được dựng lại cùng phiên bản. Gói dựng lại có mã nhận dạng khác. Hãy dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
+
+## Khởi động và chuyển quyền thu thập trên Edge
+
+- Sau khi giành khóa PostgreSQL, Edge chờ 5 giây và kiểm tra lại trước khi đọc thiết bị. Khoảng chờ áp dụng khi khởi động và nhận lại khóa. Các lần kiểm tra định kỳ khi còn giữ khóa không bị chậm thêm. Hãy tính cả thời gian này khi đặt giới hạn khởi động.
+- Dùng `FACTORIX_ACQUISITION_TAKEOVER_POLICY=always` trên mọi tiến trình dự phòng. Đây là mặc định mới. Đặt `FACTORIX_ACQUISITION_TAKEOVER_DELAY_S` từ 1 đến 60 giây. Thiết lập cũ `contended` hoặc đặt riêng 0 giây có thể gây đọc chồng khi chia mạng. Chỉ dùng khi đã cô lập tác nhân cũ. Chọn rõ `always` với 0 giây sẽ ngăn khởi động.
+- Nếu thiết bị chỉ cho phép một tiến trình điều khiển, cần bảo đảm loại trừ tại thiết bị hoặc gateway. Chờ theo thời gian không bảo đảm độc quyền. Center không chạy tác nhân đọc thiết bị.

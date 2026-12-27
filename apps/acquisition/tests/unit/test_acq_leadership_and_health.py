@@ -458,3 +458,34 @@ async def test_cancelled_takeover_discards_candidate_session_and_keeps_contentio
 def test_unsafe_ha_settings_are_rejected(options):
     with pytest.raises(ValueError):
         cp.PgLeaderLock("postgresql://x/y", **options)
+
+
+@pytest.mark.parametrize("policy,delay,expected,seconds", [
+    (None, None, "always", 5),
+    (None, "9", "always", 9),
+    (None, "invalid", "always", 5),
+    (None, "0", "contended", 0),
+    (" COnTended ", None, "contended", 5),
+    ("ALWAYS", "8", "always", 8),
+])
+def test_runtime_guards_first_grant_unless_operator_opts_out(monkeypatch, policy, delay, expected, seconds):
+    from factorix_acquisition.__main__ import _runtime_leader_lock
+
+    for suffix, value in (("POLICY", policy), ("DELAY_S", delay)):
+        key = "FACTORIX_ACQUISITION_TAKEOVER_" + suffix
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    lock = _runtime_leader_lock("postgresql://example.invalid/fixture", 7)
+    assert (lock.takeover_policy, lock.takeover_delay_s, lock.lock_key) == (expected, seconds, 7)
+
+
+@pytest.mark.parametrize("policy", ["always", "bad-policy"])
+def test_runtime_never_silently_downgrades_an_explicit_policy(monkeypatch, policy):
+    from factorix_acquisition.__main__ import _runtime_leader_lock
+
+    monkeypatch.setenv("FACTORIX_ACQUISITION_TAKEOVER_POLICY", policy)
+    monkeypatch.setenv("FACTORIX_ACQUISITION_TAKEOVER_DELAY_S", "0")
+    with pytest.raises(ValueError):
+        _runtime_leader_lock("postgresql://example.invalid/fixture", 7)

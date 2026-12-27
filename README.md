@@ -6,6 +6,8 @@ FactoriX thu thập dữ liệu thiết bị tại nhà máy, gắn tín hiệu 
 
 ## Mã nguồn hiện hành
 
+Khi khởi động hoặc nhận lại khóa, tiến trình thu thập trên Edge mặc định chờ 5 giây rồi kiểm lại quyền đọc. Xem [điều kiện chuyển quyền](docs/industrial-runtime.md#chuyển-quyền-thu-thập) trước khi dùng nhiều tiến trình dự phòng.
+
 Xem [kiến trúc, dữ liệu và điều kiện tương thích](docs/industrial-runtime.md) cùng [bảng tra biểu đồ](docs/dashboard-chart-reference.md) để hiểu cách hệ thống xử lý dữ liệu thiếu, quyền và khôi phục.
 
 - [Data Model](wiki/data-models.md) cho phép xem dữ liệu, kiểm kiểu và đánh giá ánh xạ trước khi nhân bản. [Dashboard Studio](wiki/thao-tac-web-console.md#tìm-và-dùng-ký-hiệu-trong-studio) có bảng lưới và canvas giám sát. Chọn nguồn theo quyền và cấu hình từng nơi.

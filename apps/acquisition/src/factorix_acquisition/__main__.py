@@ -48,6 +48,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _runtime_leader_lock(dsn: str, lock_key: int) -> PgLeaderLock:
+    # A new process may find a free database lock while its predecessor still polls.
+    # Preserve the explicit zero-delay opt-out used by single-worker installations.
+    delay = _takeover_delay_s()
+    default = "always" if delay else "contended"
+    policy = os.environ.get("FACTORIX_ACQUISITION_TAKEOVER_POLICY", default).strip().lower()
+    return PgLeaderLock(dsn, lock_key=lock_key, takeover_delay_s=delay, takeover_policy=policy)
+
+
 def _takeover_delay_s() -> int:
     raw = os.environ.get("FACTORIX_ACQUISITION_TAKEOVER_DELAY_S")
     if raw is None:
@@ -150,11 +159,8 @@ async def build_and_run() -> None:
     lock_key = _env_int("FACTORIX_ACQUISITION_LOCK_KEY", DEFAULT_LOCK_KEY)
 
     asyncpg_dsn = to_asyncpg_dsn(dsn)
-    # Validate the optional HA policy before opening the pool, broker or spool.
-    leader_lock = PgLeaderLock(
-        asyncpg_dsn, lock_key=lock_key, takeover_delay_s=_takeover_delay_s(),
-        takeover_policy=os.environ.get("FACTORIX_ACQUISITION_TAKEOVER_POLICY", "contended").strip().lower(),
-    )
+    # Validate the takeover policy before opening the pool, broker or spool.
+    leader_lock = _runtime_leader_lock(asyncpg_dsn, lock_key)
     # Lazy pool: a cold start with PostgreSQL down must still run the
     # bounded leader probes. No OT job starts before the lock is acquired.
     pool = await asyncpg.create_pool(asyncpg_dsn, min_size=0, max_size=8, timeout=5.0)
