@@ -33,6 +33,15 @@ export class LatestReads {
   private audit = 0
   private waiters: Array<() => void> = []
 
+  private visible = new Set<string>()
+
+  /** The catalog can reorder the next read, never extend its scope or issue extra requests. */
+  prioritize = (ids: string[]) => {
+    const visible = new Set(ids)
+    this.visible = visible
+    return () => { if (this.visible === visible) visible.clear() }
+  }
+
   reconcile(ids: string[]) {
     const next = new Map<string, Slot>()
     const now = Date.now()
@@ -116,16 +125,17 @@ export class LatestReads {
   ) {
     const now = Date.now()
     type Selected = { id: string; slot: Slot; pushes: number }
+    const visible: Selected[] = []
     const unread: Selected[] = []
     const verified: Selected[] = []
     for (const id of ids) {
       const slot = this.slots.get(id)
       if (!slot || slot.busy || now < slot.retryAt) continue
       slot.busy = true
-      const queue = slot.settled ? verified : unread
+      const queue = this.visible.has(id) ? visible : slot.settled ? verified : unread
       queue.push({ id, slot, pushes: slot.pushes })
     }
-    const selected = unread.concat(verified)
+    const selected = visible.concat(unread, verified)
     const tasks: Promise<void>[] = []
     for (let start = 0; start < selected.length; start += CHUNK) {
       const chunk = selected.slice(start, start + CHUNK)

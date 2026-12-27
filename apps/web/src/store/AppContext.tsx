@@ -126,6 +126,7 @@ interface AppContextType {
   signals: SignalItem[]
   /** Same authorization and scope as signals. Updated by catalog changes only. */
   signalTopology: Pick<SignalItem, 'id' | 'resourceId' | 'readOnly' | 'originInstallationId'>[]
+  prioritizeLatest: LatestReads['prioritize']
   /** Quality/freshness only, across all authorized signals already loaded by this provider. */
   installationSignalStates: EdgeSignalState[]
   layoutNodes: LayoutMachineNode[]
@@ -1390,6 +1391,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     edges,
     signals: scopedSignals,
     signalTopology,
+    prioritizeLatest: latestReads.prioritize,
     installationSignalStates,
     layoutNodes,
     dataModels,

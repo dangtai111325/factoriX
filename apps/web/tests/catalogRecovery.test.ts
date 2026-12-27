@@ -113,3 +113,30 @@ test('A malformed cycle cannot freeze the browser or multiply its branches', () 
   assert.equal(broken.scope('a').length, 5);
   assert.equal(broken.nearest('z'), undefined);
 });
+
+test('reconnect reads the visible catalog page first without skipping, duplicating or reviving hidden IDs', async () => {
+  const reads = new LatestReads();
+  const all = ids(10_000);
+  reads.reconcile(all);
+  all.forEach(id => reads.pushed(id));
+  const unwatchPrevious = reads.prioritize(all.slice(100, 200));
+  const current = all.slice(-100);
+  const unwatch = reads.prioritize([...current, current[0], 'retired']);
+  unwatchPrevious();
+  reads.disconnected();
+  const pages: string[][] = [];
+  const collect = async (chunk: string[]) => { pages.push(chunk); return page(chunk); };
+  await reads.read(all, collect, noop, noop);
+  assert.deepEqual(pages[0], current);
+  assert.equal(pages.length, 100);
+  assert.equal(pages.flat().length, all.length);
+  assert.deepEqual(new Set(pages.flat()), new Set(all));
+  assert.ok(all.every(id => !reads.reason(id)));
+  pages.length = 0;
+  await reads.read(all.slice(0, 50), collect, noop, noop);
+  assert.deepEqual(pages, [all.slice(0, 50)], 'a scoped read must stay scoped');
+  unwatch();
+  pages.length = 0;
+  await reads.read(all, collect, noop, noop);
+  assert.deepEqual(pages[0], all.slice(0, 100));
+});

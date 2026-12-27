@@ -243,7 +243,7 @@ function classifyType(typeStr: string | undefined): 'number' | 'integer' | 'bool
 export const SignalsCatalogPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { signals: allSignals, resources: allResources, connections: allConnections, refresh, loadState, availablePlants } = useApp();
+  const { signals: allSignals, resources: allResources, connections: allConnections, refresh, loadState, availablePlants, prioritizeLatest } = useApp();
   const { state } = useAuth();
   const location = useLocation();
   const session = state.status === 'authenticated' ? state.user : null;
@@ -449,6 +449,13 @@ export const SignalsCatalogPage: React.FC = () => {
     () => sortedSignals.slice(pageStart, pageStart + fleetPageSize),
     [sortedSignals, pageStart],
   );
+
+  // Reorder only future reads. Changing pages must not restart polling or the socket.
+  useEffect(() => prioritizeLatest([
+    ...(selectedSignal ? [selectedSignal.id] : []),
+    ...trendSignals.map(s => s.id),
+    ...displayedSignals.map(s => s.id),
+  ]), [prioritizeLatest, displayedSignals, selectedSignal, trendSignals]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey !== key) {
