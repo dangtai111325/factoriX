@@ -1165,7 +1165,7 @@ async def query_replica_history(
                       count=r["count"], first=r.get("first"), last=r["last"])
             for key in ("first_ts", "last_ts"):
                 if r.get(key) is not None:
-                    pt[key] = iso_ms(r[key])
+                    pt[key] = sample_timestamp(r[key])
         if r.get("source_time") is not None:
             pt["source_time"] = sample_timestamp(r["source_time"])
         if r.get("quality_reason"):

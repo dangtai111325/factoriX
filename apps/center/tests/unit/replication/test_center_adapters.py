@@ -332,7 +332,8 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     raw = [{"event_time": start, "value": 2, "stream_kind": stream, "source_quality": "GOOD"}]
     result = [
         {"bucket": stamp, "mean_v": 2, "low_v": 1, "high_v": 3, "last_v": 3, "num_v": 59,
-         "first_v": 1, "first_ts": max(start, stamp), "last_ts": stamp + timedelta(seconds=4, milliseconds=12)}
+         "first_v": 1, "first_ts": max(start, stamp) + timedelta(microseconds=7),
+         "last_ts": stamp + timedelta(seconds=4, microseconds=12345)}
         for stamp in (start - timedelta(seconds=5), end - timedelta(seconds=5))
     ]
     client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx"), query_rows=AsyncMock(return_value=result))
@@ -354,7 +355,8 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     assert data["points"][0]["stream_kind"] == stream
     assert data["points"][-1]["value"] == 2
     assert data["points"][-1]["last"] == 3
-    assert data["points"][-1]["last_ts"] == "2026-12-21T16:00:04.012Z"
+    assert data["points"][0]["first_ts"] == "2026-12-21T10:00:05.000007Z"
+    assert data["points"][-1]["last_ts"] == "2026-12-21T16:00:04.012345Z"
     assert data["points"][0]["quality"] is None
     sql = client.query_rows.await_args.args[0]
     assert "origin_epoch = 3" in sql and "INTERVAL(60000a) FILL(NONE)" in sql

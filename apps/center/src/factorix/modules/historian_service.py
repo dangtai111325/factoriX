@@ -774,6 +774,11 @@ async def query_historian(
     if resolution not in {"auto", "raw", "bucket"}:
         resolution = "auto"
     quality_filter = payload_dict.get("quality_filter") or payload_dict.get("quality")
+    # Buckets have no per-sample quality. Read the same bounded raw pages for
+    # every source, including managed tables and both comparison windows.
+    filtered = str(quality_filter or "ALL").upper() != "ALL"
+    if filtered:
+        resolution, bucket_ms = "raw", None
     positions = _cursor_for_series(sources, cursor)
     if cursor:
         if compare_ms or resolution == "bucket":
@@ -857,7 +862,7 @@ async def query_historian(
                         session, tenant_id, src, meta, window[0], window[1], max_points,
                         after=after, at_offset=at_offset,
                         mode=mode, _request_grants=grants, bucket_ms=bucket_ms,
-                        resolution=resolution if str(quality_filter or "ALL").upper() == "ALL" else "raw",
+                        resolution=resolution,
                     )
                     if targets:
                         info['recorded_in'] = targets
@@ -1191,10 +1196,14 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
             if t is not None:
                 quality = str(point.get("quality") or "").upper()
                 snapshot_boundaries.append((t, quality if selected in ("ALL", quality) else ""))
-    if quality_filter and str(quality_filter).upper() != "ALL":
+    filtered = bool(quality_filter) and str(quality_filter).upper() != "ALL"
+    if filtered:
         keep = [i for i, pt in enumerate(points) if str(pt.get("quality") or "").upper() == str(quality_filter).upper()]
         points, times = [points[i] for i in keep], [times[i] for i in keep]
-    if status == "OK" and not points:
+    partial_filter = filtered and bool(info.get("next_cursor") or info.get("truncated"))
+    if partial_filter and status in {"OK", "NO_DATA"}:
+        status = "PARTIAL"
+    elif status == "OK" and not points:
         status = "NO_DATA"
     downsampled = bool(info.get("downsampled"))
     verified: list[int | float] = []
@@ -1253,6 +1262,8 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         "max_silence_ms": gaps.get("max_silence_ms") if not info.get("truncated") else None,
     }
     notes = list(info.get("notes") or [])
+    if partial_filter:
+        notes.append("Quality is filtered on this page of raw readings. Narrow the time range for complete statistics.")
     # Convert only at the JSON boundary, after computing numeric statistics. A string
     # such as a batch identifier "0012" must never become a number.
     limited = False

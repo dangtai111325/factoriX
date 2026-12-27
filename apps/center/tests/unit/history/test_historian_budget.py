@@ -90,3 +90,42 @@ async def test_local_signal_label_uses_picker_code_without_overwriting_name(monk
     series = history._series_result(src, {"points": []}, START, START + timedelta(minutes=1), "operational", None)
     assert series["display_name"] == series["stats"]["display_name"] == expected
     assert series["resource_name"] == name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resolution", ["bucket", "auto", "raw"])
+async def test_filtered_history_reads_raw_pages_even_with_a_bucket_and_comparison(monkeypatch, resolution):
+    monkeypatch.setattr(history, "_enrich_sources", AsyncMock())
+    monkeypatch.setattr(history, "_active_epoch", AsyncMock(return_value=1))
+    monkeypatch.setattr(history, "enrich_replica_historian_sources", AsyncMock(return_value={}))
+    monkeypatch.setattr(history, "replica_grants", AsyncMock(return_value={}))
+
+    async def read(ctx, src, start, end):
+        assert ctx.resolution == "raw" and ctx.bucket_ms is None and ctx.max_points == 3
+        points = [
+            {"ts": (start + timedelta(seconds=i)).isoformat(), "value": value, "quality": quality}
+            for i, (value, quality) in enumerate([(10, "GOOD"), (90, "GOOD"), (999, "BAD")])
+        ]
+        return {"points": points, "total": len(points)}
+
+    monkeypatch.setattr(history, "_series_info", read)
+    result = await history.query_historian(None, uuid4(), {
+        "sources": [str(uuid4())], "start": START, "end": START + timedelta(minutes=1),
+        "bucket_ms": 60_000, "max_points": 3, "quality_filter": "good",
+        "resolution": resolution, "compare_offset": "1d",
+    }, history_provider=SimpleNamespace(client=None))
+    assert result["resolution"] == "raw" and result["bucket_ms"] is None
+    for window in (result, result["compare"]):
+        stats = window["stats"][0]
+        assert (stats["count"], stats["avg"], stats["last"]) == (2, 50, 90)
+
+
+def test_filtered_empty_page_preserves_cursor_and_warns_before_reporting_no_data():
+    signal = uuid4()
+    src = sources.SeriesSource("signal", str(signal), signal_id=signal)
+    info = {"points": [{"ts": START.isoformat(), "value": 9, "quality": "BAD"}],
+            "next_cursor": START.isoformat(), "total": 2}
+    result = history._series_result(src, info, START, START + timedelta(minutes=1), "operational", "GOOD")
+    assert result["points"] == [] and result["status"] == "PARTIAL"
+    assert result["next_cursor"] == START.isoformat()
+    assert result["stats"]["last"] is None and result["coverage_notes"]
