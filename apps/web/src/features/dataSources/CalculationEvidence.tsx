@@ -65,7 +65,7 @@ export function CalculationEvidence({ item, latest }: { item: Calculation; lates
     <CalculationVerdict item={item} />
     {trace && <div>
       <p className="font-semibold">Inputs read at evaluation</p>
-      <p className="text-xs text-fx-muted">Latest evaluation only. Timing, status and units were retained. Names follow the current catalog.</p>
+      <p className="text-xs text-fx-muted">Timing, status and units were retained for this evaluation. Names follow the current catalog.</p>
       <ul className="divide-y divide-fx-border">
         {item.observations?.map(o => <li key={o.point_id} className="space-y-0.5 py-2">
           <strong>{[o.origin_label, ...o.asset_path, o.label].filter(Boolean).join(' › ')}</strong>
@@ -83,6 +83,22 @@ export function CalculationEvidence({ item, latest }: { item: Calculation; lates
       : item.evidence === 'OUTPUT_ONLY' ? 'Only the output is available here. Input values and fallback use cannot be verified.'
       : item.evidence === 'UNVERIFIED_REPLICA' ? 'The replica has no evaluation verified for the current field revision.'
       : 'No committed evaluation for this field revision. Check that the model is running and refresh.'}</p>}
+    {!!item.recent?.length && <details>
+      <summary className="cursor-pointer font-semibold text-fx-ink">Previous calculations ({item.recent.length})</summary>
+      <p className="my-2 text-xs text-fx-muted">Verified decisions from the previous five evaluations. Missing or restricted evidence is omitted. Names follow the current catalog.</p>
+      <ol className="divide-y divide-fx-border">
+        {item.recent.map(previous => <li key={previous.evaluation_id} className="space-y-1 py-3">
+          {evaluationTime(previous.evaluated_at, item.site_timezone)}
+          <p>Formula revision {previous.schema_revision}{previous.zero && ' · Result was zero'}</p>
+          <CalculationVerdict item={previous} />
+          {previous.observations.map(o => <p key={o.point_id}>
+            {[o.origin_label, ...o.asset_path, o.label].filter(Boolean).join(' › ')} · {o.unit || 'No unit'} · {o.quality} · {usage(o)}
+            {' · '}{o.received_time_used && 'Time since receipt · '}{sampleAge(o.sample_at, previous.evaluated_at)}
+          </p>)}
+          <p className="text-xs text-fx-muted">Evaluation ID · {previous.evaluation_id}</p>
+        </li>)}
+      </ol>
+    </details>}
     {item.inputs && <div>
       {item.coverage && <p>Coverage · {item.coverage}</p>}
       <ul>{item.inputs.map(i => <li className="border-b py-2" key={i.role + i.point_id}>

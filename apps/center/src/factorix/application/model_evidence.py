@@ -1,4 +1,4 @@
-"""Bounded coalesce decisions in local model state, separate from snapshots and public results."""
+"""Bounded private coalesce decisions in state and receipts, separate from snapshots and public results."""
 from __future__ import annotations
 
 import json
@@ -103,3 +103,78 @@ def explain_coalesce(outcome, visible, dependencies, *, node):
         "decisions": {key: proof[key] for key in ("calls", "fallbacks", "unresolved")},
         "observations": result,
     }
+
+
+def receipt_outcomes(row, body, catalog, samples):
+    """Private, bounded decisions on existing receipts. Leave output, digest and state unchanged."""
+    from factorix.modules.storage_bindings import extract_field
+
+    outcomes = dict(row["field_outcomes"])
+    remaining = 2048
+    for path, proof in row["input_metadata"].items():
+        if path not in outcomes:
+            continue
+        inputs = []
+        for item in proof["inputs"]:
+            info = catalog.signal(item["id"])
+            if not info or not info.revision:
+                break
+            sample = samples.get(item["id"])
+            epoch = getattr(sample, "origin_epoch", None) if item["origin"] else None
+            if item["origin"] and not epoch:
+                break
+            inputs.append({**item, "revision": info.revision, "origin_epoch": epoch})
+        if not inputs or len(inputs) != len(proof["inputs"]):
+            continue
+        found, value = extract_field(body, path)
+        # Follow the inspector's latest-value rule. A withheld result cannot
+        # be revealed by a zero marker, even though its fallback decision is known.
+        zero = outcomes[path].get("quality") == "GOOD" and found and type(value) in (int, float) and value == 0
+        extra = {"inspector_v1": {**proof, "inputs": inputs, "zero": zero}}
+        cost = len(json.dumps(extra)) + 2
+        if cost <= remaining:
+            outcomes[path] = {**outcomes[path], **extra}
+            remaining -= cost
+    return outcomes
+
+
+async def recent_decisions(session, tenant, node, row, model, visible, dependencies):
+    """Only the five immediately preceding receipts. Never fill holes from old revisions."""
+    from factorix.modules.common import fetch_all
+
+    if not visible or set(visible) != dependencies or any(not r.get("revision") for r in visible.values()):
+        return []
+    rows = await fetch_all(session, """
+        SELECT sampled_at, evaluation_id, field_outcomes -> CAST(:path AS text) -> 'inspector_v1' AS proof
+        FROM (
+            SELECT * FROM integration_model_receipts WHERE tenant_id=:tenant AND model_id=:mid
+              AND sampled_at<:at ORDER BY sampled_at DESC LIMIT 5
+        ) r WHERE schema_revision=:rev AND evaluation_epoch=:epoch
+        ORDER BY sampled_at DESC
+    """, dict(tenant=tenant, mid=row["model_id"], at=model["sampled_at"], path=row["field_path"],
+              rev=row["revision"], epoch=model["epoch"]))
+    origins = [s["origin_id"] for s in visible.values() if s["replica"]]
+    epochs = {}
+    if origins and rows:
+        found = await fetch_all(session, """
+            SELECT f.origin_installation_id, COALESCE(e.current_epoch,1) AS epoch
+            FROM fleet_installations f LEFT JOIN replica_origin_epochs e
+              ON e.tenant_id=f.tenant_id AND e.origin_installation_id=f.origin_installation_id
+              AND e.origin_tenant_id=f.origin_tenant_id
+            WHERE f.tenant_id=:tid AND f.origin_installation_id=ANY(CAST(:origins AS uuid[]))
+              AND f.enrollment_state='CONFIRMED' AND f.revoked_at IS NULL
+        """, dict(tid=tenant, origins=origins))
+        epochs = {str(item["origin_installation_id"]): item["epoch"] for item in found}
+    history = []
+    for entry in rows:
+        proof = entry["proof"]
+        if not isinstance(proof, dict) or not proof.get("inputs"):
+            continue
+        if any(visible.get(i["id"], {}).get("revision") != i["revision"]
+               or (i["origin"] and epochs.get(i["origin"]) != i["origin_epoch"]) for i in proof["inputs"]):
+            continue
+        explanation = explain_coalesce({"coalesce": proof}, visible, dependencies, node=node)
+        if explanation:
+            history.append(dict(explanation, evaluated_at=entry["sampled_at"], evaluation_id=entry["evaluation_id"],
+                                schema_revision=row["revision"], zero=proof["zero"]))
+    return history

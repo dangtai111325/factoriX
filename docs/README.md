@@ -1623,6 +1623,20 @@ recording policies and the active epoch.
 
 ---
 
+### Reviewing earlier fallback decisions in Source Inspector
+
+For a locally evaluated model field, open **Calculation** and expand **Previous calculations**.
+Inspector checks the five immediately preceding receipts for supported coalesce decisions.
+A confirmed zero and a fallback are independent facts. A zero marker requires GOOD output quality.
+Check each input's age and status at that evaluation. Display names come from the current catalog.
+
+Only verified entries with current read access, matching model revision, signal identity, unit,
+revision and epochs appear. A mirrored input without a known sample epoch, an older receipt
+without evidence or a calculation outside the metadata budget can leave a gap. No gap is filled
+from current samples. The private receipt extension is limited to 2 KiB of serialized JSON per
+model evaluation across all fields. It contains no input values and uses existing receipt retention.
+It does not alter the model body, snapshots, output messages or the public history response.
+
 ### Center Data Models with a strict multi-Edge summary
 
 A regular model can use a single signal. The optional `strict.mode = multi_edge_summary` profile accepts **2–16 distinct confirmed Edge origins**. Each entry in the existing `strict.factories` array binds a unique output prefix, an installation UUID and two different mirrored Center signal UUIDs. Each signal may appear only once. The prefix `total` is reserved. The profile requires the exact production-rate, power and specific-energy units. The operator must verify dimensional consistency. A changed label does not convert the measurements.

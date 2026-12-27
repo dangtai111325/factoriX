@@ -158,7 +158,7 @@ async def describe(session, tenant, items):
 async def inspect_source(session, tenant, node, point, *, node_label, permissions):
     from factorix.application.data_api.model_contracts import _body
     from factorix.application.live.latest_api import latest_states
-    from factorix.application.model_evidence import display_expression, explain_coalesce
+    from factorix.application.model_evidence import display_expression, explain_coalesce, recent_decisions
     from factorix.domain.body import iter_fields, pointer, spec_refs
     from factorix.modules.common import fetch_one
     from factorix.modules.storage_bindings import extract_field
@@ -269,6 +269,9 @@ async def inspect_source(session, tenant, node, point, *, node_label, permission
                 decisions = explain_coalesce(outcome, seen, dependencies, node=node)
                 if decisions:
                     calculation.update(decisions)
+                recent = await recent_decisions(session, tenant, node, row, model, seen, dependencies)
+                if recent:
+                    calculation["recent"] = recent
             local_assets = {r["resource_id"] for r in seen.values() if not r.get("replica") and r.get("resource_id")}
             if local_assets and set(seen) == dependencies and all(
                 not r.get("replica") and r.get("resource_id") for r in seen.values()

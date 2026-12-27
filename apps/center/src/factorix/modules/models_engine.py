@@ -35,7 +35,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.application.model_evidence import latest_input_metadata, latest_outcomes
+from factorix.application.model_evidence import latest_input_metadata, latest_outcomes, receipt_outcomes
 from factorix.domain import rules as R
 from factorix.domain import strict_model as SM
 from factorix.domain.body import BodyContext, CompiledSpec, EvalResult, compile_spec, dumps_ordered, evaluate_detailed
@@ -152,7 +152,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
     if signal_ids is None:
         signals = await fetch_all(
             session,
-            "SELECT id, resource_id, key, display_name, data_type, unit, status FROM signal_definitions WHERE tenant_id = :tenant_id",
+            "SELECT id, resource_id, key, display_name, data_type, unit, status, version FROM signal_definitions WHERE tenant_id = :tenant_id",
             {"tenant_id": tenant_id},
         )
     else:
@@ -160,7 +160,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
         signals = await fetch_all(
             session,
             """
-            SELECT id, resource_id, key, display_name, data_type, unit, status FROM signal_definitions
+            SELECT id, resource_id, key, display_name, data_type, unit, status, version FROM signal_definitions
             WHERE tenant_id = :tenant_id AND id = ANY(:ids)
             """,
             {"tenant_id": tenant_id, "ids": ids},
@@ -181,6 +181,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
     sig_list = [
         {
             "id": row["id"],
+            "revision": row.get("version"),
             "resource_id": row["resource_id"],
             "key": row.get("key"),
             "name": row.get("display_name"),
@@ -219,7 +220,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
                 session,
                 """
                 SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status,
-                       rs.origin_installation_id
+                       rs.origin_installation_id, rs.version
                 FROM replica_signals rs JOIN fleet_installations fi
                   ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
                 JOIN replica_identity_map m ON m.tenant_id=rs.tenant_id AND m.center_id=rs.center_id
@@ -236,6 +237,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
                     sig_list.append(
                         {
                             "origin_installation_id": s.get("origin_installation_id"),
+                            "revision": s.get("version"),
                             "id": s["id"],
                             "resource_id": s.get("resource_id"),
                             "key": s.get("key"),
@@ -254,6 +256,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
                     sig_list.append(
                         {
                             "origin_installation_id": s.get("origin_installation_id"),
+                            "revision": s.get("version"),
                             "id": s["id"],
                             "resource_id": s.get("resource_id"),
                             "key": s.get("key"),
@@ -361,7 +364,8 @@ async def _merge_replica_samples(
         sid = str(row["signal_id"]).lower()
         quality = str(row.get("effective_status") or row.get("quality") or "UNKNOWN").upper()
         if quality != "NO_DATA":
-            samples[sid] = R.Sample(row.get("value"), quality, R.as_utc(row.get("source_time")), R.as_utc(row.get("event_time")))
+            samples[sid] = R.Sample(row.get("value"), quality, R.as_utc(row.get("source_time")),
+                                     R.as_utc(row.get("event_time")), origin_epoch=row.get("data_epoch"))
             qualities[sid] = quality
 
 
@@ -872,7 +876,7 @@ async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> No
             "tids":[r["tenant_id"] for r in verified], "mids":[r["group_id"] for r in verified],
             "ats":[r["sampled_at"] for r in verified], "eids":[r["evaluation_id"] for r in verified],
             "revs":[r["model_revision"] for r in verified], "epochs":[r["evaluation_epoch"] for r in verified],
-            "bodies":[r["body"] for r in verified], "outcomes":[json.dumps(r["field_outcomes"]) for r in verified],
+            "bodies":[r["body"] for r in verified], "outcomes":[json.dumps(r.get("receipt_outcomes", r["field_outcomes"])) for r in verified],
         })
 
     from factorix.modules.history_repository import _active_epoch_for, get_model_snapshot_provider
@@ -1257,6 +1261,8 @@ class ModelEngine:
                         "input_metadata": latest_input_metadata(result.coalesce_traces, samples, model_qualities, catalog),
                     }
                 )
+                if rows[-1]["input_metadata"]:
+                    rows[-1]["receipt_outcomes"] = receipt_outcomes(rows[-1], result.body, catalog, samples)
                 payload = body_message(model.id, result.text, now, errors, field_quality=field_quality)
                 messages[model.id] = (tenant_id, payload)
                 if storage_model_recorder.has_targets(tenant_id, model.id):

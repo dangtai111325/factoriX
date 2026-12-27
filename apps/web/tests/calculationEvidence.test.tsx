@@ -63,7 +63,8 @@ test('real and fallback zeros remain distinguishable even when the result is sta
   for (const html of [measured, fallback]) {
     assert.match(html, /Result · 0 · GOOD/);
     assert.match(html, /This result is stale/);
-    assert.match(html, /Latest evaluation only/);
+    assert.match(html, /retained for this evaluation/);
+    assert.doesNotMatch(html, /Previous calculations/);
   }
   assert.match(fallback, /Fallback used in 1 of 1/);
   assert.match(fallback, /Sample was null/);
@@ -79,4 +80,14 @@ test('an unresolved call cannot be presented as an ordinary successful first inp
   }} latest={null} />);
   assert.match(html, /1 of 2 coalesce calls returned no value/);
   assert.doesNotMatch(html, /No coalesce fallback used/);
+});
+
+test('historical decisions have their own times, zero verdict and input age', () => {
+  const html = render(<CalculationEvidence item={{ ...item, recent: [{
+    evidence: 'COALESCE_METADATA', evaluated_at: '2026-12-27T17:00:00Z', evaluation_id: 'previous',
+    schema_revision: 14, zero: true, decisions: {calls: 1, fallbacks: 1, unresolved: 0},
+    observations: [{...observed, quality: 'STALE', sample_at: '2026-12-27T16:59:50Z'}],
+  }] }} latest={{ value_json: 8 }} />);
+  for (const text of ['Previous calculations (1)', 'Result · 8', 'Result was zero', 'No coalesce fallback used',
+    'Fallback used in 1 of 1', '10.0 s old', 'Evaluation ID · previous']) assert.ok(html.includes(text), text);
 });

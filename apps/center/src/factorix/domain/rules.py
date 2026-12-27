@@ -125,6 +125,7 @@ class Sample:
     quality: str | None = "GOOD"
     source_time: datetime | None = None
     received_time: datetime | None = None
+    origin_epoch: int | None = None
 
     @property
     def ts(self) -> datetime | None:
@@ -194,6 +195,7 @@ class SignalInfo:
     unit: str | None = None
     active: bool = True
     origin_installation_id: str | None = None
+    revision: int | None = None
 
 
 def _norm_id(value: Any) -> str:
@@ -230,6 +232,7 @@ class Catalog:
                 data_type=str(item.get("data_type") or ""),
                 unit=item.get("unit"),
                 active=bool(item.get("active", True)),
+                revision=item.get("revision"),
                 origin_installation_id=_norm_id(item["origin_installation_id"]) if item.get("origin_installation_id") else None,
             )
             self.signals[sig.id] = sig

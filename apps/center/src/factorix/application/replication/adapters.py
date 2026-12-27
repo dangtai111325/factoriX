@@ -447,7 +447,7 @@ async def resolve_replica_signals_by_id(
     rows = await _safe_all(
         session,
         """
-        SELECT rs.center_id AS id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status,
+        SELECT rs.center_id AS id, rs.version, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status,
                rs.mapped_resource_id AS resource_id, rs.origin_installation_id,
                fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rc.effective_mode, rc.fidelity

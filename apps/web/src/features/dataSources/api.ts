@@ -28,6 +28,9 @@ export interface Evidence {
   latest: Record<string, unknown> | null;
   calculation: {mode?: string; expression?: string; strict_mode?: string; evidence: string;
     display_expression?: string; site_timezone?: string; observations?: CalculationObservation[];
+    recent?: { evaluated_at: string; evaluation_id: string; schema_revision: number; zero: boolean;
+      evidence: 'COALESCE_METADATA'; observations: CalculationObservation[];
+      decisions: { calls: number; fallbacks: number; unresolved: number } }[];
     decisions?: { calls: number; fallbacks: number; unresolved: number };
     coverage?: string; substituted?:string|null; inputs?: {point_id:string;label:string;origin_label:string;role:string;value:unknown;unit:string|null;
       quality:string|null;source_time:string|null;reason:string|null;valid:boolean}[];

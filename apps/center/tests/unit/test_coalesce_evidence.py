@@ -158,3 +158,29 @@ async def test_inspector_checks_permission_scope_epoch_revision_origin_and_unit_
 
 def test_formula_label_does_not_replace_token_shaped_literal():
     assert display_expression(f'"{REF}"', {}) == f'"{REF}"'
+
+
+def test_receipt_budget_local_missing_and_delayed_and_unknown_remote_epoch():
+    from factorix.application.model_evidence import receipt_outcomes
+
+    catalog = R.Catalog([], [{"id": A, "resource_id": ASSET, "key": "input", "revision": 2}])
+    for sample, quality in ((None, "NO_DATA"), (R.Sample(0, source_time=NOW - timedelta(minutes=5)), "STALE")):
+        samples = {SID: sample}
+        result, _ = calculate(samples, {SID: quality}, count=16)
+        metadata = latest_input_metadata(result.coalesce_traces, samples, {SID: quality}, catalog)
+        original = {path: {"quality": "GOOD"} for path in metadata}
+        row = dict(field_outcomes=original, input_metadata=metadata)
+        saved = receipt_outcomes(row, result.body, catalog, samples)
+        assert 0 < len(json.dumps(saved)) - len(json.dumps(original)) <= 2048
+        proof = saved["power_0"]["inspector_v1"]
+        assert proof["zero"] is True
+        assert proof["fallbacks"] == (1 if sample is None else 0)
+        assert proof["inputs"][0]["quality"] == quality
+        assert "value" not in proof["inputs"][0]
+        assert "inspector_v1" not in json.dumps(latest_outcomes(row))
+        withheld = {**row, "field_outcomes": {"power_0": {"quality": "BAD"}}}
+        assert receipt_outcomes(withheld, result.body, catalog, samples)["power_0"]["inspector_v1"]["zero"] is False
+        remote = R.Catalog([], [{"id": A, "resource_id": ASSET, "key": "input", "revision": 2,
+                                 "origin_installation_id": ORIGIN}])
+        row["input_metadata"] = latest_input_metadata(result.coalesce_traces, samples, {SID: quality}, remote)
+        assert receipt_outcomes(row, result.body, remote, samples) == original
