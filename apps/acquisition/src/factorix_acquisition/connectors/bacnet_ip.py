@@ -64,6 +64,8 @@ from factorix_acquisition.timeutil import now_iso
 
 __all__ = ["BacnetIpDriver"]
 
+_WAIT_TIMEOUT = "Timed out waiting for the shared BACnet/IP connection. No request was sent."
+
 logger = logging.getLogger(__name__)
 
 _MAX_RPM_FIELDS = 32
@@ -324,11 +326,15 @@ class BacnetIpDriver:
     async def connect(self) -> None:
         budget_ms = _bounded_timeout(self.config.timeout_ms, 3000)
         budget_s = budget_ms / 1000.0
+        acquired = False
         try:
             async with asyncio.timeout(budget_s + 0.25):
                 async with locked_transport(self._lock, self._close_app_locked):
+                    acquired = True
                     await self._ensure_app_locked(budget_ms)
         except TimeoutError:
+            if not acquired:
+                raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
             self._last_error = "TIMEOUT"
             raise ConnectorError("TIMEOUT", "BACnet/IP session setup exceeded its deadline.") from None
         except ConnectorError as exc:
@@ -768,9 +774,11 @@ class BacnetIpDriver:
             budget_ms = _bounded_timeout(timeout_ms, self.config.timeout_ms)
             budget_s = budget_ms / 1000.0
             deadline = asyncio.get_running_loop().time() + budget_s
+            acquired = False
             try:
                 async with asyncio.timeout(budget_s + 0.25):
                     async with locked_transport(self._lock, self._close_app_locked):
+                        acquired = True
                         try:
                             await self._ensure_app_locked(budget_ms)
                             self._configure_timeout_locked(budget_ms)
@@ -789,6 +797,8 @@ class BacnetIpDriver:
                         else:
                             self._last_error = None
             except TimeoutError:
+                if not acquired:
+                    raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
                 self._last_error = "TIMEOUT"
                 raise ConnectorError("TIMEOUT", "BACnet/IP read exceeded its deadline.") from None
 
@@ -890,9 +900,11 @@ class BacnetIpDriver:
         budget_ms = _bounded_timeout(self.config.timeout_ms, 3000)
         budget_s = budget_ms / 1000.0
         deadline = asyncio.get_running_loop().time() + budget_s
+        acquired = False
         try:
             async with asyncio.timeout(budget_s + 0.25):
                 async with locked_transport(self._lock, self._close_app_locked):
+                    acquired = True
                     try:
                         await self._ensure_app_locked(budget_ms)
                         self._configure_timeout_locked(budget_ms)
@@ -926,6 +938,8 @@ class BacnetIpDriver:
                         self._last_error = None
                         return BrowseResult(tuple(matches), truncated=truncated)
         except TimeoutError:
+            if not acquired:
+                raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
             self._last_error = "TIMEOUT"
             raise ConnectorError("TIMEOUT", "BACnet/IP browse exceeded its deadline.") from None
 
@@ -935,9 +949,11 @@ class BacnetIpDriver:
         budget_ms = _bounded_timeout(self.config.timeout_ms, 3000)
         budget_s = budget_ms / 1000.0
         started = time.monotonic()
+        acquired = False
         try:
             async with asyncio.timeout(budget_s + 0.25):
                 async with locked_transport(self._lock, self._close_app_locked):
+                    acquired = True
                     try:
                         await self._ensure_app_locked(budget_ms)
                     except ConnectorError as exc:
@@ -1011,10 +1027,12 @@ class BacnetIpDriver:
                         error_code=None,
                     )
         except TimeoutError:
-            self._last_error = "TIMEOUT"
+            if acquired:
+                self._last_error = "TIMEOUT"
+            detail = "BACnet/IP test timed out." if acquired else _WAIT_TIMEOUT
             return TestConnectionResult(
                 stages=(
-                    TestStageResult("REACH", "FAILED", _elapsed_ms(started), "BACnet/IP test timed out."),
+                    TestStageResult("REACH", "FAILED", _elapsed_ms(started), detail),
                     TestStageResult("AUTH", "NOT_APPLICABLE", 0.0, "BACnet/IP has no authentication."),
                 ),
                 samples=(),

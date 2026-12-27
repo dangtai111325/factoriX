@@ -63,6 +63,7 @@ async def test_only_interrupted_owner_discards_transport(protocol, interrupt, mo
                 with pytest.raises(ConnectorError) as exc:
                     await driver.read_batch(fields, timeout_ms=200, job_source_config={})
                 assert exc.value.code == "TIMEOUT"
+                assert "waiting for the shared" in str(exc.value) and "No request was sent" in str(exc.value)
                 assert getattr(driver, transport) is original_transport
                 assert (await driver.health()).connected
                 release.set()
@@ -77,6 +78,7 @@ async def test_only_interrupted_owner_discards_transport(protocol, interrupt, mo
                     with pytest.raises(ConnectorError) as exc:
                         await owner
                     assert exc.value.code == "TIMEOUT"
+                    assert "read" in str(exc.value) and "waiting for" not in str(exc.value)
                 assert getattr(driver, transport) is None
                 assert not (await driver.health()).connected
                 release.set()
@@ -116,3 +118,21 @@ async def test_bacnet_cancel_during_local_bind_closes_partial_app(monkeypatch):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await driver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["eip", "bacnet"])
+async def test_shared_transport_timeout_detail_for_commissioning_and_discovery(protocol):
+    async with _driver(protocol) as (driver, _, _, transport, _):
+        original = getattr(driver, transport)
+        driver.config = driver.config.model_copy(update={"timeout_ms": 100})
+        async with driver._lock:
+            for task in (driver.connect, driver.browse):
+                with pytest.raises(ConnectorError, match="waiting for the shared") as failure:
+                    await task()
+                assert failure.value.code == "TIMEOUT"
+            tested = await driver.test_connection()
+            assert tested.error_code == "TIMEOUT"
+            assert "No request was sent" in tested.stages[0].detail
+            assert getattr(driver, transport) is original
+            assert (await driver.health()).connected
