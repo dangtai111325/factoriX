@@ -14,6 +14,7 @@ from .inventory import version_key
 from .source import scan_stream
 
 CHECKSUMS = "release/SHA256SUMS.txt"
+EXECUTABLES = {"setup-linux.sh", "bin/factorixctl-linux-amd64"}
 REQUIRED = {
     "Setup-Windows.exe", "setup-windows.cmd", "setup-linux.sh", "bin/factorixctl-linux-amd64",
     "deployment/compose.yaml", "deployment/configuration.schema.json", "deployment/defaults.json",
@@ -149,7 +150,7 @@ def make_zip(root: Path, target: Path) -> Path:
             arcname = f"{root.name}/{rel}"
             entry = ZipInfo(arcname)
             entry.create_system = 3
-            mode = 0o755 if rel in {"setup-linux.sh", "bin/factorixctl-linux-amd64"} else 0o644
+            mode = 0o755 if rel in EXECUTABLES else 0o644
             entry.external_attr = (stat.S_IFREG | mode) << 16
             entry.compress_type = ZIP_STORED if rel.endswith(".gz") else ZIP_DEFLATED
             with path.open("rb") as src, archive.open(entry, "w", force_zip64=True) as dst:
@@ -342,6 +343,6 @@ def extract(path: Path, dest: Path) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(entry) as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
-            if rel in {"setup-linux.sh", "bin/factorixctl-linux-amd64"}:
-                target.chmod(0o755)
+            # Match the verified payload modes regardless of the extracting user’s umask.
+            target.chmod(0o755 if rel in EXECUTABLES else 0o644)
     return package

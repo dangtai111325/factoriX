@@ -23,7 +23,7 @@ Thư mục gốc của package (`src/factorix/`):
 | `application/` | Bounded context: `collector`, `dashboards`, `fleet`, `health`, `history`, `ingestion`, `installation`, `live`, `replication`, `reset` |
 | `modules/` | Các mô-đun hạ tầng dùng chung: `data_models`, `storage_revisions`, `storage_bindings`, `historian_service`, `history_repository`, `live_state`, ... |
 | `platform/` | Cổng ra ngoài: `broker.py` (RabbitMQ), `tdengine.py` (WebSocket SQL), PostgreSQL, settings |
-| `ingestion/` | Worker tiêu thụ `factorix.telemetry.ingest.q`: epoch fence → UID idempotency → ghi TDengine → NOTIFY |
+| `ingestion/` và `application/ingestion/` | Điểm vào `python -m factorix.ingestion` và worker tiêu thụ `factorix.telemetry.ingest.q`: epoch fence → UID idempotency → ghi TDengine → NOTIFY |
 | `transport/` | HTTP routers (`http/routers/*`), WebSocket hub/stream, `spa.py` (gzip asset), background workers (`background/`: leader lock, notify bridge, health loop) |
 | `adapters/` | Cầu nối tới package/format bên ngoài (`legacy_pg_telemetry`) |
 
@@ -31,7 +31,8 @@ Nguyên tắc sở hữu (ADR-017, trong [`docs/README.md`](../docs/README.md)):
 
 - **PostgreSQL** sở hữu control plane: tài sản, signal, connection, data model, storage design/binding, catalog, outbox/inbox.
 - **TDengine** sở hữu chuỗi thời gian: subtable vật lý theo `storage_physical_registry`.
-- Mọi ghi telemetry đi qua một đường: `acquisition → RabbitMQ → ingestion → TDengine → NOTIFY → WebSocket`.
+- Dữ liệu OT thu tại Edge đi theo đường `acquisition → RabbitMQ → ingestion → TDengine → NOTIFY → WebSocket`.
+  Dữ liệu đồng bộ sang Center đi qua outbox và inbox riêng trong `application/replication/`.
 - Khi mã và tài liệu lệch nhau, mã là nguồn sự thật; hợp đồng wire format nằm ở `docs/README.md` Phần III.
 
 Chạy thử (từ repo root, sau khi đã có PostgreSQL/RabbitMQ/TDengine):
@@ -57,16 +58,21 @@ thiết bị OT; nó thay thế daemon Edge cũ (ADR-006).
 | `connectors/` | Modbus TCP, OPC UA, MQTT, HTTP(S) pull, WebSocket, Siemens S7, Mitsubishi MC, EtherNet/IP, Omron FINS, Beckhoff ADS, BACnet/IP và SQL/Database |
 | `jobs.py` | Lập lịch job theo connection, backoff, `collect_now`, health |
 | `mapping.py` | Ánh xạ giá trị thô → `CanonicalObservation` (kiểu, chất lượng, đơn vị) |
-| `spool.py` | SQLite WAL spool: ghi bền vững trước khi ACK broker, replay sau sự cố, giới hạn dung lượng |
+| `spool.py` | SQLite WAL có giới hạn dung lượng cho mẫu cần ghi bền và phát lại |
 | `publisher.py` | Publish lên RabbitMQ (publisher confirm, epoch fencing), quản lý backlog |
 | `config_provider.py` | Đọc control plane trực tiếp từ PostgreSQL + `LISTEN/NOTIFY` (không polling HTTP) |
 | `pg_control.py` | Ghi trạng thái runtime/commissioning vào PostgreSQL, phát NOTIFY |
 | `commissioning.py` | Kết nối thử, đọc mẫu, kiểm tra tag cho wizard |
-| `replay.py` | Phát lại spool theo epoch sau khi Center/TDengine trở lại |
+| `replay.py` | Phát lại qua RabbitMQ theo epoch và tải đường truyền trực tiếp |
 | `timeutil.py`, `aio.py` | Đồng bộ thời gian, tiện ích async |
 
-Bất biến quan trọng: **không mất mẫu đã nhận**. Spool ghi trước, publish sau; nếu broker hoặc TDengine hỏng, dữ liệu
-nằm lại spool và được phát lại theo epoch, không đảo thứ tự.
+Đường gửi trực tiếp dùng hàng đợi RAM có giới hạn. Khi RabbitMQ từ chối vì đầy hàng đợi, publisher giữ
+mẫu trong RAM và giảm nhịp gửi. Khi broker mất kết nối, publisher cố ghi mẫu vào spool SQLite.
+Riêng MQTT `ALL_EVENTS` ghi bền trước khi xác nhận với nguồn. Phát lại ưu tiên dữ liệu trực tiếp,
+nên mẫu cũ có thể đến sau mẫu mới. Xác nhận của RabbitMQ chỉ cho biết broker đã nhận dữ liệu.
+
+Theo dõi `gap_rejected`, `overflow_dropped` và `spool_expired`. Hết thời gian chờ, đầy đĩa, quá hạn lưu hoặc
+tiến trình dừng đột ngột khi còn mẫu trong RAM đều có thể gây mất mẫu.
 
 ## `apps/shared` — hợp đồng dùng chung
 
