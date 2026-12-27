@@ -1,4 +1,4 @@
-// "Duplicate…" (plain copy) and "Duplicate to resources…" (one re-pointed copy per target resource).
+// "Duplicate…" (plain copy) and "Duplicate to resources…" (one copy per target resource).
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, Search } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -10,7 +10,7 @@ import { modelSearchTerm } from './wizard/modelSearch';
 import { resourceLabel, resourcePath } from './rules';
 import { wireOwners } from './spec';
 import type { DuplicateOutcome, ModelDetail, ModelListItem } from './types';
-import { Dialog, fieldCls, labelCls } from './ui';
+import { countLabel, Dialog, fieldCls, labelCls } from './ui';
 
 export const DuplicateDialog: React.FC<{
   model: ModelListItem | null;
@@ -89,7 +89,7 @@ interface Source {
   model: ModelListItem;
   detail: ModelDetail;
   sourceId: string | null;
-  /** Why the model cannot take part (several resources, nothing to re-point). */
+  /** Why the model cannot take part (several resources or no source resource). */
   problem: string | null;
 }
 
@@ -145,7 +145,7 @@ export const DuplicateToMachinesDialog: React.FC<{
     let alive = true;
     Promise.all(models.map((m) => getModel(m.id)))
       .then((list) => alive && setDetails(new Map(list.map((d) => [d.id, d]))))
-      .catch((err) => alive && setLoadError(errorText(err, 'Could not load the model(s).')));
+      .catch((err) => alive && setLoadError(errorText(err, models.length === 1 ? 'Could not load the selected model.' : 'Could not load the selected models.')));
     return () => {
       alive = false;
     };
@@ -171,11 +171,11 @@ export const DuplicateToMachinesDialog: React.FC<{
       if (!detail) return { model, detail: detail as unknown as ModelDetail, sourceId: null, problem: 'Loading…' };
       const owners = wireOwners(detail.spec, index);
       if (i === 0 && pickedSource) return { model, detail, sourceId: pickedSource, problem: null };
-      if (!owners.length) return { model, detail, sourceId: null, problem: 'References no resource; nothing to re-point.' };
+      if (!owners.length) return { model, detail, sourceId: null, problem: 'This model uses no resources.' };
       const sameType = owners.filter((id) => index.resById.get(id)?.type === sourceType);
       if (sameType.length === 1) return { model, detail, sourceId: sameType[0], problem: null };
-      if (!sameType.length) return { model, detail, sourceId: null, problem: `Uses no ${index.catalog.typeNames[sourceType] || sourceType || 'resource'} of the same type.` };
-      return { model, detail, sourceId: null, problem: 'Uses several resources of this type; duplicate it on its own to choose the source.' };
+      if (!sameType.length) return { model, detail, sourceId: null, problem: `No source of type “${index.catalog.typeNames[sourceType] || sourceType || 'resource'}” in this model.` };
+      return { model, detail, sourceId: null, problem: 'This model uses multiple resources of this type. Duplicate it separately to choose the source.' };
     });
   }, [models, details, index, pickedSource, sourceType]);
   const usable = sources.filter((s) => s.sourceId);
@@ -285,7 +285,7 @@ export const DuplicateToMachinesDialog: React.FC<{
   const finish = () =>
     onDone(
       created.map((c) => c.outcome.createdId!),
-      `Created ${created.length} cop${created.length === 1 ? 'y' : 'ies'}${single && models ? ` of “${models[0].name}”` : ` of ${usable.length} models`}.`,
+      `Created ${countLabel(created.length, 'copy', 'copies')}${single && models ? ` of “${models[0].name}”` : ` from ${countLabel(usable.length, 'model')}`}.`,
     );
   const loading = !loadError && (catalogLoading || (models || []).some((m) => !details.has(m.id)));
   const typeName = index.catalog.typeNames[sourceType] || sourceType || 'resource';
@@ -311,14 +311,14 @@ export const DuplicateToMachinesDialog: React.FC<{
           <>
             {partial.length > 0 && (
               <span className="mr-auto text-[11px] text-amber-800">
-                {partial.length} target(s) miss signals: {partialFields} field(s) would keep reading the source.
+                Missing signals on {countLabel(partial.length, 'target')}. {countLabel(partialFields, 'field')} would still read from the original source.
               </span>
             )}
             <Button variant="outline" size="sm" onClick={onClose} disabled={submit.pending}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" disabled={!copies || submit.pending || needsConfirm || planning || Boolean(planError) || selected.length > DRY_RUN_CHUNK} onClick={() => void submit.run()}>
-              {submit.pending ? 'Creating…' : `Create ${copies || ''} cop${copies === 1 ? 'y' : 'ies'}`}
+              {submit.pending ? 'Creating…' : copies ? `Create ${countLabel(copies, 'copy', 'copies')}` : 'Create copies'}
             </Button>
           </>
         )
@@ -340,9 +340,9 @@ export const DuplicateToMachinesDialog: React.FC<{
                 {r.createdId ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <AlertTriangle className="w-4 h-4 text-amber-600" />}
                 <span className="font-semibold text-[#111B37]">{r.createdName || resourceLabel(index.resById.get(r.targetId || ''))}</span>
                 {r.skipped ? (
-                  <span className="text-amber-800">Not created: {r.unmatchedFields} field(s) have no matching signal on the target.</span>
+                  <span className="text-amber-800">Copy skipped. No matching signal on the target for {countLabel(r.unmatchedFields, 'field')}.</span>
                 ) : (
-                  <span className="text-[#657794]">{r.replaced} reference(s) re-pointed</span>
+                  <span className="text-[#657794]">{countLabel(r.replaced, 'reference')} mapped to the target</span>
                 )}
               </div>
               {r.unmatched.length > 0 && (
@@ -351,7 +351,7 @@ export const DuplicateToMachinesDialog: React.FC<{
                     <li key={u.ref}>
                       <span className="font-mono">{u.ref}</span> — {u.reason}
                       {u.count > 1 ? ` (${u.count} fields)` : ''}
-                      {!r.skipped && ' · still points to the original source'}
+                      {!r.skipped && ' · still reads from the original source'}
                     </li>
                   ))}
                 </ul>
@@ -365,7 +365,7 @@ export const DuplicateToMachinesDialog: React.FC<{
           )}
         </ul>
       ) : !sourceType ? (
-        <p className="text-[12px] text-[#657794]">{single ? 'This model references no resource, so there is nothing to re-point. Use “Duplicate…” instead.' : 'The first selected model references no resource.'}</p>
+        <p className="text-[12px] text-[#657794]">{single ? 'This model uses no resources. Use “Duplicate…” to make a copy.' : 'The first selected model uses no resources.'}</p>
       ) : (
         <div className="space-y-4">
           {single ? (
@@ -394,7 +394,7 @@ export const DuplicateToMachinesDialog: React.FC<{
             </div>
           ) : (
             <div>
-              <span className={labelCls}>Models and their source</span>
+              <span className={labelCls}>Models and their sources</span>
               <ul className="max-h-36 overflow-y-auto border border-[#E2E8F0] rounded-lg divide-y divide-slate-100 text-[12px]">
                 {sources.map((s) => (
                   <li key={s.model.id} className="px-3 py-1.5 flex flex-wrap items-center gap-2">
@@ -424,8 +424,8 @@ export const DuplicateToMachinesDialog: React.FC<{
             <label className="flex items-start gap-2 mb-2 text-[12px] text-[#334568] cursor-pointer">
               <input type="checkbox" checked={onlyComplete} onChange={(e) => setOnlyComplete(e.target.checked)} className="mt-0.5" />
               <span>
-                Only {typeName}s that have every referenced signal
-                <span className="block text-[11px] text-[#657794]">Others are listed but cannot be selected: their copy would keep reading the source for the missing signals.</span>
+                Only allow targets with all required signals
+                <span className="block text-[11px] text-[#657794]">Targets with missing signals stay visible. If you allow them, unmatched fields still read from the original source.</span>
               </span>
             </label>
             <div className="relative mb-2">
@@ -456,10 +456,10 @@ export const DuplicateToMachinesDialog: React.FC<{
                           </span>
                           {plan && (
                             <span className="block mt-1 text-[11px]">
-                              {on && <span className="block text-[#334568]">{single ? `Creates “${firstName || ''}”` : `Creates ${usable.length} copies`}</span>}
+                              {on && <span className="block text-[#334568]">{single ? `Creates “${firstName || ''}”` : `Creates ${countLabel(usable.length, 'copy', 'copies')}`}</span>}
                               {plan.missing.length > 0 ? (
                                 <span className="block text-amber-800" title={plan.missing.map((u) => `${u.ref}: ${u.reason}`).join('\n')}>
-                                  {plan.missing.length} unmatched input(s) · {plan.missing[0].reason}{' '}
+                                  {countLabel(plan.missing.length, 'unmatched input')} · {plan.missing[0].reason}{' '}
                                   <span className="font-mono">
                                     {plan.missing
                                       .slice(0, 5)
@@ -486,8 +486,8 @@ export const DuplicateToMachinesDialog: React.FC<{
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 cursor-pointer">
               <input type="checkbox" checked={confirmPartial} onChange={(e) => setConfirmPartial(e.target.checked)} className="mt-0.5" />
               <span>
-                Create paused copies for {partial.map((id) => resourceLabel(index.resById.get(id))).join(', ')} anyway. {partialFields} field(s) in them keep reading the source
-                {usable.length === 1 ? ` ${resourceLabel(index.resById.get(usable[0].sourceId!))}` : ''} until you fix them.
+                Create paused copies for {partial.map((id) => resourceLabel(index.resById.get(id))).join(', ')} anyway. {countLabel(partialFields, 'field')} will still read from the original source
+                {usable.length === 1 ? ` ${resourceLabel(index.resById.get(usable[0].sourceId!))}` : ''} until you update the mapping.
               </span>
             </label>
           )}

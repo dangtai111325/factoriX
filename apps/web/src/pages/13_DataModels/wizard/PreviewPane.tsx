@@ -84,10 +84,10 @@ export const PreviewPane: React.FC<Props> = ({ result, index, schema, error, run
       )}
       <p className="text-[11px] text-[#657794] mb-2" aria-live="polite">
         {unsupported
-          ? 'Live preview is not available on this server version.'
+          ? 'This server version does not support live preview.'
           : paused
-          ? 'Preview paused. Use Evaluate now for a single check.'
-          : `Re-evaluated every ${sampleLabel(Math.max(1000, sampleMs))}${result?.sampledAt ? ` · last ${timeAgo(result.sampledAt, now)}` : ''}.`}
+          ? 'Preview paused. Select Evaluate now to check once.'
+          : `Preview refreshes every ${sampleLabel(Math.max(1000, sampleMs))}${result?.sampledAt ? ` · Last sample ${timeAgo(result.sampledAt, now)}` : ''}.`}
       </p>
       {error && (
         <p role="alert" className="mb-2 text-[11px] text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
@@ -95,18 +95,18 @@ export const PreviewPane: React.FC<Props> = ({ result, index, schema, error, run
         </p>
       )}
       {!showSchema && review && !invalid && (
-        <p className="mb-2 text-xs text-amber-900">This sample includes missing or unreliable readings. Review Fields before sharing.</p>
+        <p className="mb-2 text-xs text-amber-900">This sample includes missing or unreliable readings. Select Fields to review them before sharing.</p>
       )}
       <div className="flex-1 min-h-[200px] overflow-auto rounded-xl border border-slate-200 bg-[#FBFCFE] p-3">
         {showSchema ? (
           <>
             <p className="mb-2 text-xs text-slate-700">
               JSON Schema 2020-12 for this draft. All keys are required. Fields can be null when data is missing.
-              Auto and JSON allow any type. Set an explicit output type for a stable contract.
+              Auto and JSON allow any type. Choose a specific output type if other systems expect a fixed format.
             </p>
             {formatted ? (
               <pre className="font-mono text-[11px] whitespace-pre-wrap break-all" aria-label="Draft output schema">{formatted}</pre>
-            ) : <p className="text-xs text-amber-900">Fix the body definition to generate a schema.</p>}
+            ) : <p className="text-xs text-amber-900">Correct the body definition to generate the schema.</p>}
           </>
         ) : mode === 'fields' && fields.length ? (
           <PreviewFields fields={fields} index={index} onJump={onJump} />
@@ -114,7 +114,7 @@ export const PreviewPane: React.FC<Props> = ({ result, index, schema, error, run
           text={body}
           pretty={pretty}
           ariaLabel="Preview body"
-          placeholder={emptyBody ? 'Add fields to see the body.' : running ? 'Evaluating…' : 'No preview yet.'}
+          placeholder={emptyBody ? 'Add a field to preview the model output.' : running ? 'Evaluating…' : 'No preview yet.'}
         />}
       </div>
       {errors.length > 0 && (

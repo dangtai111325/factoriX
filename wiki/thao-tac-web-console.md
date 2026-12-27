@@ -9,6 +9,13 @@
 3. Logo **FactoriX** về Overview. Dùng nhóm **Asset Model**, **Data Collector**, **Historian & Storage**, **Edge** hoặc **Administration** trên thanh trái; **Data Models** và **Dashboard** mở trực tiếp. Ở màn hình hẹp dùng **Open navigation**. Breadcrumb chỉ vị trí, badge Edge/Center chỉ vai trò, không phải quyền tài khoản.
 4. **Ctrl+K** hoặc ô tìm kiếm mở danh sách tìm chung tài sản, signal, connection và model. Từ hai ký tự, **Historian & Storage** tìm thêm đối tượng lưu trữ. Khi đổi từ khóa, kết quả lưu trữ cũ biến mất ngay, kể cả khi dùng **Enter**. **Esc** đóng. Nút trạng thái **Collector** dẫn tới Connections; chuông **Recent faults and activity** mở hoạt động gần đây, không phải bảng điều khiển alarm. Menu tài khoản có **Change password** (nhập mật khẩu hiện tại và xác nhận mật khẩu mới, không chia sẻ), **About FactoriX** (xem phiên bản, **Close** để đóng), **Sign out** (kết thúc phiên). **Sign out** ở cuối sidebar có cùng mục đích. Không dùng tài khoản quản trị chung khi có quy trình cấp tài khoản của tổ chức.
 
+### Khi chưa tìm thấy dữ liệu
+
+- Phân biệt danh sách rỗng với kết quả tìm kiếm rỗng. Xóa bộ lọc và kiểm tra phạm vi tài sản. Người chỉ xem có thể cần người có quyền tạo nguồn, mô hình hoặc xuất bản dashboard.
+- Trong **Knowledge Graph**, chọn tài sản rồi dùng **Zoom to** để xem gần vùng đang quan tâm. Vị trí các nút vẫn được giữ. Ở bước **Review** khi thêm dữ liệu, liên kết bên cạnh địa chỉ có vấn đề đưa về trường cần kiểm tra khi xác định được đúng dòng.
+- Với **Synchronization**, nếu lượt đọc chính quá hạn, kiểm tra kết nối rồi thử tải lại. Việc làm mới trạng thái không gửi lại lệnh đồng bộ. Với **Ad Hoc Trend**, tệp CSV xuất các mẫu trả về trong khoảng đã chọn. Bộ nhớ mẫu của mô hình có thể ngắn hơn khoảng yêu cầu.
+- Khi dùng chung máy trạm, đăng xuất khi rời máy. Sau thiết lập ban đầu, trang đăng nhập chỉ hiển thị các lựa chọn khả dụng.
+
 ### Đọc Overview
 
 - **Refresh** đọc lại màn hình; **Add data** mở wizard, chưa tạo tín hiệu ở bước này. Dòng **Updated … ago** là tuổi của ảnh chụp trạng thái, không phải tuổi mỗi giá trị.

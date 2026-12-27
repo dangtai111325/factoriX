@@ -12,7 +12,7 @@ import { formatCurrentSignalValue, normalizeQuality } from '../../../lib/format'
 import { useLiveValues } from '../hooks';
 import { CatalogIndex, signalTooltip, signalsUnder } from '../rules';
 import type { CatalogResource, CatalogSignal } from '../types';
-import { Skeleton } from '../ui';
+import { countLabel, Skeleton } from '../ui';
 import { modelSearchTerm, searchModelSources } from './modelSearch';
 
 export const SIGNAL_DRAG_TYPE = 'application/x-factorix-signal';
@@ -179,7 +179,7 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
           role="treeitem"
           aria-level={depth + 1}
           aria-expanded={hasContent ? open : undefined}
-          aria-label={`${r.name || r.code} (${index.catalog.typeNames[r.type] || r.type}), ${total} signal(s)${branch ? `, origin Edge: ${branch.label}` : ''}`}
+          aria-label={`${r.name || r.code} (${index.catalog.typeNames[r.type] || r.type}), ${countLabel(total, 'signal')}${branch ? `, origin Edge: ${branch.label}` : ''}`}
           data-id={r.id}
           data-kind="resource"
           tabIndex={focusId === r.id || (focusId === null && depth === 0 && node === forest[0]) ? 0 : -1}
@@ -213,7 +213,7 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
                 e.stopPropagation();
                 onMapAll(r);
               }}
-              title={`Map all ${total} signal(s) under ${r.name || r.code}`}
+              title={`Map ${countLabel(total, 'signal')} under ${r.name || r.code}`}
               aria-label={`Map all signals under ${r.name || r.code}`}
               className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[#134074] border border-transparent hover:border-[#C9D9EE] hover:bg-[#EEF5FF] opacity-60 group-hover:opacity-100 group-focus-visible:opacity-100 shrink-0"
             >

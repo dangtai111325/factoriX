@@ -5,7 +5,7 @@ import { Button } from '../../../components/common/Button';
 import { CatalogIndex, resourceLabel, signalsUnder } from '../rules';
 import { BodyNode, CatalogResource, DEPTH_MAX, isContainer } from '../types';
 import { EventOption, MapLayout, SkeletonError, SkeletonStats, buildAutoMap, buildSkeleton, contextLevels, detectEventBody, parseSkeleton } from '../spec';
-import { Dialog } from '../ui';
+import { countLabel, Dialog } from '../ui';
 import { useRootTypeKeys } from './rootTypes';
 
 function countFields(nodes: BodyNode[]): number {
@@ -77,14 +77,14 @@ export const MapAllDialog: React.FC<{
           <Wand2 className="w-4 h-4 text-[#134074]" /> Map all signals under {resourceLabel(resource || undefined)}
         </span>
       }
-      subtitle={`${total} signal(s) will be added to ${targetLabel}.`}
+      subtitle={`${countLabel(total, 'signal')} will be added to ${targetLabel}.`}
       footer={
         <>
           <Button variant="outline" size="sm" onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" size="sm" disabled={!nodes.length} onClick={() => onApply(nodes)} data-autofocus>
-            Add {countFields(nodes)} field(s)
+            Add {countLabel(countFields(nodes), 'field')}
           </Button>
         </>
       }
@@ -238,7 +238,7 @@ export const PasteJsonDialog: React.FC<{
               setEventOn(false);
             }}
           >
-            Create {ok ? ok.stats.fields : 0} field(s)
+            Create {countLabel(ok ? ok.stats.fields : 0, 'field')}
           </Button>
         </>
       }
@@ -309,7 +309,7 @@ export const PasteJsonDialog: React.FC<{
                   </div>
                 ))}
                 {(!eventKeys.triggers.length || !eventKeys.snapshots.length) && (
-                  <p className="text-[11px] text-amber-800">Keep at least one trigger and one snapshot key, or untick the option.</p>
+                  <p className="text-[11px] text-amber-800">Keep at least one trigger and one snapshot key, or clear this option.</p>
                 )}
               </div>
             )}
@@ -320,7 +320,7 @@ export const PasteJsonDialog: React.FC<{
             {ok.stats.truncated.length > 0 && (
               <div>
                 The sample is nested deeper than {DEPTH_MAX} levels. Content below <span className="font-mono">{ok.stats.truncated.slice(0, 3).join(', ')}</span>
-                {ok.stats.truncated.length > 3 ? ` and ${ok.stats.truncated.length - 3} more` : ''} is not created; those keys become plain fields.
+                {ok.stats.truncated.length > 3 ? ` and ${ok.stats.truncated.length - 3} more` : ''} will be omitted. These keys become plain fields.
               </div>
             )}
             {ok.stats.emptyKeys > 0 && (
@@ -334,11 +334,11 @@ export const PasteJsonDialog: React.FC<{
         {ok && (
           <div className="text-[12px] text-[#334568] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3 space-y-1">
             <div>
-              <strong>{ok.stats.fields}</strong> field(s): <strong className="text-emerald-700">{ok.stats.matched}</strong> matched to signals,{' '}
-              <strong>{ok.stats.context}</strong> context, <strong>{ok.stats.timestamps}</strong> timestamp rule(s)
+              <strong>{ok.stats.fields}</strong> {ok.stats.fields === 1 ? 'field' : 'fields'} · <strong className="text-emerald-700">{ok.stats.matched}</strong> matched to signals,{' '}
+              <strong>{ok.stats.context}</strong> context {ok.stats.context === 1 ? 'field' : 'fields'}, <strong>{ok.stats.timestamps}</strong> timestamp {ok.stats.timestamps === 1 ? 'rule' : 'rules'}
               {ok.stats.snapshots > 0 && (
                 <>
-                  , <strong>{ok.stats.snapshots}</strong> snapshot rule(s)
+                  , <strong>{ok.stats.snapshots}</strong> snapshot {ok.stats.snapshots === 1 ? 'rule' : 'rules'}
                 </>
               )}
               .
@@ -346,7 +346,7 @@ export const PasteJsonDialog: React.FC<{
             {ok.stats.unmatched.length > 0 && (
               <div className="text-amber-800">
                 Not matched ({ok.stats.unmatched.length}): <span className="font-mono">{ok.stats.unmatched.slice(0, 20).join(', ')}</span>
-                {ok.stats.unmatched.length > 20 ? ' …' : ''}. Pick a signal for each in the data tree after creating.
+                {ok.stats.unmatched.length > 20 ? ' …' : ''}. After creating the fields, choose a signal for each unmatched field in the data tree.
               </div>
             )}
           </div>

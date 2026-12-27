@@ -22,6 +22,12 @@ Dùng tài sản tổng hợp tối thiểu để kiểm một quy tắc cụ th
 - Mỗi thay đổi có đối chiếu tác động tới kiến trúc, vòng đời, dữ liệu, giao thức, quyền, logic, xử lý lỗi, luồng người dùng, bảo trì và phương án phục hồi. Cập nhật README, wiki, tài liệu kỹ thuật, hợp đồng, ADR, Harness, đồ thị và bài kiểm tương ứng. Với phần không bị ảnh hưởng, ghi lý do. Giữ mốc lịch sử tách khỏi mô tả hiện hành. Xem [chủ sở hữu tài liệu](documentation.md).
 - Thử nhanh theo thay đổi. Khi chốt mã, chạy nền các nhóm độc lập trên snapshot cố định. Ghi thời hạn, dữ liệu đầu vào, tiêu chí dừng, lỗi và log riêng. Không dùng hai bài ghi chung một bộ dữ liệu. Không suy rộng thử đồng hồ mô phỏng thành chạy bền theo thời gian thật.
 
+## Kiểm tra trải nghiệm như người vận hành
+
+- So ảnh và bước thao tác cũ với bản thực chạy. Chỉ dùng ảnh để tái hiện và tham chiếu, xác minh lại trước khi kết luận. Kiểm ở màn hình rộng, máy tính xách tay và vùng hiển thị hẹp. Ghi kích thước và phạm vi đã kiểm. Trả lại kích thước ban đầu, không thay đổi tuỳ chọn hoặc để lại bản nháp, dữ liệu thử.
+- Kiểm từ trang chưa có dữ liệu qua thao tác đầu tiên đến trạng thái có dữ liệu. Phân biệt đang tải, lỗi, trống, không khớp bộ lọc, thiếu quyền, thiếu nguồn và mất kết nối. Đặt hướng dẫn cạnh điều khiển tương ứng, chỉ dẫn hành động đúng quyền. Tên, giá trị dài và đơn vị phải đọc được. Cột, khoảng cách và thứ tự tab phải theo luồng công việc. Không đẩy hướng dẫn vào giữa khoảng trống lớn hay bắt cuộn bảng trống.
+- Kiểm văn bản hiển thị, trợ năng, tiêu điểm, mức tương phản, thông báo lỗi và đường sửa. Bỏ dấu vết nội bộ, viết tắt không rõ, nút giả và tên kỹ thuật không cần thiết. Giữ mã đối soát cần thiết trong chi tiết. Kiểm các nút bằng cả chuột và bàn phím theo phạm vi thay đổi. Không tự đánh dấu tính năng sắp ra mắt là đã có.
+
 ## Kiểm đối chiếu tự động
 
 Chạy ở checkout sạch. Lưu cả hai tệp ngoài repo. Dùng cùng một danh sách đã duyệt trong suốt hai bước. Khóa phạm vi bằng bản đối chiếu riêng và rà lại nếu có thay đổi.

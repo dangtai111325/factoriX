@@ -2,6 +2,14 @@
 
 Một Data Model tập hợp những giá trị mới nhất từ một hoặc nhiều máy thành nội dung JSON gọi là **body**. Bạn đặt tên trường, chọn nguồn, quy định kiểu dữ liệu và viết công thức. Dashboard hoặc ứng dụng được cấp quyền có thể dùng các trường đó. Muốn gửi bản tin sang MES, hãy cấu hình riêng [Integrations → Outputs](outputs.md).
 
+## Lần đầu mở Data Models
+
+Khi danh sách trống, người có quyền tạo thấy **Create model** và hướng dẫn ba bước. Nếu đã có mô hình nhưng tìm kiếm không cho kết quả, bấm **Clear** trước khi tạo mới. Tài khoản chỉ đọc cần người có quyền tạo giúp.
+
+1. **Basics** đặt tên, mô tả và chu kỳ đọc. Trên màn hình rộng, thiết lập chu kỳ nằm cạnh phần tên. Màn hình nhỏ xếp chúng theo thứ tự dọc. Đọc nhanh hơn tín hiệu đầu vào có thể lặp giá trị. Đọc chậm hơn có thể bỏ qua biến động ngắn.
+2. **Body** chọn hoặc kéo tín hiệu, dùng **Map all** khi cần nhiều trường. Có thể dùng **Paste JSON** để tạo cấu trúc trước, sau đó nối nguồn. Khi có trường, mở **Keyboard shortcuts** để xem phím tắt.
+3. **Review** kiểm tra giá trị, nguồn và phép tính. Dùng **Save paused** để lưu mà chưa chạy. Nút **Save & run** phụ thuộc quyền vận hành. Kiểm dữ liệu thực trước khi dùng cho báo cáo hoặc gửi ra ngoài.
+
 ## Tạo mẫu cho một máy
 
 Giả sử máy DV-407 có công suất theo kW và tín hiệu đang chạy. Mục tiêu là có mẫu như sau, trong đó công suất bằng 0 và máy dừng đều là giá trị hợp lệ.

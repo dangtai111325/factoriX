@@ -61,20 +61,25 @@ export const QualityDot: React.FC<{ quality: FieldQuality; reason?: string | nul
   </span>
 );
 
+/** English labels for counted items in the Data Model screens. */
+export function countLabel(count: number, singular: string, plural = singular + 's'): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 /** Model-level data chip: "Live data", "1 source paused", "3 fields stale"… */
 export function qualityHeadline(q: QualitySummary | null | undefined): { tone: FieldQuality; text: string } | null {
   if (!q) return null;
   if (q.status === 'good') return { tone: 'good', text: 'All sources live' };
   const n = q.affectedFields;
-  const fields = `${n} field${n === 1 ? '' : 's'}`;
+  const fields = countLabel(n, 'field');
   if (q.pausedSources.length) {
-    // R1-19: count only the fields fed by the paused source(s); other problems are named apart.
+    // R1-19: count only the fields fed by paused sources. List other problems separately.
     const paused = q.counts.paused ?? n;
     const other = Math.max(0, n - paused);
-    const pausedText = `${q.pausedSources.length} source${q.pausedSources.length === 1 ? '' : 's'} paused · ${paused} field${paused === 1 ? '' : 's'} paused`;
-    return { tone: 'paused', text: other ? `${pausedText} · ${other} other field${other === 1 ? '' : 's'} affected` : pausedText };
+    const pausedText = `${countLabel(q.pausedSources.length, 'source')} paused · ${countLabel(paused, 'field')} paused`;
+    return { tone: 'paused', text: other ? `${pausedText} · ${countLabel(other, 'other field')} affected` : pausedText };
   }
-  if (q.status === 'missing') return { tone: 'missing', text: `${q.counts.missing || n} field(s) with missing data points` };
+  if (q.status === 'missing') return { tone: 'missing', text: `${countLabel(q.counts.missing || n, 'field')} with missing data points` };
   if (q.staleSources.length || q.status === 'stale') return { tone: 'stale', text: `${fields} stale (no fresh value)` };
   return { tone: q.status, text: `${fields}: ${QUALITY_TEXT[q.status].toLowerCase()}` };
 }

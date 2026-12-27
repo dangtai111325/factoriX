@@ -54,6 +54,12 @@ The optional strict summary uses 2–16 independent origins. Require aligned eng
 - [Studio](dashboard-operator.md) and the [chart reference](dashboard-chart-reference.md) describe source selection, grid and canvas editing, transformations, time windows, fidelity, missing states, limits and interpretation. Raw history and bucketed summaries have different semantics. Do not combine previous-window data with the current reduction. Mark insufficient coverage and reject invalid pairs instead of silently substituting a constant or a different timestamp. A process drawing is a monitoring aid, not an interlock.
 - Keep the common console accessible with absent or duplicated names, no data, small displays, disabled controls and loss of a source. Distinguish audit actor, acknowledged items, stale metadata and unreachable collectors. A diagnostic export must disclose count, scope and truncation.
 
+## Console state and read retries
+
+The model catalog separates a first visit, a filtered list and a failed read. The wizard adapts its columns to available space and keeps the same draft across steps. Strict summaries retain their one-second interval and only offer additional confirmed origins within the configured limit. Dashboard import distinguishes static drawings from linked panels. Raw CSV covers returned samples, including quality flags. The selected time range alone does not establish coverage.
+
+The main synchronization reader cancels obsolete reads and bounds each status, progress, backfill list or policy read to 15 seconds. Retrying these reads does not replay a write. Presentation changes do not extend login lifetime, grant permissions or migrate saved models. The offline extractor sets file modes from its fixed executable list under a private package root, independently of the invoking shell's file creation mask.
+
 ## Operability, verification and downgrade
 
 1. Check both enabled HTTP listeners and the freshness of broker and worker observations. A missing metric is unknown. Use the authenticated health view and the package inventory to match the expected source, image, installation role and schema. Observe progress in addition to liveness.
