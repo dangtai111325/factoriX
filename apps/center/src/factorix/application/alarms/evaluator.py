@@ -4,6 +4,10 @@ from datetime import datetime, timedelta
 
 from .contracts import Preview, RuleDraft, Sample
 
+# The owner checks its generation separately. Both owner and Preview require
+# actual intermediate evaluations to carry a timer over a longer interval.
+MAX_CONTINUITY_GAP = timedelta(seconds=3)
+
 
 def clear_threshold(rule: RuleDraft):
     if rule.condition not in {"HIGH", "HIGH_HIGH", "LOW", "LOW_LOW"}:
@@ -72,9 +76,10 @@ def advance(rule: RuleDraft, state: dict, sample: Sample, *, active: bool, conti
         return next_state, None
     action = "CLEAR" if active else "ACTIVATE"
     since = sample.at
-    if continuous and state.get("pending") == action and state.get("since"):
+    if continuous and state.get("pending") == action and state.get("since") and state.get("last_at"):
+        previous = datetime.fromisoformat(state["last_at"])
         candidate = datetime.fromisoformat(state["since"])
-        if candidate <= sample.at:
+        if candidate <= previous and timedelta(0) <= sample.at - previous <= MAX_CONTINUITY_GAP:
             since = candidate
     delay = rule.clear_delay_ms if active else rule.activation_delay_ms
     if sample.at - since >= timedelta(milliseconds=delay):

@@ -587,6 +587,8 @@ _add(
     "POST /api/v1/formulas/{formula_id}/publish",
     "POST /api/v1/hierarchy-views",
     "POST /api/v1/jobs",
+    "POST /api/v1/jobs/start-collection",
+    "GET /api/v1/jobs/start-collection/{request_id}",
     "DELETE /api/v1/jobs/{job_id}",
     "PATCH /api/v1/jobs/{job_id}",
     "POST /api/v1/resource-relations",

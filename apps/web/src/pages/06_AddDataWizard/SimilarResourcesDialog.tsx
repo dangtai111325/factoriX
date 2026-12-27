@@ -230,12 +230,12 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
                           return (
                             <tr key={row.id}>
                               <td className="px-2 py-1 font-semibold text-[#111B37]">{row.key}</td>
-                              <td className="px-2 py-1 text-slate-500 break-all">{describeAddress(row, protocol)}</td>
+                              <td className="px-2 py-1 text-slate-500 break-all">{describeAddress(row, protocol, settings.httpMethod)}</td>
                               <td
                                 className={`px-2 py-1 break-all ${stale.length ? 'text-red-700 bg-red-50 font-semibold' : 'text-[#111B37]'}`}
                                 title={stale.length ? stale.map((ref) => `${ADDRESS_KEY_LABEL[ref.field] || ref.field} ${ref.reason}`).join('; ') : undefined}
                               >
-                                {describeAddress(applyRewrite(protocol, row, rw), protocol)}
+                                {describeAddress(applyRewrite(protocol, row, rw), protocol, settings.httpMethod)}
                                 {stale.length > 0 && <StaleMark />}
                               </td>
                             </tr>

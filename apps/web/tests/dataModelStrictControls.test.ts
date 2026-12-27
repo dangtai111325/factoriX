@@ -1,10 +1,14 @@
 import test from 'node:test';
+import { readStrictCatalog } from '../src/pages/13_DataModels/wizard/strictCatalog';
 import assert from 'node:assert/strict';
 import { indexCatalog, signalRef } from '../src/pages/13_DataModels/rules';
 import type { Catalog, StrictSpec } from '../src/pages/13_DataModels/types';
-import { emptyRoot, newField, toApi } from '../src/pages/13_DataModels/spec';
+import { randomUUID } from 'node:crypto';
+import { emptyRoot, newField, normalizeStrictSpec, specFingerprint, toApi } from '../src/pages/13_DataModels/spec';
 import {
   STRICT_FIXED_OUTPUT_KEYS,
+  addStrictOrigin,
+  removeStrictOrigin,
   confirmedOriginOptions,
   draftFromStrict,
   eligibleMirrorSignals,
@@ -100,17 +104,17 @@ function signal(id: string, key: string, unit: string | null, status = 'ACTIVE')
 }
 
 const MIRROR_A = mirror(ORIGIN_A, 'Line North', [
-  signal(A_RATE, 'rate', 't/h'),
+  signal(A_RATE, 'rate', 'units/h'),
   signal(A_POWER, 'power', 'kW'),
   signal('12121212-1212-4121-8121-121212121212', 'rate_wrong_unit', 'kg/h'),
-  signal('13131313-1313-4131-8131-131313131313', 'rate_inactive', 't/h', 'DISABLED'),
+  signal('13131313-1313-4131-8131-131313131313', 'rate_inactive', 'units/h', 'DISABLED'),
 ]);
 
 const MIRROR_B = mirror(ORIGIN_B, 'Line South', [
-  signal(B_RATE, 'rate', 't/h'),
+  signal(B_RATE, 'rate', 'units/h'),
   signal(B_POWER, 'power', 'kW'),
   signal(B_POWER_W, 'power_w', 'W'),
-  signal(B_INACTIVE_RATE, 'rate_off', 't/h', 'DISABLED'),
+  signal(B_INACTIVE_RATE, 'rate_off', 'units/h', 'DISABLED'),
 ]);
 
 const ORIGINS = confirmedOriginOptions(EDGES);
@@ -118,9 +122,9 @@ const ORIGINS = confirmedOriginOptions(EDGES);
 function validDraft(): StrictDraft {
   return {
     enabled: true,
-    productionUnit: 't/h',
+    productionUnit: 'units/h',
     powerUnit: 'kW',
-    specificEnergyUnit: 'kWh/t',
+    specificEnergyUnit: 'kWh/unit',
     factories: [
       { key: 'north_line', originId: ORIGIN_A, productionRateSignalId: A_RATE, powerSignalId: A_POWER },
       { key: 'south_line', originId: ORIGIN_B, productionRateSignalId: B_RATE, powerSignalId: B_POWER },
@@ -159,14 +163,14 @@ test('confirmed origin options keep only CONFIRMED valid Edge origins and dedupl
 });
 
 test('eligible mirror signals require the exact unit, ACTIVE state and stable UUID', () => {
-  const rates = eligibleMirrorSignals(MIRROR_A, ORIGIN_A, 't/h');
+  const rates = eligibleMirrorSignals(MIRROR_A, ORIGIN_A, 'units/h');
   assert.deepEqual(rates.map((s) => s.id), [A_RATE]);
   const powers = eligibleMirrorSignals(MIRROR_A, ORIGIN_A, 'kW');
   assert.deepEqual(powers.map((s) => s.id), [A_POWER]);
   assert.deepEqual(eligibleMirrorSignals(MIRROR_A, ORIGIN_A, 'kg/h').map((s) => s.id), ['12121212-1212-4121-8121-121212121212']);
   assert.deepEqual(eligibleMirrorSignals(MIRROR_A, ORIGIN_A, 'W'), []);
-  assert.deepEqual(eligibleMirrorSignals(MIRROR_A, ORIGIN_B, 't/h'), []);
-  assert.deepEqual(eligibleMirrorSignals(undefined, ORIGIN_A, 't/h'), []);
+  assert.deepEqual(eligibleMirrorSignals(MIRROR_A, ORIGIN_B, 'units/h'), []);
+  assert.deepEqual(eligibleMirrorSignals(undefined, ORIGIN_A, 'units/h'), []);
 });
 
 test('strict draft builds a stable two-origin spec with user factory keys and output keys', () => {
@@ -176,9 +180,9 @@ test('strict draft builds a stable two-origin spec with user factory keys and ou
   assert.deepEqual(result.issues, []);
   assert.deepEqual(result.spec, {
     mode: 'multi_edge_summary',
-    production_unit: 't/h',
+    production_unit: 'units/h',
     power_unit: 'kW',
-    specific_energy_unit: 'kWh/t',
+    specific_energy_unit: 'kWh/unit',
     factories: [
       { key: 'north_line', origin_installation_id: ORIGIN_A, production_rate_signal_id: A_RATE, power_signal_id: A_POWER },
       { key: 'south_line', origin_installation_id: ORIGIN_B, production_rate_signal_id: B_RATE, power_signal_id: B_POWER },
@@ -226,7 +230,7 @@ test('strict validation rejects duplicate/unconfirmed origins, duplicate signals
   assert.ok(wrongUnitResult.spec);
 
   const changedUnit = validDraft();
-  changedUnit.productionUnit = 't/day';
+  changedUnit.productionUnit = 'units/day';
   const changedUnitResult = evaluateStrictDraft(changedUnit, context());
   assert.equal(changedUnitResult.valid, false);
   assert.ok(changedUnitResult.issues.some((it) => it.code === 'STRICT_UNIT_MISMATCH' && it.factoryIndex === 0 && it.role === 'production'));
@@ -263,9 +267,9 @@ test('strict validation blocks while origins or mirrors are pending and reports 
 test('origin selection clears signals and suggests editable keys from the Edge label', () => {
   const start: StrictDraft = {
     enabled: true,
-    productionUnit: 't/h',
+    productionUnit: 'units/h',
     powerUnit: 'kW',
-    specificEnergyUnit: 'kWh/t',
+    specificEnergyUnit: 'kWh/unit',
     factories: [
       { key: '', originId: '', productionRateSignalId: '', powerSignalId: '' },
       { key: '', originId: '', productionRateSignalId: '', powerSignalId: '' },
@@ -286,42 +290,42 @@ test('origin selection clears signals and suggests editable keys from the Edge l
   assert.equal(afterB.factories[0].productionRateSignalId, '');
   assert.equal(afterB.factories[0].powerSignalId, '');
 
-  const customKey: StrictDraft = { ...withSignals, factories: withSignals.factories.map((f, i) => (i === 0 ? { ...f, key: 'my_mill' } : f)) };
+  const customKey: StrictDraft = { ...withSignals, factories: withSignals.factories.map((f, i) => (i === 0 ? { ...f, key: 'my_line' } : f)) };
   const kept = withStrictOrigin(customKey, 0, ORIGIN_B, ORIGINS);
-  assert.equal(kept.factories[0].key, 'my_mill');
+  assert.equal(kept.factories[0].key, 'my_line');
   assert.equal(suggestedFactoryKey('Line North', ['Line_North'], 1), 'Line_North_2');
 });
 
 test('factory output keys use the configured key verbatim without an implicit factory_ prefix', () => {
   const base: StrictSpec = {
     mode: 'multi_edge_summary',
-    production_unit: 't/h',
+    production_unit: 'units/h',
     power_unit: 'kW',
-    specific_energy_unit: 'kWh/t',
+    specific_energy_unit: 'kWh/unit',
     factories: [
-      { key: 'factory_01', origin_installation_id: ORIGIN_A, production_rate_signal_id: A_RATE, power_signal_id: A_POWER },
-      { key: 'factory_02', origin_installation_id: ORIGIN_B, production_rate_signal_id: B_RATE, power_signal_id: B_POWER },
+      { key: 'source_alpha', origin_installation_id: ORIGIN_A, production_rate_signal_id: A_RATE, power_signal_id: A_POWER },
+      { key: 'source_beta', origin_installation_id: ORIGIN_B, production_rate_signal_id: B_RATE, power_signal_id: B_POWER },
     ],
   };
   assert.deepEqual(strictOutputKeys(base), [
-    'factory_01_production_rate',
-    'factory_01_power',
-    'factory_02_production_rate',
-    'factory_02_power',
+    'source_alpha_production_rate',
+    'source_alpha_power',
+    'source_beta_production_rate',
+    'source_beta_power',
     ...STRICT_FIXED_OUTPUT_KEYS,
   ]);
   const arbitrary: StrictSpec = {
     ...base,
     factories: [
-      { ...base.factories[0], key: 'mill_north' },
-      { ...base.factories[1], key: 'mill_south' },
+      { ...base.factories[0], key: 'line_west' },
+      { ...base.factories[1], key: 'line_east' },
     ],
   };
   assert.deepEqual(strictOutputKeys(arbitrary).slice(0, 4), [
-    'mill_north_production_rate',
-    'mill_north_power',
-    'mill_south_production_rate',
-    'mill_south_power',
+    'line_west_production_rate',
+    'line_west_power',
+    'line_east_production_rate',
+    'line_east_power',
   ]);
 });
 
@@ -396,7 +400,7 @@ test('strict output fields follow user factory keys, map bound signals and prese
 
 test('strict output expressions use catalog signal references when available', () => {
   const catalog: Catalog = {
-    resources: [{ id: 'res-a', parentId: null, type: 'mill', name: 'Mill A', code: 'A' }],
+    resources: [{ id: 'res-a', parentId: null, type: 'station', name: 'Station A', code: 'A' }],
     signals: [
       {
         id: A_RATE,
@@ -404,7 +408,7 @@ test('strict output expressions use catalog signal references when available', (
         key: 'rate',
         name: 'Rate',
         dataType: 'float64',
-        unit: 't/h',
+        unit: 'units/h',
         value: null,
         quality: null,
         receivedTime: null,
@@ -412,7 +416,7 @@ test('strict output expressions use catalog signal references when available', (
         protocol: '',
         connectionName: '',
         group: '',
-        ref: '$mill[Mill A].rate',
+        ref: '$station[Station A].rate',
       },
       {
         id: B_RATE,
@@ -420,7 +424,7 @@ test('strict output expressions use catalog signal references when available', (
         key: 'rate_b',
         name: 'Rate B',
         dataType: 'float64',
-        unit: 't/h',
+        unit: 'units/h',
         value: null,
         quality: null,
         receivedTime: null,
@@ -428,7 +432,7 @@ test('strict output expressions use catalog signal references when available', (
         protocol: '',
         connectionName: '',
         group: '',
-        ref: '$mill[Mill A].rate_b',
+        ref: '$station[Station A].rate_b',
       },
     ],
     typeNames: {},
@@ -448,9 +452,9 @@ test('strict output expressions use catalog signal references when available', (
 test('draftFromStrict round-trips saved strict config with arbitrary factory keys', () => {
   const spec: StrictSpec = {
     mode: 'multi_edge_summary',
-    production_unit: 't/h',
+    production_unit: 'units/h',
     power_unit: 'kW',
-    specific_energy_unit: 'kWh/t',
+    specific_energy_unit: 'kWh/unit',
     factories: [
       { key: 'alpha', origin_installation_id: ORIGIN_A.toUpperCase(), production_rate_signal_id: A_RATE.toUpperCase(), power_signal_id: A_POWER },
       { key: 'beta', origin_installation_id: ORIGIN_B, production_rate_signal_id: B_RATE, power_signal_id: B_POWER },
@@ -473,17 +477,101 @@ test('draftFromStrict round-trips saved strict config with arbitrary factory key
 test('same-named power inputs show their asset paths and keep Center signal IDs', () => {
   const mirror = normalizeMirrorResponse({
     origin_installation_id: ORIGIN_A,
-    resources: ['RM-201', 'CM-401'].map((code) => ({ center_id: code, name: code, code })),
-    signals: ['RM-201', 'CM-401'].map((code, i) => ({
+    resources: ['DV-407', 'PT-642'].map((code) => ({ center_id: code, name: code, code })),
+    signals: ['DV-407', 'PT-642'].map((code, i) => ({
       center_id: i ? B_POWER : A_POWER, mapped_resource_id: code, status: 'ACTIVE',
       key: 'power', display_name: 'power', unit: 'kW',
     })),
   } as unknown as Parameters<typeof normalizeMirrorResponse>[0]);
-  assert.deepEqual(mirror.signals.map(strictSignalLabel), ['RM-201 · power · kW · 55555555…', 'CM-401 · power · kW · 77777777…']);
+  assert.deepEqual(mirror.signals.map(strictSignalLabel), ['DV-407 · power · kW · 55555555…', 'PT-642 · power · kW · 77777777…']);
   assert.equal(mirror.signals[0].id, A_POWER);
 });
 
 test('new strict drafts leave all units for the operator', () => {
   const draft = draftFromStrict();
   assert.deepEqual([draft.productionUnit, draft.powerUnit, draft.specificEnergyUnit], ['', '', '']);
+});
+
+for (const count of [2, 3, 5, 16]) {
+  test(`strict summary round-trips ${count} origins including the final pair`, () => {
+    const draft = validDraft();
+    const ctx = context();
+    const mirrors = { ...ctx.mirrors };
+    ctx.originOptions = [...ctx.originOptions];
+    for (let i = 2; i < count; i += 1) {
+      const originId = randomUUID();
+      const key = `source_${i}`;
+      const productionRateSignalId = randomUUID();
+      const powerSignalId = randomUUID();
+      ctx.originOptions.push({ edgeId: randomUUID(), originInstallationId: originId, label: key, linkStatus: 'ONLINE' });
+      mirrors[originId] = mirror(originId, key, [
+        signal(productionRateSignalId, 'rate', draft.productionUnit),
+        signal(powerSignalId, 'power', draft.powerUnit),
+      ]);
+      draft.factories.push({ key, originId, productionRateSignalId, powerSignalId });
+    }
+    ctx.mirrors = mirrors;
+    const { valid, spec, issues } = evaluateStrictDraft(draft, ctx);
+    assert.deepEqual(issues, []);
+    assert.ok(valid && spec);
+    assert.deepEqual(draftFromStrict(spec), draft);
+    const root = syncStrictOutputFields(emptyRoot(), undefined, spec, null);
+    assert.equal(syncStrictOutputFields(root, spec, spec, null), root);
+    assert.equal(root.children.length, 2 * count + STRICT_FIXED_OUTPUT_KEYS.length);
+    const wire = toApi(root, undefined, spec);
+    assert.deepEqual(normalizeStrictSpec(wire.strict), spec);
+    const expr = (key: string) => {
+      const node = root.children.find(n => n.key === key);
+      assert.ok(node?.type === 'field');
+      return node.exprText;
+    };
+    for (const source of draft.factories) {
+      assert.ok(expr('total_power').includes(source.powerSignalId));
+      assert.ok(expr('total_production_rate').includes(source.productionRateSignalId));
+      for (const key of ['specific_energy_rate', 'source_timestamp', 'coverage', 'status', 'reason']) {
+        assert.ok(expr(key).includes(source.powerSignalId) && expr(key).includes(source.productionRateSignalId));
+      }
+    }
+    assert.ok(expr('coverage').includes(`'/${count}'`));
+    const changed = structuredClone(spec);
+    changed.factories[count - 1].power_signal_id = randomUUID();
+    assert.notEqual(specFingerprint(root, spec), specFingerprint(root, changed));
+    const last = draft.factories[count - 1];
+    delete mirrors[last.originId];
+    const waiting = evaluateStrictDraft(draft, ctx);
+    assert.ok(waiting.pending && !waiting.valid);
+    last.originId = draft.factories[0].originId;
+    assert.equal(evaluateStrictDraft(draft, ctx).spec, undefined);
+    changed.factories[count - 1].power_signal_id = last.productionRateSignalId;
+    assert.equal(normalizeStrictSpec(changed), undefined);
+  });
+}
+
+test('adding and removing sources honors both limits and preserves surviving inputs', () => {
+  let draft = validDraft();
+  assert.equal(removeStrictOrigin(draft, 0), draft);
+  draft = addStrictOrigin(draft);
+  assert.equal(draft.factories.length, 3);
+  assert.equal(evaluateStrictDraft(draft, context()).valid, false);
+  assert.deepEqual(removeStrictOrigin(draft, 2), validDraft());
+  for (let i = 3; i < 16; i++) draft = addStrictOrigin(draft);
+  assert.equal(draft.factories.length, 16);
+  assert.equal(addStrictOrigin(draft), draft);
+  draft.factories.push(draft.factories[0]);
+  const invalid = evaluateStrictDraft(draft, context());
+  assert.ok(invalid.issues.some(i => i.code === 'STRICT_ORIGIN_LIMIT'));
+  assert.equal(invalid.spec, undefined);
+});
+
+test('a timed out mirror read releases its slot and the same origin can be retried', async () => {
+  let cancelled = false;
+  await assert.rejects(readStrictCatalog(signal => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => {
+      cancelled = true;
+      reject(signal.reason);
+    }, { once: true });
+  }), 10), /timed out.*retry/);
+  assert.ok(cancelled);
+  assert.equal(await readStrictCatalog(async () => MIRROR_A), MIRROR_A);
+  await assert.rejects(readStrictCatalog(async () => { throw new Error('unavailable'); }), /unavailable/);
 });

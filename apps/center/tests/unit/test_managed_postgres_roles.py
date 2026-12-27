@@ -240,7 +240,7 @@ def test_managed_migration_runs_alembic_then_grants_without_runtime_secret() -> 
     PM.run_managed_migration(env, runner=runner)
     assert len(calls) == 2
     assert calls[0][0] == ["alembic", "upgrade", "head"]
-    assert calls[0][1]["cwd"] == "/opt/factorix/apps/center"
+    assert Path(calls[0][1]["cwd"]) == Path("/opt/factorix/apps/center")
     assert calls[0][1]["env"] == env
     assert calls[0][1]["stdout"] is subprocess.DEVNULL and calls[0][1]["stderr"] is subprocess.DEVNULL
     assert "FACTORIX_DATABASE_URL" not in calls[0][1]["env"]

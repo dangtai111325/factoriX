@@ -1,9 +1,4 @@
-"""Proof: the six AA10-01 clean bodies of data_clean.md are buildable as Data Model v2 specs.
-
-The specs are written the way the UI writes them (typed references, resolved on save), evaluated by
-the pure engine function, and compared with the exact key order, values and source_timestamp rule
-of data_clean.md. Then "Duplicate to machines" re-points one model to AA10-02.
-"""
+"""Check ordered payloads, source timestamps and retargeting between generic workcells."""
 
 from __future__ import annotations
 
@@ -30,7 +25,7 @@ GROUPS: dict[str, list[str]] = {
     "completion": ["qty", "lot_serial"],
 }
 GROUP_OF = {key: group for group, keys in GROUPS.items() for key in keys}
-LINES = {"AA10-01": "Assembly - AA10-01 (A1)", "AA10-02": "Assembly - AA10-02 (AB)"}
+LINES = {"EQ47-01": "Workcell - EQ47-01 (A1)", "EQ47-02": "Workcell - EQ47-02 (AB)"}
 
 
 def _id(*parts: str) -> str:
@@ -40,8 +35,8 @@ def _id(*parts: str) -> str:
 def build_catalog() -> R.Catalog:
     resources = [
         {"id": _id("ent"), "type_key": "enterprise", "name": "Factory", "code": "ENT", "parent_id": None},
-        {"id": _id("site"), "type_key": "site", "name": "Site 1", "code": "S1", "parent_id": _id("ent")},
-        {"id": _id("zone"), "type_key": "zone", "name": "ASSY", "code": "ASSY", "parent_id": _id("site")},
+        {"id": _id("site"), "type_key": "site", "name": "Workshop", "code": "S1", "parent_id": _id("ent")},
+        {"id": _id("zone"), "type_key": "zone", "name": "WORK", "code": "WORK", "parent_id": _id("site")},
     ]
     signals = []
     for machine, line in LINES.items():
@@ -56,7 +51,7 @@ def build_catalog() -> R.Catalog:
 CAT = build_catalog()
 
 
-def ref(key: str, machine: str = "AA10-01") -> str:
+def ref(key: str, machine: str = "EQ47-01") -> str:
     return f"$machine[{machine}].{key}"
 
 
@@ -70,11 +65,11 @@ def rule(key: str, expr: str, value_type: str = "auto") -> dict[str, Any]:
 
 def head(with_machine: bool, ts_keys: list[str]) -> list[dict[str, Any]]:
     nodes = [
-        rule("zone_name", "zone_name = $machine[AA10-01].@zone.@name", "string"),  # editor "key = expr" form
-        rule("line_name", "$machine[AA10-01].@line.@name", "string"),
+        rule("zone_name", "zone_name = $machine[EQ47-01].@zone.@name", "string"),  # editor "key = expr" form
+        rule("line_name", "$machine[EQ47-01].@line.@name", "string"),
     ]
     if with_machine:
-        nodes.append(rule("machine_name", "$machine[AA10-01].@name", "string"))
+        nodes.append(rule("machine_name", "$machine[EQ47-01].@name", "string"))
     nodes.append(rule("source_timestamp", f"latest_ts({', '.join(ref(k) for k in ts_keys)})", "timestamp"))
     nodes.append(rule("publish_timestamp", "now()", "timestamp"))
     return nodes
@@ -145,7 +140,7 @@ def group_times(**overrides: datetime) -> dict[str, datetime]:
     return base
 
 
-def samples(times: dict[str, datetime], machine: str = "AA10-01") -> dict[str, R.Sample]:
+def samples(times: dict[str, datetime], machine: str = "EQ47-01") -> dict[str, R.Sample]:
     out = {}
     for key, group in GROUP_OF.items():
         out[_id("s", machine, key)] = R.Sample(value_of(machine, key), source_time=times[group], received_time=times[group] + timedelta(milliseconds=40))
@@ -157,8 +152,8 @@ def evaluate(spec: dict[str, Any], values: dict[str, R.Sample], *, now: datetime
     return text, json.loads(text), errors
 
 
-def expected_body(body: str, times: dict[str, datetime], machine: str = "AA10-01", *, now: datetime = NOW) -> dict[str, Any]:
-    out: dict[str, Any] = {"zone_name": "ASSY", "line_name": LINES[machine]}
+def expected_body(body: str, times: dict[str, datetime], machine: str = "EQ47-01", *, now: datetime = NOW) -> dict[str, Any]:
+    out: dict[str, Any] = {"zone_name": "WORK", "line_name": LINES[machine]}
     if body not in ("order", "order_progress"):
         out["machine_name"] = machine
     contributing = {"order_progress": ["completion"]}.get(body) or sorted({GROUP_OF[k] for k in TS_KEYS[body]})
@@ -177,7 +172,7 @@ def test_state_bodies_match_data_clean_exactly(body: str) -> None:
     assert list(parsed) == EXPECTED_ORDER[body]
     expected = expected_body(body, times)
     assert text == json.dumps(expected, ensure_ascii=False, separators=(",", ":"))
-    assert "machine_name" not in parsed if body == "order" else parsed["machine_name"] == "AA10-01"
+    assert "machine_name" not in parsed if body == "order" else parsed["machine_name"] == "EQ47-01"
 
 
 @pytest.mark.parametrize(
@@ -221,8 +216,8 @@ def test_order_progress_snapshots_so_wo_at_completion_time() -> None:
     completion = NOW - timedelta(seconds=30)
     times = group_times(completion=completion, order=NOW - timedelta(seconds=10))  # order changed AFTER completion
     history = {  # so/wo observations by source_time
-        _id("s", "AA10-01", "so"): [(NOW - timedelta(minutes=10), "SO-OLD"), (NOW - timedelta(seconds=10), "SO-AA10-01-CURRENT")],
-        _id("s", "AA10-01", "wo"): [(NOW - timedelta(minutes=10), "WO-OLD"), (NOW - timedelta(seconds=10), "WO-AA10-01-CURRENT")],
+        _id("s", "EQ47-01", "so"): [(NOW - timedelta(minutes=10), "SO-OLD"), (NOW - timedelta(seconds=10), "SO-EQ47-01-CURRENT")],
+        _id("s", "EQ47-01", "wo"): [(NOW - timedelta(minutes=10), "WO-OLD"), (NOW - timedelta(seconds=10), "WO-EQ47-01-CURRENT")],
     }
     asked: list[tuple[str, datetime]] = []
 
@@ -235,53 +230,53 @@ def test_order_progress_snapshots_so_wo_at_completion_time() -> None:
     assert errors == []
     assert list(parsed) == EXPECTED_ORDER["order_progress"]
     assert parsed["so"] == "SO-OLD" and parsed["wo"] == "WO-OLD"  # the order the count belongs to
-    assert evaluate(stored_spec("order"), samples(times))[1]["so"] == "SO-AA10-01-CURRENT"  # current order differs
+    assert evaluate(stored_spec("order"), samples(times))[1]["so"] == "SO-EQ47-01-CURRENT"  # current order differs
     assert parsed["source_timestamp"] == R.fmt_ts(completion)  # one raw group: the completion instant
-    assert parsed["qty"] == value_of("AA10-01", "qty") and parsed["lot_serial"] == "lot_serial-AA10-01"
+    assert parsed["qty"] == value_of("EQ47-01", "qty") and parsed["lot_serial"] == "lot_serial-EQ47-01"
     assert {at for _sid, at in asked} == {completion}
-    assert text.startswith('{"zone_name":"ASSY","line_name":"Assembly - AA10-01 (A1)","source_timestamp":')
+    assert text.startswith('{"zone_name":"WORK","line_name":"Workcell - EQ47-01 (A1)","source_timestamp":')
 
 
 def test_specs_render_back_to_the_typed_text() -> None:
     rendered, issues = B.render_spec(stored_spec("order_progress"), CAT)
     assert issues == []
     exprs = {n["key"]: n.get("expr_display") or n.get("ref_display") for _p, n in B.iter_fields(rendered)}
-    assert exprs["zone_name"] == "$machine[AA10-01].@zone.@name"
-    assert exprs["source_timestamp"] == "latest_ts($machine[AA10-01].lot_serial)"
-    assert exprs["so"] == "value_at($machine[AA10-01].so, ts($machine[AA10-01].lot_serial))"
-    assert exprs["qty"] == "$machine[AA10-01].qty"
+    assert exprs["zone_name"] == "$machine[EQ47-01].@zone.@name"
+    assert exprs["source_timestamp"] == "latest_ts($machine[EQ47-01].lot_serial)"
+    assert exprs["so"] == "value_at($machine[EQ47-01].so, ts($machine[EQ47-01].lot_serial))"
+    assert exprs["qty"] == "$machine[EQ47-01].qty"
 
 
 @pytest.mark.parametrize("body", list(EXPECTED_ORDER))
 def test_duplicate_to_another_machine_repoints_every_reference(body: str) -> None:
     stored = stored_spec(body)
-    mapping, unmatched, replaced = retarget_plan(stored, CAT, [(_id("m", "AA10-01"), _id("m", "AA10-02"))])
+    mapping, unmatched, replaced = retarget_plan(stored, CAT, [(_id("m", "EQ47-01"), _id("m", "EQ47-02"))])
     assert unmatched == [] and replaced == len(mapping) > 0
     copy = B.retarget_spec(stored, mapping)
     signals, resources = B.spec_refs(copy)
-    assert all(CAT.signal(s).resource_id == _id("m", "AA10-02") for s in signals)  # never another machine's field
-    assert resources <= {_id("m", "AA10-02")}
+    assert all(CAT.signal(s).resource_id == _id("m", "EQ47-02") for s in signals)  # never another machine's field
+    assert resources <= {_id("m", "EQ47-02")}
     times = group_times()
 
     def lookup(signal_id: str, at: datetime) -> R.Sample | None:
         return R.Sample(f"{CAT.signal(signal_id).key}-at-completion")
 
-    parsed = evaluate(copy, samples(times, "AA10-02"), lookup=lookup)[1]
-    expected = expected_body(body, times, "AA10-02")
+    parsed = evaluate(copy, samples(times, "EQ47-02"), lookup=lookup)[1]
+    expected = expected_body(body, times, "EQ47-02")
     if body == "order_progress":
         expected.update(so="so-at-completion", wo="wo-at-completion")
     assert parsed == expected and list(parsed) == EXPECTED_ORDER[body]
-    assert copy_name("AA10-01 state", "AA10-01", "AA10-02") == "AA10-02 state"
+    assert copy_name("EQ47-01 state", "EQ47-01", "EQ47-02") == "EQ47-02 state"
 
 
 def test_duplicate_reports_unmatched_signal_keys() -> None:
     stored = stored_spec("state")
     smaller = R.Catalog(
         list(CAT.resources.values()),
-        [s for s in CAT.signals.values() if not (s.resource_id == _id("m", "AA10-02") and s.key == "stop_error")],
+        [s for s in CAT.signals.values() if not (s.resource_id == _id("m", "EQ47-02") and s.key == "stop_error")],
         types=CAT.types,
     )
-    mapping, unmatched, _replaced = retarget_plan(stored, smaller, [(_id("m", "AA10-01"), _id("m", "AA10-02"))])
-    assert [u["ref"] for u in unmatched] == ["$machine[AA10-01].stop_error"]
+    mapping, unmatched, _replaced = retarget_plan(stored, smaller, [(_id("m", "EQ47-01"), _id("m", "EQ47-02"))])
+    assert [u["ref"] for u in unmatched] == ["$machine[EQ47-01].stop_error"]
     assert unmatched[0]["path"] == "/stop_error" and "stop_error" in unmatched[0]["reason"]
-    assert f"sig:{_id('s', 'AA10-01', 'stop_error')}" not in mapping
+    assert f"sig:{_id('s', 'EQ47-01', 'stop_error')}" not in mapping

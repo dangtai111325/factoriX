@@ -25,21 +25,21 @@ FieldStatus = Literal["VALID", "INCOMPLETE"]
 Item = TypeVar("Item")
 
 
-def _wire_value(value: object) -> object:
+def wire_value(value: object) -> object:
     """Retain JSON types, representing integers outside IEEE-754 safe range as decimal strings."""
     if type(value) is int and abs(value) > 2**53 - 1:
         return str(value)
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("non-finite measurement")
     if isinstance(value, dict):
-        return {key: _wire_value(item) for key, item in value.items()}
+        return {key: wire_value(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [_wire_value(item) for item in value]
+        return [wire_value(item) for item in value]
     return value
 
 
 Value = Annotated[
-    JsonValue, BeforeValidator(_wire_value),
+    JsonValue, BeforeValidator(wire_value),
     Field(description="JSON value. Integers outside the JavaScript safe integer range use decimal strings."),
 ]
 
@@ -164,12 +164,12 @@ class LatestBatchRequest(Contract):
 
 
 class AvailableItem(LatestValue):
-    status: Literal["OK"] = "OK"
+    status: Literal["OK"]
 
 
 class UnavailableItem(Contract):
     point_id: Id
-    status: Literal["NOT_AVAILABLE"] = "NOT_AVAILABLE"
+    status: Literal["NOT_AVAILABLE"]
 
 
 class LatestBatch(Contract):
@@ -182,11 +182,11 @@ class LatestBatch(Contract):
         for point_id in request.point_ids:
             sample = visible.get(point_id)
             if sample is None:
-                items.append(UnavailableItem(point_id=point_id))
+                items.append(UnavailableItem(point_id=point_id, status="NOT_AVAILABLE"))
             elif sample.point_id != point_id:
                 raise ValueError("resolved sample has a different point_id")
             else:
-                items.append(AvailableItem(**sample.model_dump()))
+                items.append(AvailableItem(status="OK", **sample.model_dump(exclude={"status"})))
         return cls(items=items)
 
 

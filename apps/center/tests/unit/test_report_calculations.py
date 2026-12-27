@@ -52,6 +52,18 @@ def test_hand_calculations():
     assert summarize(duplicate, period(4), binding("batch_sum"), None)[0]["batch_sum"] == 42
 
 
+def test_integer_counters_keep_unit_differences_and_exact_whole_totals():
+    value = 2**53 + 1
+    for a, b in [(value, value + 1), (-value, -value + 1), (0, value), (-(2**63), 2**63 - 1)]:
+        data = [read(0, a), read(1, b)]
+        delta = summarize(data, period(1), binding("counter_delta"), None)[0]["counter_delta"]
+        assert type(delta) is int and delta == b - a
+    data = [read(0, value - 1), read(1, value + 1)]
+    assert summarize(data, period(2), binding("sample_mean"), None)[0]["sample_mean"] == value
+    text = [read(0, "0012"), read(1, "9007199254740993")]
+    assert summarize(text, period(2), binding("min"), None)[2] == 0
+
+
 def test_carry_in_gap_and_exact_boundary():
     data = [read(-1, "RUN"), read(9, "RUN"), read(10, "STOP"), read(30, "TRIP")]
     values, segments, n, _ = summarize(data, period(30), binding("state_duration", max_gap_ms=600000), None)
@@ -350,3 +362,16 @@ def test_combined_ratio_rejects_mixed_units_and_partial_counter_intervals():
     assert combined_ratio(totals, common) == (None, [])
     totals[0] = (binding("counter_delta", unit="kWh"), [Segment(START, end, 1, 11, 10)])
     assert combined_ratio(totals, common) == (None, [])
+
+
+def test_longest_gap_preserves_exact_boundaries_including_head_tail_and_ties():
+    from factorix.application.reports.calculations import Segment, coverage_evidence
+
+    p = period(10)
+    at = lambda minutes: START + timedelta(minutes=minutes)
+    span = lambda a, b: Segment(at(a), at(b), 1, 1)
+    assert coverage_evidence([], p) == (0.0, 600000, (at(0), at(10)))
+    assert coverage_evidence([span(-1, 5), span(4, 12)], p) == (1.0, 0, None)
+    assert coverage_evidence([span(1, 4), span(7, 9)], p) == (0.5, 180000, (at(4), at(7)))
+    assert coverage_evidence([span(2, 8)], p) == (0.6, 120000, (at(0), at(2)))
+    assert coverage_evidence([span(0, 8)], p) == (0.8, 120000, (at(8), at(10)))

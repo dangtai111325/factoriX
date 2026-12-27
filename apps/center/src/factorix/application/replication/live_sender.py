@@ -1424,6 +1424,11 @@ class EdgeLiveSender:
         except TimeoutError as exc:
             raise LiveSenderError("HANDSHAKE_TIMEOUT", "Timed out waiting for ACCEPT.") from exc
         first = decode_live_message(first_raw, limits=default_limits)
+        if isinstance(first, ResyncRequired):
+            # A rejected HELLO has not opened a session or acknowledged any data.
+            if first.reason in {"LIVE_HELLO_REQUIRED", ErrorCode.UNKNOWN_FIELD, ErrorCode.UNSUPPORTED_PROTOCOL_VERSION}:
+                raise LiveSenderError("INCOMPATIBLE_CAPABILITIES", "Center rejected the Live v1 handshake.")
+            raise LiveSenderResync("REMOTE_RESYNC", "Center requested resync before the Live handshake completed.")
         if not isinstance(first, Accept):
             raise LiveSenderError("EXPECTED_ACCEPT", "Center did not return ACCEPT as the first frame.")
         session_limits = self._negotiate_accept(first, context)
@@ -1545,11 +1550,14 @@ class EdgeLiveSender:
         return receive.result()
 
     def _negotiate_accept(self, accept: Accept, context: EdgeLiveContext) -> LiveSessionLimits:
-        missing = REQUIRED_CAPABILITIES - set(accept.capabilities)
+        # Extension tokens alone never enable a new wire format. Both endpoints
+        # must advertise the mandatory v1 capability before a snapshot starts.
+        agreed = set(self.config.capabilities).intersection(accept.capabilities)
+        missing = REQUIRED_CAPABILITIES - agreed
         if missing:
             raise LiveSenderError(
                 "INCOMPATIBLE_CAPABILITIES",
-                f"Center ACCEPT lacks required capabilities: {','.join(sorted(missing))}.",
+                f"Missing shared Live capabilities: {','.join(sorted(missing))}.",
             )
         if int(accept.catalog_rev) != int(context.catalog_rev) or int(accept.policy_rev) != int(context.policy_rev):
             raise LiveSenderResync(

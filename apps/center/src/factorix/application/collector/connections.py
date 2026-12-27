@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.collector.job_bindings import connection_jobs_with_counts
 from factorix.application.health.health_service import set_operator_state
 from factorix.domain.health import effective_connection_health, effective_edge_health
 from factorix.domain.source_address import STRUCTURED_ADDRESSES
@@ -37,6 +38,7 @@ from factorix.modules.protocols import (
 )
 from factorix.platform.errors import AppError
 from factorix.platform.security import encrypt_secret
+from factorix_core import opcua_profile as opc
 
 from factorix.application.collector.schemas import ConnectionIn, ConnectionPatch, SUBSCRIBE_PROTOCOLS, _SECRET_AUTH
 from factorix.application.collector.config_notify import notify_config_changed as _notify_config_changed
@@ -68,6 +70,13 @@ async def _resolve_site_id(session: AsyncSession, tenant_id: UUID, raw_site_id: 
             return as_uuid(by_code["id"])
         raise AppError(422, "SITE", "The selected resource is not inside a site.", field_errors=[{"path": "site_id", "code": "SITE"}])
     raise AppError(404, "NOT_FOUND", "Site not found.", field_errors=[{"path": "site_id", "code": "NOT_FOUND"}])
+
+
+def bind_opc_profile(config: dict[str, Any], previous: dict[str, Any], secret: str | None) -> None:
+    try:
+        opc.bind_identity(config, previous, secret)
+    except opc.ProfileError as exc:
+        raise AppError(422, "SECURITY", str(exc)) from None
 
 
 def _require_secret(protocol: str, config: dict[str, Any], has_secret: bool) -> None:
@@ -117,13 +126,15 @@ async def create_connection(
 
     protocol, raw_config, interval_override = accept_connection(body.protocol, body.config)
     config = parse_config(protocol, raw_config)
+    if protocol == "opcua":
+        bind_opc_profile(config, {}, body.secret_input)
     _require_secret(protocol, config, bool(body.secret_input))
     mode, interval = _job_defaults(protocol, interval_override)
 
     body.edge_id = None
     secret_ref = None
     if body.secret_input:
-        if len(body.secret_input) > 4096:
+        if len(body.secret_input) > 4096 and not (protocol == "opcua" and config["security_mode"] == opc.SECURE):
             raise AppError(422, "SECRET", "Secret is too long.")
         secret_ref = uuid4()
         await execute(
@@ -177,7 +188,7 @@ async def create_connection(
         },
     )
     await _notify_config_changed(session, tenant_id)
-    await audit(session, tenant_id=tenant_id, event_type="CONNECTION_CREATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before=None, after={"name": body.name.strip(), "protocol": body.protocol}, correlation_id=correlation_id)
+    await audit(session, tenant_id=tenant_id, event_type="CONNECTION_CREATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before=None, after={"name": body.name.strip(), "protocol": body.protocol, **({"certificate": config["certificate"]} if protocol == "opcua" and config.get("certificate") else {})}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
     from factorix.application.replication.catalog_export import emit_catalog_change_safely
 
@@ -270,14 +281,7 @@ async def get_connection(session: AsyncSession, tenant_id: UUID, connection_id: 
     )
     if row is None:
         raise AppError(404, "NOT_FOUND", "Connection not found.")
-    row["jobs"] = await fetch_all(
-        session,
-        """SELECT j.id, j.name, j.mode, j.interval_ms, j.timeout_ms, j.enabled,
-                  j.source_config_json, j.config_revision, j.version,
-                  (SELECT count(*) FROM source_fields f WHERE f.acquisition_job_id = j.id) AS field_count
-           FROM acquisition_jobs j WHERE j.connection_id = :id ORDER BY (j.name = 'Default Job') DESC, j.name, j.id""",
-        {"id": connection_id},
-    )
+    row["jobs"] = await connection_jobs_with_counts(session, tenant_id, connection_id)
     counts = await _active_binding_counts(session, [connection_id])
     row["edge_name"] = row.get("edge_name") or "Local Acquisition"
     return _decorate_connection(row, active_bindings=counts.get(str(connection_id), 0), edge=None, now=utcnow())
@@ -481,8 +485,12 @@ async def patch_connection(
     interval = validate_interval(protocol, interval_override)
 
     secret_ref = current.get("secret_ref")
+    if protocol == "opcua" and (body.config is not None or body.secret_input):
+        if body.config is None:
+            config = parse_config(protocol, stored_config)
+        bind_opc_profile(config, stored_config if secret_ref else {k: v for k, v in stored_config.items() if k != "certificate"}, body.secret_input)
     if body.secret_input is not None and body.secret_input != "":
-        if len(body.secret_input) > 4096:
+        if len(body.secret_input) > 4096 and not (protocol == "opcua" and config["security_mode"] == opc.SECURE):
             raise AppError(422, "SECRET", "Secret is too long.")
         secret_ref = uuid4()
         await execute(
@@ -538,7 +546,7 @@ async def patch_connection(
             {"connection_id": connection_id, "timeout_ms": int(config.get("timeout_ms") or 3000), **({"interval_ms": interval} if interval is not None else {})},
         )
     await _notify_config_changed(session, tenant_id)
-    await audit(session, tenant_id=tenant_id, event_type="CONNECTION_UPDATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"version": current["version"]}, after={"version": int(current["version"]) + 1, "name": name}, correlation_id=correlation_id)
+    await audit(session, tenant_id=tenant_id, event_type="CONNECTION_UPDATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"version": current["version"]}, after={"version": int(current["version"]) + 1, "name": name, **({"certificate": config["certificate"]} if protocol == "opcua" and body.secret_input and config.get("certificate") else {})}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
     from factorix.application.replication.catalog_export import emit_catalog_change_safely
 

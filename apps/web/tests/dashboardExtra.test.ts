@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { reduce, scaleHistoryPoint } from '../src/features/dashboard/format';
+import { numericPoints, pairByTime, stats } from '../src/features/dashboard/widgets/data';
 
 import { evaluatePropertyBinding, matchRuleWhen, sanitizeText } from '../src/features/dashboard/properties';
 import { rangeStatsBetween, sampleAtTime, TimeSyncStore } from '../src/features/dashboard/runtime/timeSync';
@@ -7,9 +9,11 @@ import {
   binHistogram,
   computeBoxplot,
   computeFFT,
+  spectrumForHistory,
   computeOHLC,
   computePareto,
   computeSPC,
+  spcHistoryIssue,
   linearRegression,
   normalPDF,
   pointInPolygon,
@@ -412,3 +416,163 @@ function canvasObject(raw: Record<string, unknown>): CanvasObject {
   const doc = normalizeDocument({ schema_version: 2, settings: { layout_mode: 'canvas' }, widgets: [], objects: [raw] });
   return doc.objects![0];
 }
+
+test('FFT derives rate only from the selected tail and corrects window gain', () => {
+  const points = Array.from({ length: 512 }, (_, i) => {
+    const t = i < 384 ? i * 10 : 3840 + (i - 384) * 20;
+    return { t, v: Math.sin(2 * Math.PI * 6.25 * t / 1000), q: 'GOOD' };
+  });
+  for (const window of ['hann', 'hamming', 'rectangular'] as const) {
+    const result = computeFFT(points, { size: 128, window });
+    assert.deepEqual(result, computeFFT(points.slice(-128), { size: 128, window }));
+    assert.equal(result.sampleRateHz, 50);
+    assert.equal(result.dominantPeaks[0].freqHz, 6.25);
+    assert.ok(Math.abs(result.dominantPeaks[0].magnitude - 1) < 0.001);
+  }
+  assert.equal(computeFFT(points, { size: 256 }).uniform, false);
+  assert.equal(computeFFT(points, { size: 128, sampleRateHz: 100 }).uniform, false);
+  assert.equal(computeFFT(points, { size: 128, sampleRateHz: 50 }).uniform, true);
+  assert.equal(computeFFT(points, { size: 128, minHz: 26 }).uniform, false);
+  assert.equal(computeFFT(points, { size: 128, minHz: 6, maxHz: 6.3 }).bins.length, 1);
+  assert.equal(computeFFT(points.slice(-128), { size: 1024 }).size, 128);
+});
+
+test('FFT rejects isolated gaps, duplicate timestamps and invalid quality without shortening around them', () => {
+  const signal = Array.from({ length: 4096 }, (_, i) => ({ t: i * 10, v: i % 3, q: 'GOOD' }));
+  assert.equal(computeFFT(signal, { size: 4096 }).size, 4096);
+  const last = signal.length - 1;
+  for (const patch of [{v: null}, {v: NaN}, {q: 'BAD'}, {q: 'UNCERTAIN'}, {q: null}, {t: signal[last-1].t}, {t: signal[last].t + 10}]) {
+    const modified = [...signal.slice(0, last), { ...signal[last], ...patch }];
+    const result = computeFFT(modified, { size: 128 });
+    assert.equal(result.uniform, false);
+    assert.equal(result.bins.length, 0);
+    assert.ok(result.reason);
+  }
+  const history = { status: 'OK', downsampled: false, truncated: false, bucket_ms: null, next_cursor: null,
+    fidelity: 'operational_full', notes: [], points: signal };
+  const opts = { inputKind: 'waveform', view: 'spectrum' } as const;
+  assert.equal(spectrumForHistory(history, opts).uniform, true);
+  for (const patch of [{downsampled: true}, {truncated: true}, {next_cursor: 'more'}, {status: 'PARTIAL'}]) {
+    assert.equal(spectrumForHistory({...history, ...patch}, opts).uniform, false);
+  }
+  assert.equal(spectrumForHistory(history, {...opts, view: 'spectrogram'}).uniform, false);
+  assert.match(spectrumForHistory(history, {...opts, inputKind: 'spectrum'}).reason || '', /frequency bins/);
+});
+
+test('Dashboard Last, First and Delta use sample endpoints even after transforms and live append', () => {
+  const point = { t: 100, v: 50, q: null, bucket: {
+    first: 10, firstTs: 110, last: 90, lastTs: 180, min: 10, max: 90, count: 2,
+  }};
+  const plotted = numericPoints([point]);
+  assert.equal(plotted[0].v, 50);
+  assert.deepEqual(stats(plotted), { count: 2, sum: 100, avg: 50, min: 10, max: 90, first: 10, last: 90, delta: 80 });
+  const inverted = scaleHistoryPoint(point, -1, 100);
+  assert.deepEqual(stats(numericPoints([inverted])), { count: 2, sum: 100, avg: 50, min: 10, max: 90, first: 90, last: 10, delta: -80 });
+  const withPush = [...plotted, { t: 240, v: 0, q: 'GOOD' }];
+  assert.equal(reduce(withPush, 'count'), 3);
+  assert.equal(reduce(withPush, 'latest'), 0);
+  assert.equal(reduce(withPush, 'avg'), 100 / 3);
+  assert.equal(reduce([{...point, bucket: {...point.bucket, last: null}}], 'latest'), null);
+});
+
+test('SPC uses the displayed bounds, including a one-sided UCL, without shifting the measured process', () => {
+  const points = Array.from({ length: 10 }, (_, i) => ({ t: i * 1000, v: 10 + i % 2, q: 'GOOD' }));
+  const estimated = computeSPC(points)!;
+  assert.equal(estimated.mean, 10.5);
+  assert.equal(estimated.mrBar, 1);
+  assert.deepEqual(estimated.movingRanges, points.slice(1).map((p) => [p.t, 1]));
+  assert.equal(estimated.ucl, 10.5 + 3 / 1.128);
+  assert.equal(estimated.violations.length, 0);
+  for (const controlLimits of [{ cl: null, lcl: null, ucl: 10.75 }, { cl: 10.5, lcl: 9, ucl: 10.75 }]) {
+    const result = computeSPC(points, { controlLimits })!;
+    assert.equal(result.useZones, false);
+    assert.deepEqual(result.violations.map((v) => v.index), [1, 3, 5, 7, 9]);
+    assert.equal(result.cl, controlLimits.cl);
+    assert.equal(result.lcl, controlLimits.lcl);
+    assert.equal(result.ucl, 10.75);
+  }
+  const controlLimits = { cl: 10, lcl: 7, ucl: 13 };
+  const high = points.map((p) => ({ ...p, v: 14 }));
+  const flat = computeSPC(high, { controlLimits, usl: 13 })!;
+  assert.equal(flat.violations.length, 10);
+  assert.equal(flat.outOfSpecPct, 100);
+  assert.equal(flat.cpk, null);
+  assert.equal(flat.mean, 14);
+  assert.equal(flat.cl, 10);
+  assert.equal(flat.zone2Upper, 12);
+  const marginal = points.map((p) => ({ ...p, v: 12.5 }));
+  assert.match(computeSPC(marginal, {controlLimits})!.violations[0].rule, /WE2/);
+  const offset = points.map((p) => ({ ...p, v: 10.1 }));
+  assert.match(computeSPC(offset, {controlLimits})!.violations[0].rule, /WE4/);
+  assert.equal(computeSPC(points, {controlLimits: {cl: 10, lcl: null, ucl: null}}), null);
+  assert.equal(computeSPC(points, {controlLimits: {cl: 11, lcl: 9, ucl: 11}}), null);
+});
+
+test('SPC never splices across rejected samples, incomplete ranges or possible gaps', () => {
+  const points = Array.from({ length: 10 }, (_, i) => ({ t: i * 1000, v: 1, q: 'GOOD' }));
+  for (const patch of [{q: 'BAD', v: 100}, {q: 'UNCERTAIN'}, {q: null}, {v: null}, {v: Infinity}, {t: 3000}]) {
+    const modified = points.map((p, i) => i === 4 ? { ...p, ...patch } : p);
+    assert.equal(computeSPC(modified), null);
+  }
+  assert.equal(computeSPC(points.filter((_, i) => i !== 4)), null);
+  const history = { status: 'OK', downsampled: false, truncated: false, bucket_ms: null, next_cursor: null,
+    fidelity: 'operational_full', notes: [], points };
+  assert.equal(spcHistoryIssue(history), null);
+  for (const patch of [{ downsampled: true }, { truncated: true }, { next_cursor: 'more' }, { status: 'PARTIAL' }, {bucket_ms: 100}]) {
+    assert.ok(spcHistoryIssue({ ...history, ...patch }));
+  }
+});
+
+test('XY recovers newly adjacent pairs even when the nearest two samples were already used', () => {
+  const points = (times: number[]) => times.map((t, v) => ({ t, v, q: 'GOOD' }));
+  const X = points([0, 10, 20]), Y = points([30, 40, 50]);
+  assert.deepEqual(pairByTime(X, Y, 100).pairs.map((p) => [p.tx, p.ty]), [[0, 50], [10, 40], [20, 30]]);
+  assert.equal(pairByTime(X, Y, 50).pairs.length, 3);
+  assert.equal(pairByTime(X, Y, 49).pairs.length, 2);
+  assert.equal(pairByTime(X, Y, 0).pairs.length, 0);
+  assert.equal(pairByTime(X, [], 100).unmatchedX, 3);
+  const dense = points(Array.from({ length: 5000 }, (_, i) => i));
+  assert.equal(pairByTime(dense, dense.map((p) => ({ ...p, t: p.t + 5000 })), 10000).pairs.length, 5000);
+});
+
+test('XY agrees with exhaustive nearest-first matching including duplicate timestamps and ties', () => {
+  // Deliberately slow independent reference on small inputs only.
+  let seed = 1729;
+  function randomInt(max: number) {
+    seed = (seed * 16807) % 2147483647;
+    return seed % max;
+  }
+  const generate = () => Array.from({ length: randomInt(11) }, (_, v) => ({ t: randomInt(8), v, q: 'GOOD' }));
+  for (let round = 0; round < 512; round++) {
+    const xs = generate(), ys = generate(), tolerance = randomInt(10);
+    const candidates = xs.flatMap((x) => ys.map((y) => ({ x, y, d: Math.abs(x.t - y.t) })));
+    candidates.sort((a, b) => a.d - b.d || a.x.t - b.x.t || a.x.v - b.x.v || a.y.t - b.y.t || a.y.v - b.y.v);
+    const usedX = new Set<number>(), usedY = new Set<number>();
+    const expected: number[][] = [];
+    for (const { x, y, d } of candidates) {
+      if (d > tolerance || usedX.has(x.v) || usedY.has(y.v)) continue;
+      usedX.add(x.v);
+      usedY.add(y.v);
+      expected.push([x.v, y.v]);
+    }
+    const actual = pairByTime(xs, ys, tolerance);
+    assert.deepEqual(actual.pairs.map((p) => [p.x, p.y]), expected.sort((a, b) => xs[a[0]].t - xs[b[0]].t));
+    assert.equal(actual.unmatchedX, xs.length - expected.length);
+    assert.equal(actual.unmatchedY, ys.length - expected.length);
+  }
+});
+
+test('FFT markers ignore numerical residue while preserving small real amplitudes and every bin', () => {
+  for (const scale of [1, 1e-15, 1e8]) {
+    const points = Array.from({ length: 128 }, (_, i) => ({
+      t: i * 20, q: 'GOOD', v: scale * (3 + 2.5 * Math.sin(2 * Math.PI * 16 * i / 128) + 0.55 * Math.cos(2 * Math.PI * 26 * i / 128)),
+    }));
+    const result = computeFFT(points, { size: 128, window: 'rectangular' });
+    assert.equal(result.bins.length, 64);
+    assert.deepEqual(result.dominantPeaks.map(p => p.freqHz), [6.25, 10.15625]);
+    assert.ok(Math.abs(result.dominantPeaks[0].magnitude / scale - 2.5) < 1e-12);
+    const residue = computeFFT(points, { size: 128, window: 'rectangular', maxHz: 4 });
+    assert.ok(residue.bins.length > 0);
+    assert.deepEqual(residue.dominantPeaks, []);
+  }
+});

@@ -187,7 +187,7 @@ class DeliveryFixture(unittest.TestCase):
         out = self.approve(worktree='existing', target='local', backup='none')
         self.assertEqual(out['plan']['stages'], ['local', 'cleanup'])
         self.assertEqual(out['target'], 'local')
-        out = self.record('local', revision=HEAD, check='python3 -B -m unittest harness.tests.test_delivery',
+        out = self.record('local', revision=tasks.revision(self.root)['head'], check='python3 -B -m unittest harness.tests.test_delivery',
                           observed='25 tests OK')
         self.assertFalse(out['evidence_complete'])
         self.assertEqual(out['missing'], ['cleanup'])
@@ -195,6 +195,19 @@ class DeliveryFixture(unittest.TestCase):
         out = self.record('cleanup', scope='temporary files', residual='none')
         self.assertTrue(out['evidence_complete'])
         self.assertEqual([record['stage'] for record in out['records']], ['local', 'cleanup'])
+
+    def test_local_evidence_rejects_another_commit_even_after_cleanup(self):
+        self.approve(target='local')
+        self.record('local', revision=HEAD, check='unit', observed='ok')
+        result = self.record('cleanup', scope='fixture', residual='none')
+        self.assertFalse(result['evidence_complete'])
+        self.assertIn('local.revision must equal recorded candidate', result['conflicts'])
+
+    def test_canonical_branch_is_local_only(self):
+        self.git('branch', '-m', 'iiot-platform')
+        self.approve(target='local')
+        with self.assertRaisesRegex(ValueError, 'task branch'):
+            self.approve(target='deploy')
 
     def test_local_target_refuses_new_worktree_and_remote_stages(self):
         with self.assertRaisesRegex(ValueError, 'existing task worktree'):

@@ -43,6 +43,9 @@ async def capture(conn, tenant, latest, prior, committed):
                 }
             )
     if payload:
+        # The latest-state transaction can use asynchronous WAL, including
+        # the fallback without an outbox. Alarm evidence must survive its ACK.
+        await conn.execute("SET LOCAL synchronous_commit = on")
         await conn.execute(
             """INSERT INTO alarm_pending_samples(tenant_id,rule_id,rule_revision,epoch,event_id,
                     source_at,received_at,value_json,quality)

@@ -4,20 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation.capabilities import (
-    ALL_CAPABILITIES,
     capabilities_for_role,
 )
 from factorix.application.installation.tls_identity import (
@@ -424,50 +421,45 @@ async def update_settings(
     return _serialize_profile(updated, data_dir=data_dir)
 
 
-def require_capability(capability: str) -> Callable[..., Awaitable[dict[str, Any]]]:
-    """Return a FastAPI dependency that enforces a capability of the persisted installation role."""
-    if capability not in ALL_CAPABILITIES:
-        raise ValueError(f"Unknown capability: {capability}")
-
-    from factorix.transport.http.deps import admin, db_session
-
-    async def _guard(
-        request: Request,
-        principal: dict[str, Any] = Depends(admin),
-        session: AsyncSession = Depends(db_session, scope="function"),
-    ) -> dict[str, Any]:
-        profile = await get_profile(session)
-        if profile is None:
-            raise AppError(
-                409,
-                "INSTALLATION_NOT_INITIALIZED",
-                "Complete initial installation setup before performing this operation.",
-            )
-        role = str(profile["role"]).upper()
-        caps = capabilities_for_role(role)
-        if not caps.get(capability, False):
-            await audit(
-                session,
-                tenant_id=as_uuid(principal["tenant_id"]),
-                event_type="CAPABILITY_DENIED",
-                actor_id=as_uuid(principal["admin_id"]),
-                entity_type="installation",
-                entity_id=as_uuid(profile["installation_id"]),
-                before=None,
-                after={
-                    "role": role,
-                    "required_capability": capability,
-                    "method": request.method,
-                    "path": request.url.path,
-                },
-                correlation_id=uuid4().hex,
-            )
-            await session.commit()
-            raise AppError(
-                403,
-                "ROLE_NOT_SUPPORTED",
-                f"Operation requires capability '{capability}', which is disabled on a {role} installation.",
-            )
-        return profile
-
-    return _guard
+async def enforce_capability(
+    session: AsyncSession,
+    principal: dict[str, Any],
+    capability: str,
+    *,
+    method: str,
+    path: str,
+) -> dict[str, Any]:
+    """Reject unsupported operations and persist the denial independently of the request."""
+    profile = await get_profile(session)
+    if profile is None:
+        raise AppError(
+            409,
+            "INSTALLATION_NOT_INITIALIZED",
+            "Complete initial installation setup before performing this operation.",
+        )
+    role = str(profile["role"]).upper()
+    caps = capabilities_for_role(role)
+    if not caps.get(capability, False):
+        await audit(
+            session,
+            tenant_id=as_uuid(principal["tenant_id"]),
+            event_type="CAPABILITY_DENIED",
+            actor_id=as_uuid(principal["admin_id"]),
+            entity_type="installation",
+            entity_id=as_uuid(profile["installation_id"]),
+            before=None,
+            after={
+                "role": role,
+                "required_capability": capability,
+                "method": method,
+                "path": path,
+            },
+            correlation_id=uuid4().hex,
+        )
+        await session.commit()
+        raise AppError(
+            403,
+            "ROLE_NOT_SUPPORTED",
+            f"Operation requires capability '{capability}', which is disabled on a {role} installation.",
+        )
+    return profile

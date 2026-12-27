@@ -1,3 +1,4 @@
+import { displayTimeZone, displayTimestamp } from '../../lib/displayFormat';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 /**
  * Dashboards (/dashboards): the tenant's dashboards as cards with search, status filter and sort, and a
@@ -485,7 +486,7 @@ const RemoteDashboardsPanel: React.FC<{
                         <span>Revision r{d.published_revision}</span>
                         <span>Permissions: read-only (no edit/publish/delete/export)</span>
                         <span
-                          title={d.updated_at ? new Date(d.updated_at).toLocaleString() : undefined}
+                          title={d.updated_at ? displayTimestamp(d.updated_at, false) + ' ' + displayTimeZone() : undefined}
                         >
                           Mirrored {d.updated_at ? timeAgo(d.updated_at, now) : '—'}
                         </span>
@@ -875,7 +876,7 @@ const DashboardCard: React.FC<{
         </button>
         <div className="w-40">{status}</div>
         <span className="w-20">{d.widget_count} {d.widget_count === 1 ? 'widget' : 'widgets'}</span>
-        <span className="w-36 truncate text-fx-muted" title={new Date(d.updated_at).toLocaleString()}>Updated {timeAgo(d.updated_at, now)}</span>
+        <span className="w-36 truncate text-fx-muted" title={displayTimestamp(d.updated_at, false) + ' ' + displayTimeZone()}>Updated {timeAgo(d.updated_at, now)}</span>
         <div className="ml-auto flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={openDraft ? onEdit : onOpen} disabled={!openDraft && !d.published_revision}>
             {openDraft ? 'Edit' : 'Open'}
@@ -914,7 +915,7 @@ const DashboardCard: React.FC<{
         <span className="inline-flex items-center gap-1" title="Theme">
           <Palette className="w-3 h-3 text-slate-400" aria-hidden="true" /> {themeLabel}
         </span>
-        <span className="text-[#657794]" title={new Date(d.updated_at).toLocaleString()}>
+        <span className="text-[#657794]" title={displayTimestamp(d.updated_at, false) + ' ' + displayTimeZone()}>
           Updated {timeAgo(d.updated_at, now)}
         </span>
       </div>
@@ -928,7 +929,7 @@ const DashboardCard: React.FC<{
           </Button>
         )}
         {d.published_at && (
-          <span className="ml-auto text-[12px] text-fx-muted" title={new Date(d.published_at).toLocaleString()}>
+          <span className="ml-auto text-[12px] text-fx-muted" title={displayTimestamp(d.published_at, false) + ' ' + displayTimeZone()}>
             Published {timeAgo(d.published_at, now)}
           </span>
         )}

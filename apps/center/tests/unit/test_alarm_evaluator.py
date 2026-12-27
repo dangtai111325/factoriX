@@ -10,7 +10,7 @@ from factorix.application.alarms.evaluator import advance, preview
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RULE = RuleDraft(
-    name="Kiln",
+    name="Equipment",
     source_kind="signal",
     source_id=uuid4(),
     condition="HIGH",
@@ -32,15 +32,19 @@ def test_comparator_boundaries_hysteresis_and_elapsed_confirmation():
         sample(6, 1501),
         sample(7, 1499),
         sample(8, 1502),
+        sample(11, 1502),
         sample(13, 1502),
         sample(14, 1480),
         sample(25, 1480),
         sample(26, 1479),
+        sample(29, 1479),
+        sample(32, 1479),
+        sample(35, 1479),
         sample(36, 1479),
     ]
     view = preview(Preview(rule=RULE, samples=times))
     assert [(v["transition"], v["at"]) for v in view["transitions"]] == [
-        ("ACTIVATE", times[5].at),
+        ("ACTIVATE", START + timedelta(seconds=13)),
         ("CLEAR", times[-1].at),
     ]
 

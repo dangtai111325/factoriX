@@ -2,12 +2,17 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { X, AlertCircle, Eye, EyeOff, Activity, Plus, Trash2, Loader2 } from 'lucide-react';
 import { ProtocolType, StructuredProtocol, ConnectionItem, EdgeItem } from '../../types';
 import { api, ApiError } from '../../api/client';
-import { CommissionResult, runConnectionTest } from '../../lib/commissioning';
+import { CommissionResult, httpReadMethod, runConnectionTest } from '../../lib/commissioning';
 import { ConnectorType, PROTOCOL_LABEL, isNewProtocol, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
 import { useApp } from '../../store/AppContext';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { ModbusFields, validateModbusInputs } from './ModbusFields';
 import { TestResultPanel } from './TestResultPanel';
+import {
+  opcBundle, opcCertificateFingerprints, opcExpiry, opcFileError, opcSlots,
+  type OpcFiles, type OpcFingerprints, type OpcMetadata,
+} from './opcProfile';
 import { httpPathsOfConnection, rateBudget } from './httpRate';
 import { pollIntervalMin, validatePollInterval } from './pollInterval';
 import { Button } from '../../components/common/Button';
@@ -119,6 +124,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   allowedProtocols,
 }) => {
   const titleId = useId();
+  const formRef = useRef<HTMLFormElement | null>(null);
   const firstFieldRef = useRef<HTMLInputElement | null>(null);
 
   // Connection being edited: either passed in, or created by "Save & test" in this session.
@@ -126,10 +132,13 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const connectors = useMemo(() => connectorMap(connectorTypes), [connectorTypes]);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [version, setVersion] = useState<number>(1);
+  const loadedVersion = useRef<number | undefined>(undefined);
+  const [confirmHttpPost, setConfirmHttpPost] = useState(false);
   const [baseConfig, setBaseConfig] = useState<Record<string, unknown>>({});
   const [job, setJob] = useState<{ id: string; mode: string; interval_ms: number | null; version?: number } | null>(null);
   const [newConfigs, setNewConfigs] = useState<Partial<Record<StructuredProtocol, NewProtocolValues>>>({});
   const [secretConfigured, setSecretConfigured] = useState(false);
+  const [retryDetail, setRetryDetail] = useState(0);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [pickingProtocol, setPickingProtocol] = useState(false);
@@ -158,7 +167,33 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
   // OPC UA
   const [opcEndpoint, setOpcEndpoint] = useState('');
-  const [opcSecurityMode, setOpcSecurityMode] = useState<'None' | 'Sign' | 'SignAndEncrypt'>('None');
+  const [opcSecurityMode, setOpcSecurityMode] = useState('SignAndEncrypt');
+  const [opcFiles, setOpcFiles] = useState<OpcFiles>({});
+  const [opcConsent, setOpcConsent] = useState(false);
+  const replacingBundle = protocol === 'opcua' && Object.keys(opcFiles).length > 0;
+  const [opcReview, setOpcReview] = useState<{
+    files: OpcFiles; pins?: OpcFingerprints; error?: string; confirmed?: boolean;
+  } | null>(null);
+  // A late read or a confirmation for an earlier selection cannot apply to new files.
+  const currentReview = replacingBundle && opcReview?.files === opcFiles ? opcReview : null;
+  const approvedPins = currentReview?.confirmed ? currentReview.pins : undefined;
+  useEffect(() => {
+    setOpcReview(null);
+    if (!isOpen || !replacingBundle || !opcFiles.client || !opcFiles.server) return;
+    let active = true;
+    void opcCertificateFingerprints(opcFiles, window.isSecureContext).then(
+      pins => { if (active) setOpcReview({ files: opcFiles, pins }); },
+      () => {
+        if (active) setOpcReview({
+          files: opcFiles,
+          error: 'Cannot read the certificates. Check the secure console and reselect both public DER files (up to 8,000 bytes each).',
+        });
+      },
+    );
+    return () => { active = false; };
+  }, [isOpen, replacingBundle, opcFiles]);
+  const certificate = baseConfig.certificate as OpcMetadata | undefined;
+  const expiry = certificate && opcExpiry(certificate.expires);
   const [opcSecurityPolicy, setOpcSecurityPolicy] = useState('Basic256Sha256');
   const [opcAuth, setOpcAuth] = useState<'anonymous' | 'userpass'>('anonymous');
   const [opcUsername, setOpcUsername] = useState('');
@@ -184,7 +219,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const [httpHeaders, setHttpHeaders] = useState<HeaderRow[]>([]);
   const [httpTimeout, setHttpTimeout] = useState(5000);
   const [httpRateLimit, setHttpRateLimit] = useState(60);
-  /** HTTP: optional relative path used only by the test to prove authentication (not stored). */
+  /** HTTP data path used to verify authentication. */
   const [httpTestPath, setHttpTestPath] = useState('');
   const { signals } = useApp();
 
@@ -216,7 +251,9 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     setModbusTimeout(3000);
     setModbusRetries(1);
     setOpcEndpoint('');
-    setOpcSecurityMode('None');
+    setOpcSecurityMode('SignAndEncrypt');
+    setOpcConsent(false);
+    setOpcFiles({});
     setOpcSecurityPolicy('Basic256Sha256');
     setOpcAuth('anonymous');
     setOpcUsername('');
@@ -249,6 +286,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     const cfg = (detail.config_json || detail.config || {}) as Record<string, unknown>;
     const firstJob = detail.jobs?.[0];
     setSavedId(detail.id);
+    loadedVersion.current = detail.version;
     setVersion(Number(detail.version || 1));
     setBaseConfig(cfg);
     setSecretConfigured(Boolean(detail.secret_configured));
@@ -277,7 +315,9 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     } else if (proto === 'opcua') {
       setOpcEndpoint(String(cfg.endpoint || cfg.endpoint_url || ''));
       const mode = String(cfg.security_mode || 'None');
-      setOpcSecurityMode(mode === 'Sign' || mode === 'SignAndEncrypt' ? mode : 'None');
+      setOpcSecurityMode(mode);
+      setOpcConsent(mode === 'None' && cfg.allow_insecure === true);
+      setOpcFiles({});
       if (cfg.security_policy && cfg.security_policy !== 'None') setOpcSecurityPolicy(String(cfg.security_policy));
       setOpcAuth(cfg.username ? 'userpass' : 'anonymous');
       setOpcUsername(String(cfg.username || ''));
@@ -313,8 +353,13 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
   // Initialise when the modal opens.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setOpcFiles({});
+      setSecret('');
+      return;
+    }
     setFieldErrors({});
+    setLoadingDetail(false);
     setGeneralError(null);
     setTestResult(null);
     setSecret('');
@@ -382,7 +427,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, connectionToEdit?.id]);
+  }, [isOpen, connectionToEdit?.id, retryDetail]);
 
   // R4-CN-01: Cancel, Close (X) and Escape ask before throwing away unsaved edits.
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -393,12 +438,15 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     else onClose();
   };
   useEffect(() => {
-    if (!isOpen) setConfirmDiscard(false);
+    if (!isOpen) {
+      setConfirmHttpPost(false);
+      setConfirmDiscard(false);
+    }
   }, [isOpen]);
 
   // Escape closes the dialog (asking first when there are unsaved edits).
   useEffect(() => {
-    if (!isOpen || confirmDiscard) return;
+    if (!isOpen || confirmDiscard || confirmHttpPost) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !isSaving && !isTesting) requestClose();
     };
@@ -406,15 +454,17 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
     // requestClose reads the current state; the listener is renewed when it changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, isSaving, isTesting, onClose, confirmDiscard, hasUnsavedEdits]);
+  }, [isOpen, isSaving, isTesting, onClose, confirmDiscard, confirmHttpPost, hasUnsavedEdits]);
 
-  const markDirty = () => {
+  const markDirty = (field?: string) => {
+    if (field && fieldErrors[field]) setFieldErrors(({ [field]: _error, ...rest }) => rest);
     setDirty(true);
     setTestResult(null);
   };
 
   const chooseProtocol = (next: ProtocolType) => {
     setProtocol(next);
+    setOpcFiles({});
     setIntervalMs(defaultIntervalFor(next, connectors.get(next)));
     setSecret('');
     setFieldErrors({});
@@ -452,6 +502,15 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         ? 'Bearer token'
         : 'Password';
 
+  const modbusInputs = { modbusHost, modbusPort, unitId, modbusTimeout, modbusRetries };
+  const focusFirstError = () => window.requestAnimationFrame(() => {
+    const field = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)');
+    (field ?? formRef.current?.querySelector<HTMLElement>('[role="alert"]'))?.focus();
+  });
+  const showValidation = (errors: Record<string, string>) => {
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) focusFirstError();
+  };
   const validate = (): Record<string, string> => {
     const errors: Record<string, string> = {};
     if (!name.trim()) errors.name = 'Connection name is required.';
@@ -463,13 +522,21 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       const values = newConfigs[protocol] || defaultNewProtocolValues(protocol);
       Object.assign(errors, validateNewProtocolValues(protocol, values));
     } else if (protocol === 'modbus') {
-      if (!modbusHost.trim()) errors.modbusHost = 'Host is required.';
-      port(modbusPort, 'modbusPort');
-      if (!Number.isInteger(unitId) || unitId < 0 || unitId > 247) errors.unitId = 'Unit ID must be between 0 and 247.';
-      if (modbusTimeout < 200 || modbusTimeout > 30000) errors.modbusTimeout = 'Timeout must be 200–30000 ms.';
+      Object.assign(errors, validateModbusInputs(modbusInputs));
     } else if (protocol === 'opcua') {
       if (!/^opc\.tcp:\/\/.+/.test(opcEndpoint.trim())) errors.opcEndpoint = 'The endpoint must start with opc.tcp://';
-      if (opcAuth === 'userpass' && !opcUsername.trim()) errors.opcUsername = 'Username is required.';
+      if (opcSecurityMode === 'None') {
+        if (!opcConsent) errors.opcSecurity = 'Confirm that this endpoint is on an isolated network.';
+        if (opcAuth === 'userpass' && !opcUsername.trim()) errors.opcUsername = 'Username is required.';
+      } else if (opcSecurityMode !== 'SignAndEncrypt' || opcSecurityPolicy !== 'Basic256Sha256' || opcAuth !== 'anonymous') {
+        errors.opcSecurity = 'Select SignAndEncrypt to configure the supported certificate profile.';
+      } else {
+        const error = opcFileError(opcFiles, Boolean(certificate && secretConfigured), window.isSecureContext);
+        if (error) errors.opcSecurity = error;
+        else if (replacingBundle && !approvedPins) {
+          errors.opcSecurity = currentReview?.error || 'Compare and confirm both certificate fingerprints before saving.';
+        }
+      }
     } else if (protocol === 'mqtt') {
       if (!mqttHost.trim()) errors.mqttHost = 'Broker host is required.';
       port(mqttPort, 'mqttPort');
@@ -508,11 +575,13 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         ...base,
         endpoint: opcEndpoint.trim(),
         security_mode: opcSecurityMode,
+        allow_insecure: opcSecurityMode === 'None' && opcConsent,
         security_policy: opcSecurityMode === 'None' ? 'None' : opcSecurityPolicy,
         anonymous: opcAuth === 'anonymous',
         username: opcAuth === 'userpass' ? opcUsername.trim() : null,
       };
       delete cfg.endpoint_url;
+      delete cfg.certificate;
       return cfg;
     }
     if (protocol === 'mqtt') {
@@ -536,7 +605,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       return {
         ...base,
         base_url: httpBaseUrl.trim().replace(/\/+$/, ''),
-        method: 'GET',
+        method: httpReadMethod(base.method),
         auth: httpAuth,
         header_name: httpAuth === 'api_key' ? httpHeaderName.trim() : null,
         username: httpAuth === 'basic' ? httpUsername.trim() : null,
@@ -556,8 +625,10 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       // or a field error on `name`).
       const nameError = err.fieldErrors.find((fe) => fe.path === 'name' || fe.path.endsWith('.name'));
       if (err.code === 'DUPLICATE' || err.code === 'DUPLICATE_NAME' || nameError) {
-        const message = err.message || nameError?.message || 'Another connection already uses this name.';
+        const message = (err.message || nameError?.message || 'Another connection already uses this name.') +
+          ' Choose a different name or close this form and open the existing connection.';
         setFieldErrors((prev) => ({ ...prev, name: message }));
+        focusFirstError();
         return message;
       }
       if (err.code === 'RESOURCE_VERSION_CONFLICT') {
@@ -572,13 +643,14 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const save = async (): Promise<string | null> => {
     setGeneralError(null);
     const errors = validate();
-    setFieldErrors(errors);
+    showValidation(errors);
     if (Object.keys(errors).length) return null;
     const config = buildConfig();
     setIsSaving(true);
     try {
+      const credential = replacingBundle ? await opcBundle(opcFiles, approvedPins, window.isSecureContext) : needsSecret && secret ? secret : undefined;
       if (isEdit && savedId) {
-        if (!dirty && !secret) return savedId;
+        if (!dirty && !credential) return savedId;
         // Interval lives on the acquisition job; update it first so the PATCH release carries it.
         if (job && showsInterval && job.interval_ms !== intervalMs) {
           if (isNewProtocol(protocol) && job.version != null) {
@@ -605,7 +677,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             version,
             name: name.trim(),
             config,
-            secret_input: secret ? secret : undefined,
+            secret_input: credential,
           }),
         });
         applyDetail(updated);
@@ -624,7 +696,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
           site_id: siteId,
           edge_id: siteEdges.length === 1 ? siteEdges[0].id : undefined,
           config: showsInterval ? { ...config, interval_ms: intervalMs } : config,
-          secret_input: needsSecret && secret ? secret : undefined,
+          secret_input: credential,
         }),
       });
       applyDetail(created);
@@ -646,7 +718,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (actionRunningRef.current || loadingDetail) return;
+    if (actionRunningRef.current || loadingDetail || (connectionToEdit && !savedId)) return;
     actionRunningRef.current = true;
     try {
       const id = await save();
@@ -656,20 +728,25 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     }
   };
 
-  const handleTest = async () => {
-    if (actionRunningRef.current || loadingDetail) return;
+  const readOnlyPost = protocol === 'http' && isEdit && httpReadMethod(baseConfig.method) === 'POST';
+  const handleTest = async (approved = false) => {
+    if (actionRunningRef.current || loadingDetail || (connectionToEdit && !savedId)) return;
+    if (readOnlyPost && !approved) {
+      setConfirmHttpPost(true);
+      return;
+    }
     actionRunningRef.current = true;
     try {
       // Unsaved edits of an existing connection are tested as a draft (nothing is stored);
       // a new connection, or a changed secret, has to be saved first.
-      if (isEdit && savedId && dirty && !secret) {
+      if (isEdit && savedId && dirty && !secret && !replacingBundle) {
         const errors = validate();
-        setFieldErrors(errors);
+        showValidation(errors);
         if (Object.keys(errors).length) return;
         setIsTesting(true);
         setTestResult(null);
         try {
-          const result = await runConnectionTest(savedId, { mode: 'CONNECTIVITY', config: buildConfig(), testPath: protocol === 'http' ? httpTestPath : undefined });
+          const result = await runConnectionTest(savedId, { mode: 'CONNECTIVITY', config: buildConfig(), approvedPostVersion: readOnlyPost && approved ? version : undefined, testPath: protocol === 'http' ? httpTestPath : undefined });
           setTestResult(result);
         } finally {
           setIsTesting(false);
@@ -681,7 +758,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       setIsTesting(true);
       setTestResult(null);
       try {
-        const result = await runConnectionTest(id, { mode: 'CONNECTIVITY', testPath: protocol === 'http' ? httpTestPath : undefined });
+        const result = await runConnectionTest(id, { mode: 'CONNECTIVITY', approvedPostVersion: readOnlyPost && approved ? loadedVersion.current : undefined, testPath: protocol === 'http' ? httpTestPath : undefined });
         setTestResult(result);
       } finally {
         setIsTesting(false);
@@ -693,9 +770,10 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
   if (!isOpen) return null;
 
-  const err = (key: string) => (fieldErrors[key] ? <p className="text-[11px] text-red-600 mt-0.5">{fieldErrors[key]}</p> : null);
-  const busy = isSaving || isTesting || loadingDetail;
-  const testLabel = isTesting ? 'Testing…' : !isEdit || secret ? 'Save & test' : dirty ? 'Test unsaved changes' : 'Test connection';
+  const err = (key: string) => (fieldErrors[key] ? <p id={titleId + '-' + key + '-error'} className="text-[11px] text-red-700 mt-0.5">{fieldErrors[key]}</p> : null);
+  const detailUnavailable = Boolean(connectionToEdit && !savedId);
+  const busy = isSaving || isTesting || loadingDetail || detailUnavailable;
+  const testLabel = isTesting ? 'Testing…' : !isEdit || secret || replacingBundle ? 'Save & test' : dirty ? 'Test unsaved changes' : 'Test connection';
 
   const headerEditor = (rows: HeaderRow[], setRows: (rows: HeaderRow[]) => void, hint: string) => (
     <div className="pt-2 border-t border-[#E2E8F0] space-y-1.5">
@@ -833,11 +911,12 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             }} connectorTypes={connectorTypes} allowedProtocols={allowedProtocols} />
           </div>
         ) : (
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-4" noValidate>
+        <form ref={formRef} onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-4" noValidate>
           {generalError && (
-            <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+            <div role="alert" tabIndex={-1} className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
               <span>{generalError}</span>
+              {detailUnavailable && !loadingDetail && <button type="button" className="font-semibold underline" onClick={() => setRetryDetail((count) => count + 1)}>Reload saved settings</button>}
             </div>
           )}
           {loadingDetail && (
@@ -847,7 +926,13 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             </div>
           )}
 
-          <fieldset disabled={loadingDetail} aria-busy={loadingDetail} className="m-0 p-0 border-0 min-w-0 space-y-4 disabled:opacity-60">
+          {Object.keys(fieldErrors).length > 0 && (
+            <div role="alert" tabIndex={-1} className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-800">
+              Check {Object.keys(fieldErrors).length} field(s). {Object.values(fieldErrors)[0]}
+              <button type="button" onClick={focusFirstError} className="ml-2 underline">Go to first error</button>
+            </div>
+          )}
+          <fieldset disabled={loadingDetail || detailUnavailable} aria-busy={loadingDetail} className="m-0 p-0 border-0 min-w-0 space-y-4 disabled:opacity-60">
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -872,8 +957,13 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                   setName(e.target.value);
                   markDirty();
                   // A stale error (required / duplicate) no longer applies once the name changes.
-                  if (fieldErrors.name) setFieldErrors(({ name: _stale, ...rest }) => rest);
+                  if (fieldErrors.name) {
+                    setFieldErrors(({ name: _stale, ...rest }) => rest);
+                    setGeneralError(null);
+                  }
                 }}
+                required
+                aria-describedby={fieldErrors.name ? titleId + '-name-error' : undefined}
                 aria-invalid={Boolean(fieldErrors.name)}
                 placeholder="e.g. Site gateway"
                 className={inputCls.replace('font-mono', 'font-semibold')}
@@ -885,10 +975,13 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
               <select
                 id={`${titleId}-site`}
                 value={siteId}
+                required
+                aria-invalid={Boolean(fieldErrors.site)}
+                aria-describedby={fieldErrors.site ? titleId + '-site-error' : undefined}
                 disabled={isEdit}
                 onChange={(e) => {
                   setSiteId(e.target.value);
-                  markDirty();
+                  markDirty('site');
                 }}
                 className="w-full px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#0B2545] outline-none bg-white disabled:bg-[#F1F5F9]"
               >
@@ -905,78 +998,142 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
           </div>
 
           {protocol === 'modbus' && (
-            <div className="p-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] space-y-3">
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <label className={labelCls}>Host*</label>
-                  <input value={modbusHost} onChange={(e) => { setModbusHost(e.target.value); markDirty(); }} placeholder="broker.example.local" className={inputCls} />
-                  {err('modbusHost')}
-                </div>
-                <div>
-                  <label className={labelCls}>Port*</label>
-                  <input type="number" value={modbusPort} onChange={(e) => { setModbusPort(Number(e.target.value)); markDirty(); }} className={inputCls} />
-                  {err('modbusPort')}
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className={labelCls}>Default unit ID (0–247)</label>
-                  <input type="number" value={unitId} onChange={(e) => { setUnitId(Number(e.target.value)); markDirty(); }} className={inputCls} />
-                  <p className="text-[10px] text-[#64748B] mt-0.5">Fields can override it per resource.</p>
-                  {err('unitId')}
-                </div>
-                <div>
-                  <label className={labelCls}>Timeout (ms)</label>
-                  <input type="number" value={modbusTimeout} onChange={(e) => { setModbusTimeout(Number(e.target.value)); markDirty(); }} className={inputCls} />
-                  {err('modbusTimeout')}
-                </div>
-                <div>
-                  <label className={labelCls}>Retries</label>
-                  <input type="number" min={0} max={5} value={modbusRetries} onChange={(e) => { setModbusRetries(Number(e.target.value)); markDirty(); }} className={inputCls} />
-                </div>
-              </div>
-            </div>
+            <ModbusFields
+              prefix={titleId}
+              values={modbusInputs}
+              errors={fieldErrors}
+              labelClass={labelCls}
+              inputClass={inputCls}
+              onHost={(value) => { setModbusHost(value); markDirty('modbusHost'); }}
+              onNumber={(key, value) => {
+                ({ modbusPort: setModbusPort, unitId: setUnitId, modbusTimeout: setModbusTimeout, modbusRetries: setModbusRetries })[key](value);
+                markDirty(key);
+              }}
+            />
           )}
 
           {protocol === 'opcua' && (
             <div className="p-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] space-y-3">
               <div>
                 <label className={labelCls}>Endpoint URL*</label>
-                <input value={opcEndpoint} onChange={(e) => { setOpcEndpoint(e.target.value); markDirty(); }} placeholder="opc.tcp://server.example.local:4840/path" className={inputCls} />
+                <input value={opcEndpoint} aria-invalid={Boolean(fieldErrors.opcEndpoint)} onChange={(e) => {
+                  setOpcEndpoint(e.target.value);
+                  setOpcReview(prev => prev ? { ...prev, confirmed: false } : null);
+                  markDirty('opcEndpoint');
+                }} placeholder="opc.tcp://server.example.local:4840/path" className={inputCls} />
                 {err('opcEndpoint')}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className={labelCls}>Security mode</label>
+                  <label htmlFor={titleId + '-opc-mode'} className={labelCls}>Security mode</label>
                   <select
+                    id={titleId + '-opc-mode'}
                     value={opcSecurityMode}
                     onChange={(e) => {
-                      setOpcSecurityMode(e.target.value as 'None' | 'Sign' | 'SignAndEncrypt');
+                      setOpcSecurityMode(e.target.value);
+                      setOpcSecurityPolicy('Basic256Sha256');
+                      setOpcAuth('anonymous');
+                      setOpcUsername('');
+                      setSecret('');
+                      setOpcConsent(false);
+                      setOpcFiles({});
+                      setFieldErrors({});
                       markDirty();
                     }}
                     className={inputCls}
                   >
-                    <option value="None">None</option>
-                    <option value="Sign">Sign</option>
+                    {opcSecurityMode !== 'None' && opcSecurityMode !== 'SignAndEncrypt' && (
+                      <option value={opcSecurityMode} disabled>{opcSecurityMode} (unsupported)</option>
+                    )}
                     <option value="SignAndEncrypt">SignAndEncrypt</option>
+                    <option value="None" disabled={isEdit && baseConfig.security_mode !== 'None'}>None · isolated testing only</option>
                   </select>
                 </div>
                 <div>
-                  <label className={labelCls}>Security policy</label>
-                  <select
-                    disabled={opcSecurityMode === 'None'}
-                    value={opcSecurityMode === 'None' ? 'None' : opcSecurityPolicy}
-                    onChange={(e) => { setOpcSecurityPolicy(e.target.value); markDirty(); }}
-                    className={`${inputCls} disabled:opacity-60`}
-                  >
-                    {opcSecurityMode === 'None' && <option value="None">None</option>}
-                    <option value="Basic256Sha256">Basic256Sha256</option>
-                    <option value="Aes128_Sha256_RsaOaep">Aes128_Sha256_RsaOaep</option>
-                    <option value="Aes256_Sha256_RsaPss">Aes256_Sha256_RsaPss</option>
-                  </select>
+                  <span className={labelCls}>Security policy</span>
+                  <div className="text-xs">{opcSecurityMode === 'None' ? 'None' : opcSecurityPolicy}</div>
                 </div>
               </div>
-              <fieldset className="pt-2 border-t border-[#E2E8F0]">
+              {opcSecurityMode === 'None' ? (
+                <label className="flex gap-2 text-xs text-amber-900">
+                  <input type="checkbox" checked={opcConsent} onChange={(e) => { setOpcConsent(e.target.checked); markDirty(); }} />
+                  I accept unsigned, unencrypted traffic on this isolated network. Credentials may be exposed.
+                </label>
+              ) : opcSecurityMode === 'SignAndEncrypt' && opcSecurityPolicy === 'Basic256Sha256' && opcAuth === 'anonymous' ? (
+                <fieldset key={`${savedId ?? "new"}:${version}`} className="space-y-2 text-xs" disabled={busy}>
+                  <legend className={labelCls}>Application certificates · anonymous user</legend>
+                  <p>Use self-signed RSA certificates in DER format. Choose both public certificates first.
+                    Share only the client certificate with the server administrator. Keep the client private key confidential.</p>
+                  {!window.isSecureContext && (
+                    <p role="alert" className="text-amber-900">Open the HTTPS console to upload or replace certificates.</p>
+                  )}
+                  {certificate && expiry && (
+                    <div className="break-all space-y-1">
+                      <p className={expiry.warning ? 'font-semibold text-amber-900' : ''}>{expiry.text}</p>
+                      <p>Stored server SHA-256 · {certificate.server_sha256}</p>
+                      <p>Stored client SHA-256 · {certificate.client_sha256}</p>
+                      <p>Leave all three fields empty to keep the stored identity. Replace all three together to rotate it.</p>
+                    </div>
+                  )}
+                  {opcSlots.map(([slot, label]) => (
+                    <label key={slot} className="block">
+                      {label}
+                      <input type="file" accept={slot === 'key' ? '.der,.key' : '.der,.cer'}
+                        disabled={!window.isSecureContext} className={inputCls}
+                        aria-invalid={Boolean(fieldErrors.opcSecurity && (!opcFiles[slot]?.size || opcFiles[slot]!.size > 8000))}
+                        onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        setOpcFiles((current) => {
+                          const next = { ...current };
+                          if (file) next[slot] = file;
+                          else delete next[slot];
+                          return next;
+                        });
+                        markDirty('opcSecurity');
+                      }} />
+                    </label>
+                  ))}
+                  {replacingBundle && opcFiles.client && opcFiles.server && (
+                    <div className="rounded-md border border-slate-300 bg-slate-50 p-3 space-y-2" aria-live="polite">
+                      {currentReview?.error ? <p role="alert" className="text-red-800">{currentReview.error}</p> :
+                        currentReview?.pins ? (
+                          <>
+                            <p>Selected server SHA-256</p>
+                            <code className="block select-all break-all">{currentReview.pins.server_sha256}</code>
+                            <p>Selected client SHA-256</p>
+                            <code className="block select-all break-all">{currentReview.pins.client_sha256}</code>
+                            <p>Compare both with the device owner using a separate trusted channel. Stop if any digit differs.
+                              Save &amp; test stores these files before connecting, even if the test fails.</p>
+                            {!opcFiles.key && <p>Choose the client private key to confirm this selection.</p>}
+                            <label className="flex items-start gap-2 font-medium">
+                              <input type="checkbox" checked={Boolean(approvedPins)} disabled={!opcFiles.key}
+                                aria-invalid={Boolean(fieldErrors.opcSecurity && !approvedPins)}
+                                onChange={(event) => {
+                                  setOpcReview({ ...currentReview, confirmed: event.target.checked });
+                                  markDirty('opcSecurity');
+                                }} />
+                              I verified both fingerprints and the server trusts this client certificate.
+                            </label>
+                          </>
+                        ) : <p role="status">Reading the selected public certificates…</p>}
+                    </div>
+                  )}
+                </fieldset>
+              ) : (
+                <div className="text-xs text-amber-900">
+                  This stored profile is unsupported. It will not be downgraded.
+                  <Button type="button" variant="outline" size="sm" onClick={() => {
+                    setOpcSecurityMode('SignAndEncrypt');
+                    setOpcSecurityPolicy('Basic256Sha256');
+                    setOpcAuth('anonymous');
+                    setOpcUsername('');
+                    setSecret('');
+                    markDirty();
+                  }}>Configure SignAndEncrypt</Button>
+                </div>
+              )}
+              {err('opcSecurity')}
+              {opcSecurityMode === 'None' && <fieldset className="pt-2 border-t border-[#E2E8F0]">
                 <legend className={labelCls}>Authentication</legend>
                 <div className="flex items-center gap-4 text-xs">
                   <label className="flex items-center gap-1.5 cursor-pointer">
@@ -998,7 +1155,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                     {secretInput}
                   </div>
                 )}
-              </fieldset>
+              </fieldset>}
             </div>
           )}
 
@@ -1169,7 +1326,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                   className={`${inputCls} font-mono`}
                 />
                 <p className="text-[10px] text-[#64748B] mt-0.5">
-                  A data path that requires the credentials. The test requests it to prove authentication; without it, Authenticate is reported as not verified. Saved with the connection and used by every test.
+                  {readOnlyPost ? 'POST with the configured request body. Confirm a read-only endpoint before each test. Bulk tests skip this request.' : 'GET a data path that requires credentials to verify authentication. The path is saved with this connection.'}
                 </p>
               </div>
             </div>
@@ -1224,7 +1381,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                     setFieldErrors(({ intervalMs: _old, ...rest }) => (message ? { ...rest, intervalMs: message } : rest));
                   }}
                   aria-invalid={Boolean(fieldErrors.intervalMs)}
-                  aria-describedby={`${titleId}-interval-hint`}
+                  aria-describedby={titleId + '-interval-hint' + (fieldErrors.intervalMs ? ' ' + titleId + '-intervalMs-error' : '')}
                   className={inputCls}
                 />
                 {err('intervalMs')}
@@ -1249,6 +1406,11 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             result={testResult}
             successLabel="The collector reached the endpoint"
           />
+          {testResult && !isTesting && (
+            <p className="text-xs text-slate-700">
+              {dirty ? 'Tests use these unsaved edits. Save changes to apply them.' : 'This connection is saved. You can edit it and test again without creating another connection.'}
+            </p>
+          )}
 
           <div className="pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
             <Button
@@ -1273,6 +1435,17 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         )}
       </div>
     </div>
+    <ConfirmDialog
+      isOpen={confirmHttpPost}
+      title="Is this POST read-only?"
+      message="Only proceed if this endpoint reads data without issuing commands or changing device settings. This approval applies to one test."
+      variant="warning"
+      confirmText="Confirm read-only POST"
+      onConfirm={() => { setConfirmHttpPost(false); return handleTest(true); }}
+      onCancel={() => setConfirmHttpPost(false)}
+    >
+      <code className="break-all">POST {httpBaseUrl.replace(/\/+$/, '')}{(httpTestPath || '/').split(/[?#]/)[0]}</code>
+    </ConfirmDialog>
     <ConfirmDialog
       isOpen={confirmDiscard}
       title="Discard unsaved changes?"

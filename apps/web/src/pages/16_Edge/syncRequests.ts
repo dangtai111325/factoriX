@@ -1,4 +1,4 @@
-import type { SyncStatusResponse } from '../../features/edge';
+import type { ReplicationGapPage, SyncStatusResponse } from '../../features/edge';
 
 export type SyncTab = 'policies' | 'progress' | 'backfill' | 'health';
 
@@ -17,6 +17,18 @@ export function queueOrigin(status: SyncStatusResponse | null, origin?: string):
   const ambiguous = status?.edges?.some((other) => other.origin_installation_id !== origin &&
     other.label === edge.label && other.origin_installation_id.startsWith(prefix));
   return `${edge.label} · ${ambiguous ? origin : prefix}`;
+}
+
+export function gapOrigin(status: SyncStatusResponse | null, origin: string): string {
+  return status?.installation_id === origin ? status.display_name : queueOrigin(status, origin);
+}
+
+export function gapCount(page: ReplicationGapPage, offset: number): string {
+  const count = page.items.length;
+  if (page.total == null) return `${count} shown · total unavailable`;
+  const range = count ? `${offset + 1}–${offset + count}` : '0';
+  const open = page.unresolved == null ? '' : ` · ${page.unresolved} unresolved`;
+  return `${range} of ${page.total} groups${open}`;
 }
 
 export function canCancelBackfill(status: string): boolean {

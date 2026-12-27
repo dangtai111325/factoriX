@@ -2,10 +2,11 @@
 
 Bản phát hành nằm ở [trang tải bộ cài](../README.md#tải-bộ-cài--demo-preview). Luôn đối chiếu phiên bản, commit và schema trước khi dùng tài liệu của nhánh phát triển. Xem [cách đo dung lượng và thời điểm](../harness/knowledge/domains/health-overview.md#storage-measurements).
 
-Đây là **tài liệu kỹ thuật duy nhất** của repository. Nó gộp kiến trúc đích, 19 Architecture Decision Record (ADR),
-20 hợp đồng (giữa các tiến trình, và giữa gói phân phối với môi trường cài đặt, bao gồm bộ cài offline và release tooling), runbook vận hành, mô hình storage, chiến lược kiểm thử và phán quyết 31 phát hiện review.
-Hướng dẫn sử dụng theo từng màn hình nằm ở [`wiki/README.md`](../wiki/README.md); tổng quan sản phẩm và quickstart nằm ở
-[`README.md`](../README.md).
+Để kiểm tra hành vi của nhánh hiện tại, đọc [vận hành nền tảng công nghiệp](industrial-runtime.md) cùng các hợp đồng dưới đây.
+Tệp này tập hợp kiến trúc đích, các quyết định kiến trúc (ADR), hợp đồng, quy trình vận hành, mô hình lưu trữ và các báo cáo kiểm thử theo từng mốc.
+Xem [hướng dẫn từng màn hình](../wiki/README.md), [cách đọc biểu đồ](dashboard-chart-reference.md) và [tổng quan sản phẩm](../README.md).
+
+**Phạm vi cập nhật ngày 28-12-2026.** Các mục thu thập, OPC UA, tổng hợp nhiều Edge, Dashboard, Historian và phục hồi ghi nhận thay đổi sau `aee8481`. Số đo trong báo cáo cũ chỉ áp dụng cho bản dựng và bộ dữ liệu được nêu tại đó. Sự hiện diện của mã nguồn, trình mô phỏng hoặc một bài kiểm thử thành công chưa xác nhận bản cài cụ thể đang chạy mã này.
 
 **Mốc rà soát tổng thể lịch sử:** `5bb8200` (2026-12-10), không phải xác nhận toàn bộ `main` hiện tại. Các phần bổ sung sau, như bộ cài và protocol drivers, có phạm vi và bằng chứng riêng. Lần rà soát ngày 2026-12-10
 đã kiểm tra lại từng mục với mã nguồn và sửa tại chỗ các tuyên bố sai đã có bằng chứng; sổ đối chiếu theo mục
@@ -14,8 +15,7 @@ Hướng dẫn sử dụng theo từng màn hình nằm ở [`wiki/README.md`](.
 2026-12-03 sau khi hợp nhất nhánh `edge` và ghi rằng mã thực thi không đổi so với `9aaadd2`. Khi mã và tài liệu
 lệch nhau, mã là nguồn sự thật và tài liệu này phải được sửa trong cùng thay đổi.
 
-**Quy ước:** toàn bộ nội dung kỹ thuật đã gộp vào tệp này; các tham chiếu chéo cũ trở thành tên mục in đậm để không còn
-liên kết gãy. ADR là bản ghi lịch sử: quyết định giữ nguyên văn, nhưng chỗ nào bị thay đổi sau đó đều có ghi chú ngay tại mục.
+Các ADR và báo cáo nghiệm thu được giữ theo thời điểm ghi nhận. Khi vận hành, đối chiếu mục cập nhật cùng cấu hình, schema và phiên bản đã cài.
 
 ## Mục lục
 
@@ -1017,9 +1017,8 @@ To reset operational telemetry without touching customer configurations, the sys
 
 #### Correction (2026-12-10, doc audit)
 
-- The Context above lists "Modbus TCP/RTU, OPC UA, MQTT Sparkplug B, HTTP REST". The acquisition runtime ships exactly
-  five connectors — `modbus_tcp`, `opcua`, `mqtt`, `http`, `websocket` (`apps/acquisition/src/factorix_acquisition/errors.py`,
-  `PROTOCOL_CAPABILITIES`) — and no Modbus RTU, Sparkplug B, EtherNet/IP or S7 support.
+- At the 2026-12-10 audit the supported set was Modbus TCP, OPC UA, MQTT, HTTP and WebSocket. That audit did not establish Modbus RTU or Sparkplug B support.
+- The current [protocol catalog](../apps/shared/src/factorix_core/protocol_catalog.py) has twelve entries, including S7 Classic and EtherNet/IP Explicit. See [read-only protocol drivers](#read-only-protocol-drivers-and-named-jobs) for the supported profiles.
 
 
 ---
@@ -1508,11 +1507,9 @@ points: `apply_collector_reports` (acquisition `pg_control`, asyncpg, same lock/
 
 #### 4. Commissioning (same channel family)
 
-`collect` inserts `commissioning_jobs` (`PENDING`) + NOTIFY `factorix_commissioning`; acquisition claims
-(`PENDING → RUNNING`, `FOR NO KEY UPDATE SKIP LOCKED`, ≤ 4 at a time, budget 25 s) and finishes
-(`PASSED | FAILED | CANCELLED`, `stages_json`, `samples_json`, `error_code`, `diagnostic`); the API reaper
-sets rows still `PENDING`/`RUNNING` after 30 s to `FAILED` (`error_code` `EDGE_NOT_STARTED` for PENDING —
-legacy name, the text says "Collector did not start" — and `TIMEOUT` for RUNNING; the RUNNING text still says "The Edge collector …", a leftover for U3). Timeouts exist on both sides (25 s / 30 s).
+The API enqueues `commissioning_jobs` as `PENDING`, notifies acquisition and returns the poll URL, `deadline_at` and `timeout_seconds`. The deadline starts at enqueue, covering the wait for a worker, setup, work and the result write. The budget is 30 seconds for ordinary tests. Capture uses `max(30, min(60, requested_seconds) + 20)` seconds.
+
+Acquisition claims unexpired jobs with row locking and `SKIP LOCKED`. A late completion cannot overwrite a terminal verdict. The collector also bounds individual operations, so an error can arrive before the job deadline. At expiry the API reaper reports `EDGE_NOT_STARTED` for a job still pending and `TIMEOUT` for one already running. Legacy rows without a deadline fall back to `started_at + 30 seconds`. See [enqueue](../apps/center/src/factorix/application/collector/commissioning.py), [claim and completion](../apps/acquisition/src/factorix_acquisition/pg_control.py) and [expiry](../apps/center/src/factorix/transport/background/health_loop.py).
 
 **P6 (ARCH-C): missing evidence is not negative evidence.** `health_service.collector_report_state` /
 `ReportContinuity`: when the acquisition heartbeat is stale, the acquisition is standby, its
@@ -1536,12 +1533,15 @@ no-data window restarts from the moment the evidence is current again. `/api/v1/
 
 #### Read-only protocol drivers and named Jobs
 
-`apps/shared/src/factorix_core/protocol_catalog.py` owns protocol keys, defaults, transport and capabilities. `GET /api/v1/connector-types` supplies the UI; the Acquisition registry dispatches `ProtocolDriver` implementations. Siemens S7 Classic, Mitsubishi MC/SLMP 3E/4E over TCP or unicast UDP, EtherNet/IP Explicit (Logix or Generic CIP), Omron FINS/TCP or unicast FINS/UDP, TwinCAT ADS/AMS, BACnet/IP IPv4 unicast and SQL Snapshot add no write operation. Legacy Modbus TCP, OPC UA, MQTT, HTTP and WebSocket keep their existing drivers.
+`apps/shared/src/factorix_core/protocol_catalog.py` owns protocol keys, defaults, transport and capabilities. `GET /api/v1/connector-types` supplies the UI; the Acquisition registry dispatches `ProtocolDriver` implementations. Siemens S7 Classic, Mitsubishi MC/SLMP 3E/4E over TCP or unicast UDP, EtherNet/IP Explicit (Logix or Generic CIP), Omron FINS/TCP or unicast FINS/UDP, TwinCAT ADS/AMS, BACnet/IP IPv4 unicast and SQL Snapshot add no write operation. Modbus TCP, OPC UA, MQTT, HTTP and WebSocket remain available. Check the security and delivery profiles below when upgrading existing jobs.
 
 - **Connections → Jobs → Fields.** A Job owns name, mode, interval, timeout, enabled state and source settings. The API selects or updates a Job by exact id and `version`; a structured Connection edit invalidates Job `config_revision` without silently changing sibling Job settings. Bulk Field creation names `acquisition_job_id` explicitly. Identical Connection configurations can share a driver session; observations, confirms, spool/replay and epoch fencing retain their existing contracts.
 - **Commissioning.** Browse and SQL Query Preview are capped, redacted jobs run by Acquisition. The wizard uses structured addresses and Quick-Parse, not ad hoc wire commands. The new protocols require an operator allowlist match before dial, including explicit UDP for BACnet; drivers dial approved address results. No saved draft grants outbound access. BACnet does not discover by broadcast, and CIP does not use implicit I/O.
+- **HTTP reads.** Test GET requests directly. For a configured read-only POST path require explicit operator confirmation tied to the current connection version. The API rejects a missing or stale approval. Review every path with the endpoint owner before authorizing a test. A read-only description cannot establish the behavior of a remote server.
 - **Wire profiles.** MC supports Binary and ASCII with configured 3E/4E framing (4E validates the reply serial). Device addressing uses QnA-compatible codes, including on iQ-R targets configured to accept that format; extended iQ-R codes and Mitsubishi 1E/A-series are not implemented. FINS/UDP has no TCP node negotiation; it can derive node numbers from IPv4 or accept site-configured node IDs, and validates the response SID. Both UDP modes require `udp://host:port` and send only to the approved unicast peer. Generic CIP uses only Explicit `Get_Attribute_Single`, with Class/Instance/Attribute and bounded typed offsets; Browse enumerates common Identity attributes, not all device objects. Logix symbolic reads remain a separate profile. PCCC (SLC/PLC-5) and Implicit I/O remain unsupported.
-- **SQL Snapshot.** PostgreSQL, MySQL/MariaDB and SQL Server use bound named values, SELECT AST validation, bounded time/rows and verified TLS by default. A query returns zero observations for zero rows or maps one row by exact column aliases; multiple rows are `SQL_MULTIPLE_ROWS`. Use a SELECT-only account: PostgreSQL and MySQL/MariaDB use read-only transactions; SQL Server uses read-only intent and rollback, not a database-enforced read-only transaction. Trust uses Collector system roots; arbitrary `ca_secret_ref` resolution is not supported. Use DNS SANs for SQL Server TLS; pytds does not validate IP SANs.
+- **SQL Snapshot.** PostgreSQL, MySQL/MariaDB and SQL Server use bound named values, SELECT AST validation, bounded time/rows and verified TLS by default. A query returns zero observations for zero rows or maps one row by exact column aliases; multiple rows are `SQL_MULTIPLE_ROWS`. Use a SELECT-only account: PostgreSQL and MySQL/MariaDB use read-only transactions; SQL Server uses read-only intent and rollback, not a database-enforced read-only transaction. SQL and MQTT commissioning and runtime can resolve `ca_secret_ref` as a tenant-scoped UUID for a PEM CA bundle in the secret store. Free-form aliases are unsupported. Check the configured trust roots and hostname before enabling collection. Use DNS SANs for SQL Server TLS; pytds does not validate IP SANs.
+- **OPC UA application trust.** The protected profile is `SignAndEncrypt` with `Basic256Sha256` and an anonymous **user**. Client and server applications use distinct, directly trusted, self-signed DER certificates with RSA 2048–4096 and SHA-256. The client supplies its matching unencrypted PKCS#8 DER key. Check the endpoint host against the server SAN, the application URIs, validity and key usages. The console displays both selected SHA-256 fingerprints before Save. Verify them independently and register the client certificate on the server. The secret envelope stays separate from configuration, which records the fingerprints and earliest expiry. Probe and runtime both enforce the selected identity. Successful upload alone does not establish a session. **Save & test persists the selection before connecting.** A changed host requires a new bundle. A protected connection cannot be downgraded to `None`. A separate isolated test connection using `None` requires explicit consent. See [validation](../apps/shared/src/factorix_core/opcua_profile.py), [session handling](../apps/acquisition/src/factorix_acquisition/connectors/opcua.py) and [rotation and diagnostics](../wiki/opc-ua.md).
+- **MQTT event jobs.** The worker path for explicitly configured `ALL_EVENTS` requires a persistent session, stable client ID and QoS 1. The event destinations for one packet are committed together to SQLite before PUBACK. A rejected write delays the acknowledgement. Source redelivery can still duplicate an event, including across restarts. A QoS 0 packet, a lost broker session or a finite retention limit can create gaps. Sampled latest-value jobs can coalesce updates. See [receive path](../apps/acquisition/src/factorix_acquisition/connectors/mqtt.py) and [publisher](../apps/acquisition/src/factorix_acquisition/publisher.py).
 - **Migration and dependency notes.** Alembic `0025_protocol_driver_framework` adds Job settings through an idempotent upgrade; downgrade refuses new-protocol rows. See [third-party notices](../infrastructure/distribution/templates/THIRD-PARTY-NOTICES.txt) for the pinned `python-snap7`, `bacpypes3`, `asyncmy`, `python-tds`, `pyOpenSSL` and `sqlglot`. These connectors were exercised with simulators and the four SQL server containers, not certified on PLC or BMS hardware. See [operator workflow](../wiki/README.md#3-kết-nối-và-tín-hiệu) for address examples.
 
 #### 1. Acquisition snapshot
@@ -1572,8 +1572,7 @@ revision = prev_revision                  if digest unchanged
 `revision` is stamped on every observation (`config_revision`, `provenance.config_revision`) and on the
 acquisition heartbeat row.
 
-Re-read triggers: NOTIFY wake-up (< 100 ms), a 10 s poll (`config_s`), and every LISTEN reconnect. A PG
-outage at cold start falls back to the LKG snapshot.
+Re-read triggers: NOTIFY wake-up (< 100 ms), a 10 s poll (`config_s`), and every LISTEN reconnect. A cold start without PostgreSQL waits for the database and the acquisition leadership lock. A leader can use a last-known-good snapshot when the configuration read fails. A cached file does not confer leadership. See [acquisition startup](../apps/acquisition/src/factorix_acquisition/__main__.py) and [runtime](../apps/acquisition/src/factorix_acquisition/runtime.py).
 
 #### 2. Ingestion catalog
 
@@ -1602,6 +1601,16 @@ recording policies and the active epoch.
   `load_pg_snapshot(revision_floor=…)` never returns less than the revision of the last acquisition heartbeat;
   `POST /api/v1/jobs` bumps `acquisition_jobs.config_revision`.
 
+
+---
+
+### Center Data Models with a strict multi-Edge summary
+
+A regular model can use a single signal. The optional `strict.mode = multi_edge_summary` profile accepts **2–16 distinct confirmed Edge origins**. Each entry in the existing `strict.factories` array binds a unique output prefix, an installation UUID and two different mirrored Center signal UUIDs. Each signal may appear only once. The prefix `total` is reserved. The profile requires the exact production-rate, power and specific-energy units. The operator must verify dimensional consistency. A changed label does not convert the measurements.
+
+The runner evaluates every second using Edge acquisition time, including when values do not change. Each input must be authorized, active, finite, GOOD, in the required unit and at most 5 seconds old. A future timestamp or a spread above 2 seconds also invalidates the aggregate. Check `status` and `reason` along with `coverage`. Even complete coverage can have excessive time skew. A missing pair makes the totals and ratio null. A nonpositive sum of rates leaves valid totals available but makes `specific_energy_rate` null. The ratio uses the sum of powers divided by the sum of production rates.
+
+The editor bounds mirror reads to three concurrent requests and applies a 15-second timeout per catalog request. The profile retains the previous two-source wire format. Upgrade the editor, API and runner together before adding more than two origins. A reader that understands only two may ignore the strict profile and evaluate the ordinary body. Restore a compatible configuration and verify its consumers before rollback. See [spec validation](../apps/center/src/factorix/domain/body.py), [numeric checks](../apps/center/src/factorix/domain/strict_model.py), [runner](../apps/center/src/factorix/modules/models_engine.py) and [operator guide](../wiki/data-models.md).
 
 ---
 
@@ -1709,6 +1718,8 @@ separated by `/` (JSON-pointer escaping: `~1` = `/`, `~0` = `~`), a leading `/` 
 (objects/arrays) are not bindable. Binding ids match `^[A-Za-z0-9_-]{1,40}$`, variable and role ids
 `^[a-z][a-z0-9_]{0,39}$`. `scale`/`offset` are finite numbers.
 
+For a `model_field`, `point_id` and `field_id` are optional as a pair. Older documents can resolve by model and path. Publication [pins the active field identity](../apps/center/src/factorix/application/dashboards/field_identity.py) where available. A renamed field can resolve to the current path through that identity. A replacement at the old path cannot satisfy a stale pin. A `SOURCE_IDENTITY_CHANGED` result requires selecting and checking the current source before publication.
+
 #### 4. Widget registry (`GET /api/v1/dashboards/widget-types`)
 
 The backend registry (`application/dashboards/registry.py`) is the single source of truth: the API
@@ -1805,9 +1816,16 @@ null = auto, display), `show_quality` (boolean, true, display).
 | `gantt` | trend | 1..20, any | required | `group_by`=source (source category) · `show_duration`=true · `mappings`=[] · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
 | `deviation_chart` | trend | roles actual (req) + reference (opt), number | required | `mode`=absolute (absolute percent ratio) · `reference_value`=0 · `pair_tolerance_ms`=1000 (0..600000) · `y_min`=null · `y_max`=null · `show_raw`=true · `thresholds`=[] · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
 | `operating_envelope` | distribution | roles x (req) + y (req), number | required | `region_kind`=rectangle (rectangle polygon) · `regions`=[] · `boundary_policy`=inclusive (inclusive exclusive) · `show_points`=true · `show_trajectory`=false · `x_scale`=linear (linear log) · `y_scale`=linear (linear log) · `pair_tolerance_ms`=1000 (0..600000) · `reference_opacity`=0.15 · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
-| `spc` | distribution | 1, number | required | `chart_type`=individuals_mr (individuals_mr xbar_r xbar_s p np c u) · `limit_mode`=supplied (supplied baseline_compute) · `subgroup_size`=5 (2..25) · `center_line`=null · `ucl`=null · `lcl`=null · `usl`=null · `lsl`=null · `show_mr`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
-| `frequency_spectrum` | distribution | 1..4, number | required | `input_kind`=spectrum (spectrum waveform) · `view`=spectrum (spectrum spectrogram) · `frequency_unit`=hz (hz khz) · `window`=hann (hann rectangular) · `fft_size`=1024 (128..16384) · `sample_rate_hz`=null · `frequency_min`=0 · `frequency_max`=null · `axis_scale`=linear (linear log) · `show_peaks`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
+| `spc` | distribution | 1, number, Individuals / MR only | required | `chart_type`=individuals_mr (individuals_mr xbar_r xbar_s p np c u) · `limit_mode`=supplied (supplied baseline_compute) · `subgroup_size`=5 (2..25) · `center_line`=null · `ucl`=null · `lcl`=null · `usl`=null · `lsl`=null · `show_mr`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
+| `frequency_spectrum` | distribution | 1..4, number in schema, one waveform for rendering | required | `input_kind`=spectrum (spectrum waveform) · `view`=spectrum (spectrum spectrogram) · `frequency_unit`=hz (hz khz) · `window`=hann (hann rectangular) · `fft_size`=1024 (128..16384) · `sample_rate_hz`=null · `frequency_min`=0 · `frequency_max`=null · `axis_scale`=linear (linear log) · `show_peaks`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
 | `capability_distribution` | distribution | 1, number | required | `show_histogram`=true · `lsl`=null · `usl`=null · `sigma_kind`=within (within overall) · `show_indices`=false · `min_samples`=30 (2..1000) · `bin_count`=20 (2..100) · `show_assumptions`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
+
+The options above describe the [document registry](../apps/center/src/factorix/application/dashboards/registry.py). The [renderer](../apps/web/src/features/dashboard/widgets/ex/R3SpecializedWidgets.tsx) and [sample checks](../apps/web/src/features/dashboard/widgets/transforms.ts) impose additional conditions. A saved option can produce a diagnostic instead of a chart.
+
+* **SPC** renders `individuals_mr` only. Other chart types remain recognizable in saved documents. They do not produce subgroup or attribute charts. Use one numeric series with at least five consecutive GOOD samples from a complete raw response. Duplicate timestamps and spacing above 1.5 times the median interval invalidate the series. In `supplied` mode provide UCL or LCL. Direct crossings can use one-sided limits. Zone rules require a center and symmetric limits. `baseline_compute` estimates limits from the displayed range, so changing the range changes the estimate. Specification limits do not replace control limits.
+* **Frequency spectrum** renders one numeric time series with `input_kind=waveform` and `view=spectrum`. The registry default `input_kind=spectrum` expects frequency bins that Historian does not supply. Multiple bindings, precomputed spectra and spectrograms produce diagnostics. Use a power of two for the configured FFT size (128–16,384). The widget selects the most recent power-of-two window that fits, down to 16 samples. The 5,000-point dashboard limit normally bounds the actual transform to 4,096 points. Check the reported N and sample rate.
+* The FFT estimates the sampling interval on that same window and checks individual gaps, accumulated drift, quality and any supplied rate. It rejects irregular input instead of bridging gaps. It removes the mean, applies the selected window and labels the bins at intervals of Fs/N. At 50 Hz with 128 samples the bin spacing is 0.390625 Hz. Frequency bounds and sample rate are in Hz. The display can convert Hz to kHz. The log option controls amplitude in dB relative to one input unit, with a floor of −120 dB. DC is excluded. The Nyquist bin is included when it falls within the selected bounds.
+* For both widgets, a bucketed, truncated or still-paginated response cannot establish the required raw sequence. Shorten the range or increase the point limit. See [chart selection and examples](dashboard-chart-reference.md).
 
 With `show_edge_health` enabled, Latest values groups the bound mirror signals by their current Edge installation ID.
 Each row shows link status and the number of GOOD and FRESH readings among all visible signals from that installation.
@@ -1828,13 +1846,13 @@ spatial_heatmap 6×5 (4×3) · event_log 6×5 (3×3) · sankey 6×5 (4×3) · wi
 geomap 6×5 (4×3) · gantt 8×5 (4×3) · deviation_chart 6×5 (3×3) · operating_envelope 6×5 (3×3) ·
 spc 8×5 (4×4) · frequency_spectrum 6×5 (4×3) · capability_distribution 6×5 (4×3).
 
-`value_mode` other than `latest` (and `sparkline`) reads the widget time range from the Historian; the
-reduction (min/max/avg/sum/count/first/delta = last − first) is computed over the returned points and
-labelled with the Historian fidelity/notes (a downsampled series reduces bucket averages and says so).
+Historical value modes and sparklines query the widget time range. A live Latest value can differ from both the last plotted mean and the last eligible historical sample.
 
-Limits (returned in `limits`): 40 widgets, 20 series per Historian request, 1500 default / 5000 max
-points, 366-day window, 400 resolve refs per call, 1.5 MB document, 400 bindings per document (so one
-resolve call covers a whole dashboard), 10 variables.
+For numeric buckets the plotted value is the mean. Local and replica history return `count`, `min`, `max`, `first`, `last`, `first_ts` and `last_ts` for the contributing samples. The bucket timestamp is a display position. Use the endpoint times for the first and last measurements. The numeric table aggregation excludes nulls and, where the query uses a quality column, selects GOOD and UNCERTAIN. A later raw BAD sample can therefore differ from the last aggregate contributor.
+
+Dashboard numeric reductions sum each bucket mean times its count and divide the total by the combined count for the average. They take extrema from the bucket envelopes. First and Last use the endpoint metadata. Delta is Last minus First. A missing endpoint stays unknown, even if the plotted mean is present. For example, samples of 10 and 90 in one bucket produce a plotted mean of 50, a Last value of 90 and a Delta of 80. Re-query for an exact subrange when zooming inside a bucket. Statistics computed from an existing bucket still include all its contributing samples. See [Historian series](../apps/center/src/factorix/modules/historian_service.py) and [dashboard reductions](../apps/web/src/features/dashboard/format.ts).
+
+The registry returns `limits` for 40 widgets, 200 canvas objects, 20 series per Historian query, 1,500 default and 5,000 maximum points, a 366-day window, 400 resolve refs per call, 400 bindings per document and 10 variables. Schema v1 has a 1.5 MB document limit (1,500,000 bytes). Schema v2 allows 2,000,000 bytes.
 
 #### 5. Endpoints
 
@@ -1918,18 +1936,27 @@ resolved at view time), `VARIABLE_DEFAULT_NOT_FOUND`, `VARIABLE_TYPE_MISMATCH`, 
 
 #### 6. Source capabilities (computed by the backend, never guessed by the browser)
 
-```jsonc
-{ "latest": true, "live": true, "historical": true,
-  "history_modes": ["operational"],                 // + "recorded" when a recording exists; [] when not historical
-  "fidelity": "operational_full",                   // operational_full | postgres_fallback | managed_recorded | model_snapshots | unavailable
-  "notes": ["Not recorded: only recent model snapshots are kept."] }
+An example for a local signal with operational history and no managed recording follows.
+
+```json
+{
+  "latest": true,
+  "live": true,
+  "historical": true,
+  "history_modes": ["operational"],
+  "fidelity": "operational_full",
+  "notes": []
+}
 ```
 
-* Signal: live via `/stream`; history `operational_full` when TDengine history is configured, otherwise
-  `postgres_fallback` if enabled, else `unavailable`. `recorded` is listed when the signal has an
-  ACTIVE/PAUSED managed recording (what `mode=recorded` reads).
-* Model field: live via `model_body`; history `managed_recorded` when an ACTIVE storage binding records
-  it, otherwise `model_snapshots` (≤ 500 recent samples, noted); `unavailable` without TDengine history.
+| Source shown in the Dashboard picker | Advertised capability and limits |
+| --- | --- |
+| Local signal | With a configured history provider, `operational_full` and operational history. An ACTIVE or PAUSED managed recording adds `recorded`. When only PostgreSQL fallback is enabled, `postgres_fallback` supports operational history. Without either reader the source advertises `unavailable` for history. |
+| Local model field with active managed binding | With history configured, `managed_recorded` lists both operational and recorded modes. Rows follow the recording policy, so an on-change series can omit unchanged observations. |
+| Local model field without that binding | With both history and snapshot providers configured, `model_snapshots` offers recent operational samples. Historian reads at most 500 recent records for the active epoch, then filters by time and field. The runner schedules pruning after 120 samples per model with a target of 100 remaining. The query limit does not guarantee retention. A grouped lookup matches field outcomes to the tenant, model, schema revision, epoch, timestamp and exact body digest. Unmatched values remain unverified and cannot supply a GOOD aggregate. A field error remains bad. Without the required providers, history is unavailable. |
+| Mirrored signal or field | Capabilities follow the effective replication policy and link state. The replica helper advertises operational history for `FULL_HISTORY`, latest only for `LATEST` and no latest value for `LOCAL_ONLY`. Live visibility requires an online link. Use the returned provenance, modes and notes. |
+
+A capability describes a configured path. Check the query result for actual availability, coverage, quality, pagination and recording mode. In particular, a request for recorded or reconstructed history of an unrecorded local model field cannot substitute recent snapshots. See [source resolution](../apps/center/src/factorix/application/dashboards/sources.py), [replica capabilities](../apps/center/src/factorix/application/replication/adapters.py) and [model snapshot pruning](../apps/center/src/factorix/modules/models_engine.py).
 
 #### 7. Runtime data flow (browser)
 
@@ -1943,7 +1970,7 @@ resolved at view time), `VARIABLE_DEFAULT_NOT_FOUND`, `VARIABLE_TYPE_MISMATCH`, 
    obsolete requests are aborted; re-query cadence = `settings.refresh` (≥ 10 s). With `live_append`, live
    frames newer than the last point are appended (deduped by timestamp, cleared on `data_epoch` change
    or `telemetry_reset`), never joined across a gap.
-4. Display transform (`scale`, `offset`) and reductions run client-side on bounded data only.
+4. Display transforms (`scale`, `offset`) and reductions run client-side on bounded data. A negative scale exchanges the roles of minimum and maximum. The same transform applies to bucket endpoints and plotted means.
 
 
 #### 8. Document schema v2 (current; schema v1 stays readable)
@@ -2359,7 +2386,13 @@ seen by acquisition, which declares the same queues with the dataclass defaults.
 `BrokerConfig.from_settings(BrokerSettings(), declare_topology=False)` — the same `FACTORIX_RABBITMQ_*` section
 (`platform/settings.py::BrokerSettings`, inherited by `Settings`, CT-09) — and its publisher only runs a
 **passive** declare of the ingress exchange (`broker.passive_ingress_exchange`). Until ingestion has declared
-the topology the publisher reports "RabbitMQ topology is not provisioned yet" and the samples stay in the spool.
+the topology the publisher can report "RabbitMQ topology is not provisioned yet". Check the spool and rejection counters before assuming all samples survived.
+
+**Flow control on the current acquisition path.** The [publisher](../apps/acquisition/src/factorix_acquisition/publisher.py) admits a batch under one deadline (`FACTORIX_PUBLISH_ADMISSION_WAIT_S`, default 2 seconds). In-flight observations retain their RAM slots until the attempt settles. If capacity never returns, the unaccepted suffix increments `gap_rejected`. The queue limit bounds the observation count, not total process memory. A process crash can lose unconfirmed observations still held only in RAM.
+
+* A live queue rejection restores the unconfirmed observations to RAM and paces retries with a delay from 50 ms to 2 seconds. A replay rejection pauses its own lane and schedules a one-row probe. Recovery can proceed even when no new sample arrives. See [replay control](../apps/acquisition/src/factorix_acquisition/replay.py).
+* A broker outage can send observations to the bounded [SQLite spool](../apps/acquisition/src/factorix_acquisition/spool.py). Pending rows can expire under the configured age policy. A full spool rejects a spill and preserves pending rows. Consumer pressure by itself does not mark the pending replay rows DEAD.
+* During shutdown, the publisher stops admission and shares the broker-send budget across retries and waits. Persisting remaining rows and closing resources can take longer than that budget. Confirmations can be lost after the broker accepted a message. Deduplicate replay by event identity and verify any rejected or expired rows separately.
 
 #### 2. Routing (lane decision at publish time)
 
@@ -2451,7 +2484,7 @@ vars `FACTORIX_RABBITMQ_LIVE_QUEUE`, `..._BINDING_PATTERN`, `..._LIVE_BINDING_PA
 - `sync_policies` & `sync_policy_status`: desired vs applied policy revision tracking (`LOCAL_ONLY`, `LATEST`, `FULL_HISTORY`), deterministic precedence (`local_deny > field > signal/model > closest resource ancestor > matching Edge rule > Edge default`).
 - `replication_outbox`: distinct `PREPARED` -> `READY` -> `IN_FLIGHT` -> `RECEIPTED` -> `ACKED` (or `REPAIR`/`GAP`/`QUARANTINED`/`FENCED`). Sequence allocated monotonically via `replication_checkpoints.next_send_seq` under `SET LOCAL synchronous_commit = on`.
 - `replication_inbox`: durable Center receiver queue enforcing semantic identity `(tenant_id, origin_installation_id, stream_kind, event_key)` and rejecting hash mismatches with `IDENTITY_CONFLICT`.
-- `replica_latest`, `replica_history_records`, `replica_source_capabilities`: monotonic latest state (guarded by `(origin_epoch, event_time)`), durable replica historical store + optional `fx_rep_{tenant}` TDengine writes, and per-source coverage capabilities.
+- `replica_latest`, `replica_history_records`, `replica_source_capabilities`: monotonic latest state (compare epoch, event time and sequence for tied timestamps), durable replica historical store + optional `fx_rep_{tenant}` TDengine writes, and per-source coverage capabilities.
 - `replication_backfill_jobs` & `replication_gap_ranges`: idempotent keyset-paged backfill (`(event_time, event_uid)`) and capacity/epoch gap ledgers.
 
 #### Guarantees
@@ -2481,7 +2514,7 @@ vars `FACTORIX_RABBITMQ_LIVE_QUEUE`, `..._BINDING_PATTERN`, `..._LIVE_BINDING_PA
 | `health` | `HEALTHY` \| `DEGRADED` (DEGRADED when config invalid, activation error, storage/gap error, broker not OK, or a configured job not running) | `HEALTHY` when TDengine answers its probe, else `DEGRADED` |
 | `software_version` | `FACTORIX_ACQUISITION_VERSION` (default `acq-v1`) | `FACTORIX_INGESTION_VERSION` (default `ingestion-v1`; CT-19 fixed) |
 | `config_revision` | snapshot revision in force (`config-revision` (Phần III)) | constant `1` (CT-19) |
-| `spool_pending` / `fast_buffered` | SQLite spool PENDING rows / RAM queue length | `0` |
+| `spool_pending` / `fast_buffered` | SQLite spool PENDING rows / waiting RAM queue length (in-flight reservations separate) | `0` |
 | `broker_ok` | publisher connected and confirming | both consumers have an open channel |
 | `diagnostic` | first of: activation error, publisher storage/gap error, "RabbitMQ broker unavailable.", "N of M acquisition jobs are not running." (≤ 500 chars) | last worker error |
 | `last_heartbeat` | write time (UTC) | write time (UTC) |
@@ -2505,12 +2538,13 @@ The acquisition also still updates every non-revoked `edge_nodes` row (compatibi
 Before v1 (unversioned rows) the MQTT counters were top-level keys named by the connection UUID (CT-18);
 `connector_counters()` reads both.
 
-* `publisher` keys (owned by WS-P, additive): `published_fast, published_replay, spilled, overflow_dropped,
+* `publisher` keys (owned by WS-P, additive): `published_fast, ram_reserved, published_replay, spilled, overflow_dropped,
   spool_expired, spool_full, spool_occupied_bytes, publish_failed, publish_failed_by_lane, last_publish_failure,
-  ingest_backpressure, broker_slow, slow_events, replay{…,background}, backpressure_events, admission_waits,
+  ingest_backpressure, live_backpressure, broker_slow, slow_events, replay{…,background}, backpressure_events, admission_waits,
   admission_wait_s, gap_rejected, gap_rejected_by_protocol, replay_max_obs_s, fast_head_age_s,
   emitted_by_protocol, stage_calls, stage_seconds`, plus `envelopes_published, envelope_observations` when the
-  broker exposes them.
+  broker exposes them. `fast_buffered + ram_reserved` describes waiting and reserved observation slots. Neither value counts bytes. Check `gap_rejected`, `spool_full`, `spool_expired` and the diagnostic alongside the backlog.
+* MQTT connector counters can also include `coalesced`, `durable_rows`, `durable_pending`, `redeliveries`, `event_errors` and `unprotected`. The redelivery counter reflects MQTT DUP flags.
 * `runtime` is read by the Center health sweep: connections listed in `connections_running` are judged only by
   acquisition's own windowed evidence; `leader_since` / `started_at` reset the "no data" reference time.
 * Readers of unversioned rows must skip top-level keys that are UUIDs (MQTT counters, CT-18 — fixed in v1).
@@ -2540,6 +2574,8 @@ Readers: `collect.list_connections` (`conn_rates`, rows of the last 45 s), `tele
 
 #### 5. Broker depth (CT-20)
 
+With `FACTORIX_PROBE_DIR` configured, API listeners share a timestamped snapshot. [The broker health reader](../apps/center/src/factorix/application/health/broker_depth.py) distinguishes ready messages from unacknowledged messages and accounts for a shared physical queue only once. A failed refresh can leave a previous observation with `refresh_failed`. Queue totals are unknown for failed, unhealthy, missing or over-60-second-old evidence. Treat missing counters as unknown. Zero requires a measurement.
+
 The API process probes RabbitMQ read-only every 30 s from its health loop (`application/health/broker_depth.py`
 → `platform.broker.probe_broker_health`: passive declares + management HTTP GETs, 12 s bound, own task) and
 keeps the last answer. Shape (`null` = not measured): `{schema_version, broker_ok, live_q_depth, ingest_q_depth,
@@ -2559,7 +2595,9 @@ and by every `GET /api/v1/edges` item in acquisition mode (`broker`).
 
 #### 1. Deployment & `FactoriXDeploy` Recovery
 
-1. **Pre-deploy backup (mandatory):**
+This Release 1.0 procedure records a historical deployment path. For a current managed installation, follow the [application update contract](../harness/runbooks/ota-release.md) and verify the target, revision and schema. The PowerShell export below covers individual components. See the [backup and restore runbook](#backup-verification-restore--migration-rollback-runbook) before relying on it.
+
+1. **Pre-deploy component backup in the original procedure**
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\infrastructure\docker\backup_appliance.ps1 -BackupRoot "C:\FactoriX-Backups" -KeepCount 7
    ```
@@ -2614,115 +2652,59 @@ Run `VACUUM` on `/data/acquisition/spool.sqlite` **only during a scheduled maint
    ```powershell
    docker exec factorix-appliance python -c "import sqlite3; c=sqlite3.connect('/data/acquisition/spool.sqlite'); print(c.execute('SELECT state, COUNT(*) FROM spool GROUP BY state').fetchall())"
    ```
-2. Stop acquisition briefly (or during planned appliance maintenance window), run `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`, and verify `/health/ready` returns `ready` and live freshness recovers across all 5 protocols.
+2. Stop acquisition briefly (or during planned appliance maintenance window), run `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`, and verify `/health/ready` returns `ready`. Check for fresh readings on the active protocols for this installation. A zero PENDING count does not establish whether RAM or broker queues are empty.
 
 
 ---
 
 ### Backup, Verification, Restore & Migration Rollback Runbook
 
-> Every schema migration, cutover rehearsal, live metadata remediation, or production `CLEAR_TELEMETRY_ONLY` reset is blocked unless a verified 4-component backup AND a demonstrated restore into an isolated ephemeral stack (with real `PC03` blocked) exist first.
+Identify the source installation, release, schema revision, storage locations and required secrets before planning recovery. Separate a **component backup** from a **coordinated recovery point**. The PowerShell script takes snapshots at different times. Its completion marker alone cannot establish a safe cutover, a reversible migration or an acceptable recovery point for a destructive reset. Verify restoration and data reconciliation in an isolated environment before relying on a point for those operations.
 
----
+#### 1. Protected component backup
 
-#### 1. Protected Backup Directory Layout (Outside Git & Containers)
-
-Use [`infrastructure/docker/backup_appliance.ps1`](../infrastructure/docker/backup_appliance.ps1) (scheduled daily via Task Scheduler, keeping at least 7 backups with `SHA256SUMS.txt`):
-- `postgres-factorix.dump` — `pg_dump -Fc` full database backup. The script dumps the external `factorix-postgres` container when it runs, and otherwise dumps the **embedded** PostgreSQL inside `factorix-appliance` with `su postgres` + `/usr/lib/postgresql/17/bin/pg_dump` (database name from `POSTGRES_DB`). Both deployment modes are covered.
-- `tdengine/<db>/` — `taosdump` logical dump of every tenant and user-created TDengine database (`fx_t_*` and any additional user databases).
-- `acquisition/lkg_config.json` — Acquisition LKG snapshot.
-- `acquisition/spool_status.json` — spool row counts by state (a summary only).
-- `acquisition/spool.sqlite` — a **transaction-consistent** copy of the Edge spool taken with the SQLite online-backup API inside the appliance (never a raw copy of a live file). Restoring it replays observations that were not yet acknowledged by the broker.
-- `tls/server.crt`, `tls/server.key`, `tls/fingerprint.sha256` — the appliance TLS identity (or `tls/MISSING.txt` on an appliance that never enabled TLS). Restoring it keeps the Edge↔Center pinned fingerprint in `installation_profile` valid.
-- `SHA256SUMS.txt` — SHA256 digest of every artifact in the backup folder.
-- **`FACTORIX_DATA_KEY` (stored separately):** Keep `FACTORIX_DATA_KEY` in a separate offline secrets vault; never rotate it casually without re-encrypting `secret_store`, or older backups cannot decrypt OT connection secrets. The TLS private key belongs in the same offline vault — never in git.
-
----
-
-#### 2. Full 4-Component Host Backup (Read-Only on Running Appliance)
+Use [backup_appliance.ps1](../infrastructure/docker/backup_appliance.ps1) with a private encrypted directory outside Git and outside all source volumes. Keep the separate data key in an offline vault under the installation's access policy. The export can include the TLS private key. The script does not encrypt the directory, schedule itself or verify that the separate key can decrypt a restored secret.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\infrastructure\docker\backup_appliance.ps1 `
-  -BackupRoot "C:\FactoriX-Backups" -KeepCount 7
+.\infrastructure\docker\backup_appliance.ps1 -BackupRoot "C:\FactoriX-Backups" -KeepCount 7
 ```
 
-Container-side PostgreSQL dump (`infrastructure/docker/backup.sh` detects external `$FACTORIX_DATABASE_URL` automatically):
-```bash
-docker exec factorix-appliance /opt/factorix/infrastructure/docker/backup.sh /tmp/factorix-backup.dump
-```
+The example assumes the default Compose container names and database. Supply `-AppContainer`, `-TdContainer`, `-PgContainer`, `-PgUser` and `-PgDb` for the actual installation. The app and database containers must be running and share the same Compose project label. Set `-PgContainer ''` for embedded PostgreSQL. A missing default `factorix-postgres` name also selects embedded mode. An unavailable existing container, a missing custom name or a project mismatch fails the run. Confirm the source database explicitly when the default name could be ambiguous.
 
----
+| Export | What is checked and what to verify separately |
+| --- | --- |
+| `postgres-<PgDb>.dump` | PostgreSQL custom format. In embedded mode the script invokes PostgreSQL 17 tools as the postgres OS user, choosing `POSTGRES_DB` if set. The filename still uses `PgDb`. The script lists the archive with `pg_restore --list` and checks the copied bytes. Confirm the actual database in the marker and rehearse the restore. |
+| `tdengine/<directory>/` | The script runs `taosdump`, requires at least one returned directory, a nonempty `db.sql` and a `backup_complete.flag` in each. Compare the returned database set, schemas, coverage and counts against an independent source inventory. The presence of a completion file cannot prove every expected database was included. |
+| `acquisition/spool_status.json` and optional `acquisition/spool.sqlite` | A present spool is copied through SQLite online backup, checked with `PRAGMA integrity_check` and counted by state on the snapshot. A missing spool is reported explicitly. Check whether that absence is expected for the source. No snapshot of queued RAM is taken. |
+| Optional acquisition configuration | The first available `lkg-config.json` or `lkg_config.json` under the acquisition directory is copied with its original filename. The marker records the selection or absence. |
+| `tls/` | A present TLS directory must supply `server.crt`, `server.key` and `fingerprint.sha256`. An absent directory produces `MISSING.txt`. Verify the stored fingerprint against the installation and its peers before enabling remote links. |
 
-#### 3. Isolated Restore Verification (With Real `PC03` Blocked)
+The companion [backup.sh](../infrastructure/docker/backup.sh) is a PostgreSQL dump helper. It does not cover TDengine, the broker, acquisition or TLS.
 
-> **CRITICAL:** Before starting `factorix-test-appliance` against a restored production copy, block/null-route or disable `PC03` (`192.168.2.108`) connections on the isolated QA restore copy so QA Acquisition never polls the real factory OT host.
+#### 2. Verification, publication and retention
 
-```powershell
-# 1. Start isolated QA DB + TDengine + RabbitMQ (never touch live :5432 / :6041 / :8080)
-docker compose -p factorix-qa -f docker-compose.test.yml up -d postgres-test rabbitmq-test tdengine-test
+The script serializes runs in the same backup root. It checks native command exits, writes to `.partial-<id>`, verifies copied files where the source hash is available and builds `SHA256SUMS.txt` over the staged payload. It writes `COMPLETE.json` with the installation identifier, directory, manifest digest, database directories, configuration, spool and TLS indicators, and `coordinated_restore: false`. The final directory is published by rename. An unpublished partial directory can remain after a failure. Keep it private and exclude it from restore selection.
 
-# 2. Restore PostgreSQL dump into factorix_test
-docker cp "C:\FactoriX-Backups\factorix-<ts>\postgres-factorix.dump" factorix-qa-postgres-test-1:/tmp/restore.dump
-docker exec factorix-qa-postgres-test-1 pg_restore -U factorix_test -d factorix_test --clean --if-exists --no-owner /tmp/restore.dump
+Before restoring, verify the marker, its directory and installation, the manifest digest and every payload hash. Compare the inventory with the source. A digest kept beside the data provides a corruption check. Keep independent evidence under separate access control if you need to establish authenticity.
 
-# 3. Disable/redirect live PC03 connections on the restored QA DB before starting acquisition
-docker exec factorix-qa-postgres-test-1 psql -U factorix_test -d factorix_test -c "UPDATE connections SET status = 'PAUSED' WHERE status = 'ACTIVE';"
+Rotation runs after publication. `KeepCount` defaults to seven and must be positive. The newest export is retained. Older candidates must match the generated name, installation, directory and manifest digest. A `KEEP` marker excludes a directory from rotation. Partial, unrelated and unrecognized directories can accumulate. Monitor free space and review retention warnings separately.
 
-# 4. Restore TDengine taosdump into isolated tdengine-test
-docker cp "C:\FactoriX-Backups\factorix-<ts>\tdengine\." factorix-qa-tdengine-test-1:/tmp/td_restore
-docker exec factorix-qa-tdengine-test-1 sh -c 'for d in /tmp/td_restore/*; do [ -d "$d" ] && taosdump -i "$d"; done'
+#### 3. Isolated recovery and reconciliation
 
-# 5. Restore the spool payload and the TLS identity into the QA appliance /data volume
-docker cp "C:\FactoriX-Backups\factorix-<ts>\acquisition\spool.sqlite" factorix-qa-appliance-1:/data/acquisition/spool.sqlite
-docker cp "C:\FactoriX-Backups\factorix-<ts>\tls\." factorix-qa-appliance-1:/data/tls
-docker exec factorix-qa-appliance-1 chown -R factorix:factorix /data/acquisition/spool.sqlite /data/tls
+Use a clean target with separate storage, identity controls and a matching software and database version. Block access to live OT equipment, production peers, brokers and integration destinations before bringing up a restored process. Keep acquisition, ingestion, schedulers, replication and external outputs stopped until the restore plan authorizes each one. A paused connection row alone cannot isolate the environment.
 
-# 6. Verify row counts, immutable UUIDs (16 resources, 5 connections, 336 signals, 36 models, 7 STables, 324 subtables, 4 dashboards), and revisions
-```
+1. Establish a common cutoff for all writers and producers. Account for RAM, pending broker messages, unacknowledged deliveries, spool rows, durable inbox/outbox state and in-flight operations. If the evidence cannot establish a common point, treat the export as partial.
+2. Verify archives and target identity before writing. Restore into new isolated stores and check PostgreSQL schema, role grants, immutable IDs, tenant boundaries, revisions and alarm state. Compare TDengine schemas, timestamps, quality and event inventories with the source. Derive expected counts from this installation.
+3. Check SQLite integrity, pending rows and their tenant epochs before replay. Reconcile overlapping broker and spool events by identity and content. A lost confirmation can duplicate a delivery. Verify the data key and TLS identity without printing private material. If trust material is missing or differs, resolve trust explicitly before reconnecting.
+4. Reconcile output receipts with the destination owner. Keep ambiguous in-flight deliveries for review and suppress already confirmed sends. Never send test recovery data to production. Record the restored cutoff, gaps, duplicates, elapsed time and remaining manual decisions.
 
-Restore-specific checks (all must pass before the restored copy is considered usable):
+**Scope of the coordinated drill.** [The coordinator](../tools/recovery/coordination.py) checks a common maintenance lease and stable acknowledgements from acquisition, ingestion, scheduler, replication and output around the capture of `postgres`, `tdengine`, `rmq`, `spool` and `config_identity`. The caller must actually stop admission and establish quiescence. A lease cannot stop an independent producer.
 
-```powershell
-# TLS pinning: the restored fingerprint must equal what installation_profile pins for this node.
-docker exec factorix-qa-appliance-1 sh -c 'cat /data/tls/fingerprint.sha256'
-docker exec factorix-qa-postgres-test-1 psql -U factorix_test -d factorix_test -tAc "SELECT tls_fingerprint FROM installation_profile WHERE singleton_id = 1;"
+[The isolated test](../tests/recovery/test_coordinated_drill.py) exercises two encrypted cold recovery points, restoring the newer and then the older into clean targets. It uses PostgreSQL, TDengine, RabbitMQ, SQLite and synthetic configuration, writer, alarm and delivery fixtures. It checks event inventories, overlap, alarm state and uncertain sends. The broker component remains staged and the manifest is intentionally **partial**. Complete-archive verification must reject it. This test does not qualify full appliance recovery, automation of real writer shutdown, exactly-once external delivery or any production RPO/RTO. The component export and the drill archive have different formats.
 
-# Spool recovery: every pending observation survives and drains once the broker is reachable.
-docker exec factorix-qa-appliance-1 python -c "import sqlite3; c = sqlite3.connect('/data/acquisition/spool.sqlite'); print(c.execute('SELECT state, COUNT(*) FROM spool GROUP BY state').fetchall())"
-```
+#### 4. Historical rollback rehearsal for migration `0013`
 
-If `/data/tls` was missing from the backup (`MISSING.txt`), the restored appliance must re-pair with the Center instead of silently generating a new identity that no peer trusts.
-
----
-
-#### 4. Migration `0013` Rollback Rehearsal (On Isolated Restored Copy with Live Data)
-
-Alembic's `migrations/env.py` reads `FACTORIX_DATABASE_URL` directly and `alembic.ini` uses relative `script_location = migrations`. Always run from `apps/center` with `FACTORIX_DATABASE_URL` explicitly locked to the isolated QA PostgreSQL (`127.0.0.1:15432/factorix_test`):
-
-```powershell
-Push-Location apps/center
-$env:FACTORIX_ENVIRONMENT = "test"
-$env:FACTORIX_DATABASE_URL = "postgresql+asyncpg://factorix_test:factorix-test-ephemeral-pw@127.0.0.1:15432/factorix_test"
-$env:FACTORIX_DATA_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
-python -c "import os; print('TARGET_DB=', os.environ['FACTORIX_DATABASE_URL'])"
-
-# Verify single head & current revision
-python -m alembic heads
-python -m alembic current
-
-# 1. Rehearse downgrade across 0015 -> 0014 -> 0013 -> 0012_outbox_confirmed_index
-python -m alembic downgrade 0012_outbox_confirmed_index
-
-# 2. Verify control-plane tables remain intact and re-upgrade to head
-python -m alembic upgrade head
-
-# 3. Restore pre-downgrade backup to recover dashboard drafts, dashboard_templates, and document_json revisions lost during 0013 downgrade:
-#    Re-run pg_restore from Section 3 and verify exact counts of dashboards, dashboard_revisions, dashboard_templates, and TDengine telemetry rows.
-Pop-Location
-```
-
-> **Data Safety Note:** Downgrading past `0013_dashboard_studio` drops `dashboard_templates` and Studio columns (`draft_json`, `document_json`, etc.). In a real incident rollback, always restore the pre-upgrade PostgreSQL dump (`pg_restore`) + TDengine dump taken immediately before deployment to recover full dashboard draft/revision/template state and telemetry history.
-
+The earlier rehearsal crossed `0013_dashboard_studio` down to `0012_outbox_confirmed_index`. That downgrade removes Studio columns and templates. Reapplying schema changes cannot recover deleted drafts, revisions and templates. Restore and verify the compatible pre-change data on a clean isolated target. Do not apply this old downgrade sequence to a newer head. Review every intervening migration and its compatibility checks before planning rollback.
 
 ---
 
@@ -2850,11 +2832,11 @@ During `Revert To Zero`, the following entities are strictly protected and verif
 2. **Factory Model & Hierarchy:**
    - Enterprise, Site, Area, Line, Machine/Asset nodes and graph relations.
 3. **Data Collector Configurations:**
-   - All 5 protocol Connections (Modbus TCP, OPC UA, MQTT, HTTP, WebSocket), connection credentials, and poller jobs.
+   - All configured connections, their credentials and acquisition jobs, across the protocols in use.
 4. **Signal Catalog:**
-   - 336 active Signal definitions, unique UUIDs, source field mappings, data types, and engineering units.
+   - Signal definitions, their UUIDs, source field mappings, data types and engineering units. Compare with the pre-reset inventory.
 5. **Data Models:**
-   - 36 Data Model definitions, AST formula expressions, body definitions, and published revisions.
+   - Data Model definitions, AST formula expressions, body definitions and published revisions.
 6. **Physical Storage Schema Registry:**
    - TDengine Database, Supertable, and Subtable definitions.
    - Protected tables include `storage_designs`, `storage_design_versions`, `storage_datasets`, `storage_field_bindings`, `storage_recording_policies`, `storage_physical_registry`, `storage_dependencies` (full list: `PROTECTED_CONTROL_PLANE_TABLES` in `apps/center/src/factorix/application/reset/constants.py`).
@@ -2941,7 +2923,8 @@ kept as the historical UI verification script; the endpoints they name still exi
 
 ### FactoriX Data Dictionary — PostgreSQL Control Plane (`0008`) & TDengine Data Plane
 
-**Migration Revision:** `0008_storage_and_historian` (extends `0007_data_model_v2`)  
+This section identifies objects introduced at migration `0008_storage_and_historian` (after `0007_data_model_v2`). It is a historical schema inventory with current TDengine notes below. Determine the actual Alembic head and physical schema on the target installation.
+
 **TSDB Engine:** TDengine `3.4.3.9` Community Edition (`PRECISION 'us'`)
 
 ---
@@ -2961,7 +2944,7 @@ kept as the historical UI verification script; the endpoints they name still exi
 | `storage_dependencies` | Impact graph tracking refs across designs, signals, models, views | `id` PK, `tenant_id`, `owner_type`, `owner_id`, `target_type`, `target_id`, `target_subpath`, `kind` | **YES — 100% Preserved** |
 | `storage_operations` | Durable saga journal for Publish, Retention Purge, Telemetry Reset & PG Migration | `id` PK, `tenant_id`, `operation_type`, `target_type`, `target_id`, `actor_id`, `idempotency_key`, `status`, `step_state_json`, `error_code`, `trace_id` | Security/reset audit preserved |
 | `saved_queries` *(extended)* | Historian Saved Views & Queries | Original columns + `owner_id`, `description`, `query_spec_json`, `chart_options_json`, `is_default`, `version`, `created_at`, `updated_at` | **YES — 100% Preserved** |
-| `export_jobs` *(extended)* | Historian & Storage async export queue and artifacts | Original columns + `format`, `output_ref`, `file_name`, `byte_size`, `expires_at`, `started_at`, `completed_at`, `error_code`, `error_message`, `data_epoch` | Export files/telemetry results cleared on reset |
+| `export_jobs` *(extended)* | Historian & Storage export status and bounded artifacts | Original columns + `format`, `output_ref`, `file_name`, `byte_size`, `expires_at`, `started_at`, `completed_at`, `error_code`, `error_message`, `data_epoch` | Export files/telemetry results cleared on reset |
 | `latest_signal_state` *(extended)* | Fast latest state cache / UI hydration | Original columns + `last_acquired_at`, `last_value_changed_at`, `data_epoch`, `source_sequence`, `reason_code`, `event_uid` | **Cleared** (`NO_DATA` / `UNKNOWN` after reset) |
 | `connections.edge_id` | Made nullable (`DROP NOT NULL`) | Local FactoriX Acquisition does not require an enrolled Edge node | **Connections 100% Preserved** |
 
@@ -2969,16 +2952,19 @@ kept as the historical UI verification script; the endpoints they name still exi
 
 #### 2. TDengine Data Plane Physical Layout
 
-Each FactoriX tenant maps deterministically to its own isolated database:
-- **Database:** `fx_t_<tenant_uuid_hex>` (`PRECISION 'us'`, `CACHEMODEL 'last_row'`, `CACHESIZE 16`)
-- **System Operational History STables (Full-Fidelity Operational Tier):**
+The [TDengine adapter](../apps/center/src/factorix/platform/tdengine.py) derives a database name from the configured prefix and tenant UUID. The default name is `fx_t_<tenant_uuid_hex>`. Creation requests microsecond precision and `CACHEMODEL 'last_row'`. Cache size, retention and virtual groups depend on configuration. A create-if-absent statement does not reconfigure an existing database.
+
+- **Operational history on the normal application path**
   - `op_float64` (`val DOUBLE`), `op_int64` (`val BIGINT`), `op_bool` (`val BOOL`), `op_string` (`val NCHAR(4096)`), `op_json` (`val VARCHAR(32768)`)
   - Columns: `(ts TIMESTAMP, val <TYPE>, acquired_at TIMESTAMP, source_time TIMESTAMP, raw_quality NCHAR(16), reason_code NCHAR(64), origin NCHAR(16), unit NCHAR(32), event_uid NCHAR(64), config_rev BIGINT, data_epoch BIGINT, source_seq BIGINT, record_kind NCHAR(24))`
   - Tags: `(signal_id NCHAR(36), resource_id NCHAR(36), connection_id NCHAR(36))`
   - Subtable Name: `op_<type>_<signal_uuid_hex>`
-- **Model Snapshots STable:**
-  - `model_snapshots`: `(ts TIMESTAMP, body_text VARCHAR(48000), errors_json VARCHAR(8192), error_count INT, data_epoch BIGINT) TAGS (group_id NCHAR(36))` *(sized cleanly within TDengine's `65,531`-byte max row limit)*
-  - Subtable Name: `ms_<group_uuid_hex>`
+  - The default operational subtable still uses a single timestamp key. Distinct observations at the same timestamp can collide. The [offline operational-history pilot](../apps/center/src/factorix/platform/operational_v2.py) tests `op2_*` with a second key encoding epoch and UID. It is scoped to an offline copy with writers stopped and does not switch live installations. The replica `rep_*` layout uses its own `(ts, event_key)` contract.
+- **Model snapshots**
+  - The physical `model_snapshots` schema is `(ts TIMESTAMP, body_text VARCHAR(48000), errors_json VARCHAR(8192), error_count INT, data_epoch BIGINT) TAGS (group_id NCHAR(36))`. Child tables use `ms_<group_uuid_hex>`.
+  - The [runtime writer](../apps/center/src/factorix/modules/history_repository.py) uses smaller UTF-8 budgets. A valid JSON object of at most 47,000 bytes keeps its original body text. For an invalid or oversized body the TDengine snapshot contains `{}` and a diagnostic, `SNAPSHOT_BODY_INVALID` or `SNAPSHOT_BODY_TOO_LARGE`, with a positive error count. The reader also replaces a malformed legacy body with an empty object and a diagnostic. Neither operation changes the current model state or live body.
+  - Runtime diagnostics have a 7,800-byte budget. Excess entries are removed whole and marked `TRUNCATED`. Check `error_count` as well as the stored list. A field missing from a snapshot cannot provide a historical value. A snapshot with no field error does not prove GOOD input quality.
+  - The [PostgreSQL snapshot migrator](../apps/center/src/factorix/modules/telemetry_migrator.py) requires lossless writes. If it cannot preserve the body or its diagnostics, it stops before writing the affected snapshot batch. The checkpoint becomes `PAUSED_RETRYABLE` without advancing past the failing batch. Check the two body codes above, `SNAPSHOT_ERRORS_INVALID` and `SNAPSHOT_ERRORS_TOO_LARGE`. Preserve the original data and resolve the cause before resuming.
 - **User-Managed Dataset STables:**
   - `ds_<design_hex8>_<dataset_key>_v<ver>` compiled cleanly from `SchemaCompiler` with validated fields, mandatory metadata columns (`ts`, `acquired_at`, `source_time`, `raw_quality`, `reason_code`, `event_uid`, `data_epoch`, `record_kind`), and up to `16` metadata tags.
   - Subtable Name: `md_<dataset_hex8>_<uuid5_hex16>` (mapped explicitly in PG `storage_physical_registry`).
@@ -3090,7 +3076,7 @@ spec:
       timeAxis: acquired_at   # acquired_at | source_time
       tags:
         - key: plant
-          value: Factory-1
+          value: Assembly
       fields:
         - key: field_a
           from: $machine[RESOURCE_KEY].signal_key
@@ -3593,7 +3579,7 @@ installation) — `apps/web/src/components/shell/Sidebar.tsx`; `golden/routes.tx
 | `GET /api/v1/resources?view=all&limit=1000` | `items` (`16` active / `28` all incl. archived) | Exact UUID preservation across Factory Model & Graph |
 | `GET /api/v1/resources?view=tree&limit=1000` | tree structure | Preserved parent-child topology |
 | `GET /api/v1/graph/neighbors?resource_id=...` | `nodes`, `edges`, `truncated`, `as_of` | Preserves Knowledge Graph pan/zoom/neighbors |
-| `GET /api/v1/connector-types` | `items` | All 5 OT protocols (`modbus_tcp`, `opcua`, `mqtt`, `http`, `websocket`) |
+| `GET /api/v1/connector-types` | `items` | Compare keys and capabilities with the [shared protocol catalog](../apps/shared/src/factorix_core/protocol_catalog.py), currently twelve protocols. |
 | `GET /api/v1/connections` | `items` (`5` active) | `id`, `name`, `protocol`, `endpoint_redacted`, `edge_id`, `site_id`, `health`, `status`, `last_error`, `last_success_at`, `version`, `config_json`, `secret_configured`, `edge_name`, `signal_count`, `messages_per_min`, `interval_ms`, `protocol_key`, `config`, `active_binding_count`, `edge_health`, `effective_health` *(secrets always masked; `edge_*` adapter preserved gracefully until S17 UI migration)* |
 | `GET /api/v1/signals?limit=1000` | `items` (`336` active; `enabled=true`) | `id`, `key`, `display_name`, `data_type`, `unit`, `category`, `resource_id`, `version`, `expected_interval_ms`, `resource_code`, `resource_name`, `path_code`, `connection_id`, `connection_name`, `connection_protocol`, `connection_status`, `edge_id`, `edge_name`, `address_kind`, `address_json`, `source_ordinal`, `job_id`, `binding_enabled`, `signal_id`, `enabled`, `source` |
 | `GET /api/v1/observations/latest?signal_ids=...` | `items` | `tenant_id`, `signal_id`, `resource_id`, `observation_id`, `value_type`, `value_json`, `unit`, `quality`, `event_time`, `received_time`, `source_time`, `config_revision`, `origin`, `last_good_value_json`, `last_good_event_time`, `updated_at`, `key`, `display_name`, `expected_interval_ms`, `nullable`, `value`, `source_quality`, `freshness`, `effective_status`, `reason_code`, `evaluated_at`, `stale_after_ms`, `last_good`, `raw_quality` |
@@ -3864,13 +3850,13 @@ cùng, tổng hợp từ báo cáo nghiệm thu của hai vòng (báo cáo đầ
 | EDGE-028 | Recorded vs live stream labelling end to end — Int `test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28` | PASS |
 | EDGE-029 | Catalog deltas for connection, signal bulk, model, dashboard — Int `test_real_pg_connection_create_pause_archive_catalog_emitters_r29`, `test_real_pg_signal_bulk_and_model_catalog_emitters_r29`; Unit `test_publish_archive_delete_emit_catalog_changes` | PASS |
 | EDGE-030 | Concurrent revisions are unique/contiguous; empty journal is revision 0; holes hold the prefix — Int `test_real_pg_catalog_revision_allocator_serialises_writers_r30`, `test_real_pg_catalog_revision_zero_and_contiguous_prefix_r30` | PASS |
-| EDGE-031 | Backup contains the spool payload and the TLS identity, and dumps PostgreSQL in both modes — Script reviewed; read-only probes on the live appliance (see §7.4) | PASS (script); a full backup+restore rehearsal remains a separate operational exercise |
+| EDGE-031 | Historical script review and read-only PostgreSQL, spool and TLS probes, detailed in §7.4. See the [current backup contract](#backup-verification-restore--migration-rollback-runbook) for optional files, retention and drill scope. | PASS for the reviewed steps only. Full host recovery was outside that exercise. |
 
 Các giới hạn phạm vi đã biết, không phải lỗi:
 
 - Nhãn `Replicated live` / `Replicated recorded` không quan sát được trên một appliance chỉ đóng vai Edge
   (`replica_signals = 0`); hợp đồng dữ liệu được chứng minh bằng test tích hợp TDengine.
-- Tầng `taosdump` của `backup_appliance.ps1` mới được review, chưa diễn tập trên dữ liệu thật (sẽ dump ~5,5 GB).
+- Ở lần rà soát này, nhóm chỉ đọc phần `taosdump` trong `backup_appliance.ps1`. Bài [diễn tập trên dữ liệu tổng hợp](#3-isolated-recovery-and-reconciliation) bổ sung sau đó kiểm tra một quy trình phục hồi riêng. Kết quả này chưa xác nhận phục hồi bản sao lưu thực tế của từng hệ cài đặt.
 - Nhánh PostgreSQL nhúng của `EDGE-025` chỉ được phủ bằng unit test; appliance tham chiếu dùng PostgreSQL ngoài.
 - 299 ca nghiệm thu trong Master Plan vẫn ở trạng thái chưa xác minh và nằm ngoài phạm vi 31 phát hiện này.
 
@@ -4063,8 +4049,8 @@ flowchart TD
 >
 > * **Versions.** Production runs `tdengine/tsdb:3.4.3.9` and `rabbitmq:4.4-management-alpine`
 >   (`docker-compose.yml`), not TDengine 3.3.6.13 / RabbitMQ 4.0.
-> * **Protocols.** The acquisition runtime supports Modbus TCP, OPC UA, MQTT, WebSocket and HTTP. There are no
->   EtherNet/IP, Siemens S7 or MQTT Sparkplug B simulators or connectors in the code.
+> * **Protocols.** At the time of the retraction the runtime had Modbus TCP, OPC UA, MQTT, WebSocket and HTTP.
+>   Later additions such as EtherNet/IP Explicit and S7 Classic do not validate the old benchmark.
 > * **Broker settings.** The delivery limit is 5 (`FACTORIX_RABBITMQ_DELIVERY_LIMIT`, default in
 >   `platform/settings.py`), not 2; dead letters go to `factorix.telemetry.dlq` (via `factorix.telemetry.dlx`),
 >   not `factorix.s07.dlq.*`.
@@ -4973,7 +4959,7 @@ the live appliance was rebuilt and migrated afterwards.
 | EDGE-028 | `query_replica_history(..., mode=...)` filters recorded vs live streams; every point carries `stream_kind` and `record_kind` (`REPLICATED_RECORDED` / `REPLICATED_OPERATIONAL`), plus `quality_reason`/`is_null`. Historian passes the selected mode and the UI labels both replica kinds. |
 | EDGE-029 | Connection create/pause/resume/update/archive, Data Model create/patch/state/archive, signal bulk create/properties/action (including tombstones) and dashboard archive/unarchive/permanent delete now emit a catalog delta in the mutation transaction. |
 | EDGE-030 | Migration `0024` adds `replica_catalog_revision` (per-tenant counter), renumbers the journal contiguously and enforces `UNIQUE (tenant_id, revision)`. `record_catalog_change` allocates via `INSERT … ON CONFLICT DO UPDATE … RETURNING`; the snapshot reports `catalog_revision = 0` for an empty journal; the sender pushes only the contiguous prefix and advances `last_pushed_catalog_rev` only after a successful send; `emit_catalog_change_safely` logs the swallowed exception instead of hiding it. |
-| EDGE-031 | `backup_appliance.ps1` dumps PostgreSQL in both deployment modes (external container, or embedded via `su postgres` + `/usr/lib/postgresql/17/bin/pg_dump`), copies a transaction-consistent `spool.sqlite` (SQLite online backup), copies `/data/tls` (or `MISSING.txt`), and keeps the SHA-256 manifest and retention. The restore runbook covers TLS fingerprint pinning and spool backlog checks. |
+| EDGE-031 | The original script review covered external and embedded PostgreSQL, a SQLite snapshot and the TLS identity. The current [component backup runbook](#backup-verification-restore--migration-rollback-runbook) supersedes those mechanics. Embedded mode uses Docker's postgres OS user, optional files have explicit presence indicators and rotation checks the installation and marker. Only the isolated drill covers a staged cold broker archive. |
 
 ##### 7.2 Per-finding verification
 
@@ -4986,7 +4972,7 @@ the live appliance was rebuilt and migrated afterwards.
 | EDGE-028 | Recorded vs live stream labelling end to end | Int `test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28` | PASS |
 | EDGE-029 | Catalog deltas for connection, signal bulk, model, dashboard | Int `test_real_pg_connection_create_pause_archive_catalog_emitters_r29`, `test_real_pg_signal_bulk_and_model_catalog_emitters_r29`; Unit `test_publish_archive_delete_emit_catalog_changes` | PASS |
 | EDGE-030 | Concurrent revisions are unique/contiguous; empty journal is revision 0; holes hold the prefix | Int `test_real_pg_catalog_revision_allocator_serialises_writers_r30`, `test_real_pg_catalog_revision_zero_and_contiguous_prefix_r30` | PASS |
-| EDGE-031 | Backup contains the spool payload and the TLS identity, and dumps PostgreSQL in both modes | Script reviewed; read-only probes on the live appliance (see §7.4) | PASS (script); a full backup+restore rehearsal remains a separate operational exercise |
+| EDGE-031 | PostgreSQL backup paths, spool and TLS export at the original review revision | Script review and read-only probes in §7.4 | PASS for those stages only. This result cannot certify a common recovery point. |
 
 ##### 7.3 Suites run on the final code
 
@@ -5162,6 +5148,8 @@ OTA-enabled online releases use a channel-specific embedded public root, signed 
 A precommit rollback requires proof that a placed candidate remained fenced. A missing, open or mismatched write gate requires manual recovery. Opening Manager resumes registered Agents per installation even if another Agent cannot restart.
 
 ## Historical Beta 1.0.0 engineering baseline (branch `release/1.0.0-ota-security`)
+
+The following notes record that branch at the time of review. For later work on the five-component cold drill and its remaining limitations, see [isolated recovery and reconciliation](#3-isolated-recovery-and-reconciliation). For the current update path use the [OTA runbook](../harness/runbooks/ota-release.md).
 
 This section records the earlier implementation slices and qualification status at that engineering baseline. The current contract and runbooks above supersede its historical implementation and release-status statements.
 

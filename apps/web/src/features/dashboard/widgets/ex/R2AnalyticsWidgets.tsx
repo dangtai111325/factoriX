@@ -10,9 +10,11 @@
 import React, { useMemo } from 'react';
 import type { WidgetRendererProps } from '../../types';
 import { formatValue, isNumber, thresholdColor, type ValueMode } from '../../format';
-import { isNumericSeries, modeValue, numericPoints, stats, timeTick, VALUE_MODES } from '../data';
+import { isNumericSeries, modeValue, numericPoints, timeTick, VALUE_MODES } from '../data';
+import { displayTimeZone } from '../../../../lib/displayFormat';
+import { calendarPeriods, pivotPeriods } from '../periods';
 import { computeBoxplot, computeOHLC } from '../transforms';
-import { EChart, categoryAxisStyle, tooltipBase, valueAxisStyle, type ChartOption } from '../EChart';
+import { EChart, esc, categoryAxisStyle, tooltipBase, valueAxisStyle, type ChartOption } from '../EChart';
 import {
   BodyMessage,
   decimalsOf,
@@ -34,7 +36,7 @@ import {
 
 // ------------------------------------------------------------------------------------------ 12. Pivot table
 
-export function PivotTableWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
+export function PivotTableWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
   const reducer = optEnum(o, 'reducer', ['count', 'sum', 'min', 'max', 'avg', 'first', 'last'] as const, 'avg');
   const bucket = optEnum(o, 'bucket', ['none', 'hour', 'day', 'week', 'month'] as const, 'hour');
   const emptyCell = optEnum(o, 'empty_cell', ['blank', 'zero'] as const, 'blank');
@@ -46,73 +48,16 @@ export function PivotTableWidget({ options: o, data, theme, size, timeRange, mod
   const thresholds = useMemo(() => optThresholds(o), [o.thresholds]);
   const decimals = decimalsOf(o);
 
-  const pivot = useMemo(() => {
-    const bucketKey = (t: number) => {
-      if (bucket === 'none') return 'Total';
-      const d = new Date(t);
-      const p = (n: number) => String(n).padStart(2, '0');
-      if (bucket === 'hour') return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:00`;
-      if (bucket === 'day') return `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
-      if (bucket === 'month') return `${d.getFullYear()}-${p(d.getMonth() + 1)}`;
-      // week
-      const day = d.getDay() || 7;
-      const mon = new Date(d);
-      mon.setDate(d.getDate() - day + 1);
-      return `W ${p(mon.getDate())}/${p(mon.getMonth() + 1)}`;
-    };
-
-    const reduceVals = (vals: number[]): number | null => {
-      if (!vals.length) return null;
-      if (reducer === 'count') return vals.length;
-      if (reducer === 'sum') return vals.reduce((a, b) => a + b, 0);
-      if (reducer === 'min') return Math.min(...vals);
-      if (reducer === 'max') return Math.max(...vals);
-      if (reducer === 'first') return vals[0];
-      if (reducer === 'last') return vals[vals.length - 1];
-      return vals.reduce((a, b) => a + b, 0) / vals.length;
-    };
-
-    const colKeysSet = new Set<string>();
-    const rows = data.series.slice(0, maxCats).map((s) => {
-      const pts = numericPoints(s.history?.points);
-      const groups = new Map<string, number[]>();
-      if (pts.length) {
-        for (const pt of pts) {
-          if (pt.v === null) continue;
-          const k = bucketKey(pt.t);
-          colKeysSet.add(k);
-          const arr = groups.get(k);
-          if (arr) arr.push(pt.v);
-          else groups.set(k, [pt.v]);
-        }
-      } else if (isNumber(s.latest?.value)) {
-        const k = bucketKey(s.latest?.ts ?? timeRange.end);
-        colKeysSet.add(k);
-        groups.set(k, [s.latest!.value]);
-      }
-      const cells = new Map<string, number | null>();
-      groups.forEach((vals, k) => cells.set(k, reduceVals(vals)));
-      const allVals = Array.from(cells.values()).filter(isNumber);
-      const rowTotal = allVals.length ? (reducer === 'sum' || reducer === 'count' ? allVals.reduce((a, b) => a + b, 0) : allVals.reduce((a, b) => a + b, 0) / allVals.length) : null;
-      return { label: s.label, unit: s.unit || '', cells, rowTotal };
-    });
-
-    const cols = Array.from(colKeysSet).slice(-12);
-    if (sort === 'label_asc') rows.sort((a, b) => a.label.localeCompare(b.label));
-    else if (sort === 'label_desc') rows.sort((a, b) => b.label.localeCompare(a.label));
-    else if (sort === 'value_asc') rows.sort((a, b) => (a.rowTotal ?? Infinity) - (b.rowTotal ?? Infinity));
-    else rows.sort((a, b) => (b.rowTotal ?? -Infinity) - (a.rowTotal ?? -Infinity));
-
-    const allNums = rows.flatMap((r) => cols.map((c) => r.cells.get(c))).filter(isNumber);
-    const minV = allNums.length ? Math.min(...allNums) : 0;
-    const maxV = allNums.length ? Math.max(...allNums) : 1;
-    return { cols, rows, minV, maxV };
-  }, [data.series, bucket, reducer, maxCats, sort, timeRange.end]);
+  const pivot = useMemo(() => pivotPeriods(data.series, bucket, reducer, maxCats, sort),
+    [data.series, bucket, reducer, maxCats, sort]);
 
   if (!data.series.length) return <BodyMessage theme={theme} text="No sources" hint={mode === 'edit' ? 'Bind sources for pivot cross-tab' : null} />;
 
   return (
     <div style={{ width: size.width, height: size.height, overflow: 'auto' }}>
+      <Footnote theme={theme} height={FOOTNOTE_H} items={[
+        ...pivot.notes, displayTimeZone(), emptyCell === 'zero' ? '0* means missing · excluded from totals' : '',
+      ]} />
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, ...TABULAR }}>
         <thead>
           <tr style={{ borderBottom: `1px solid ${theme.border}`, background: theme.surface_alt }}>
@@ -120,26 +65,26 @@ export function PivotTableWidget({ options: o, data, theme, size, timeRange, mod
             {pivot.cols.map((c) => (
               <th key={c} style={{ textAlign: 'right', padding: '5px 8px', color: theme.text_muted, fontWeight: 600, whiteSpace: 'nowrap' }}>{c}</th>
             ))}
-            {showRowTotals && <th style={{ textAlign: 'right', padding: '5px 8px', color: theme.text, fontWeight: 700 }}>{reducer === 'sum' || reducer === 'count' ? 'Total' : 'Avg'}</th>}
+            {showRowTotals && <th style={{ textAlign: 'right', padding: '5px 8px', color: theme.text, fontWeight: 700 }}>{reducer.toUpperCase()} · range</th>}
           </tr>
         </thead>
         <tbody>
           {pivot.rows.map((r, idx) => (
             <tr key={idx} style={{ borderBottom: `1px solid ${theme.chart_grid}` }}>
-              <td style={{ padding: '5px 8px', fontWeight: 600, color: theme.text, whiteSpace: 'nowrap' }}>{r.label}</td>
+              <td style={{ padding: '5px 8px', fontWeight: 600, color: theme.text, whiteSpace: 'nowrap' }}>{r.label}{r.unit ? ' · ' + r.unit : ''}</td>
               {pivot.cols.map((c) => {
                 const v = r.cells.get(c) ?? null;
                 let bg: string | undefined;
                 let fg = theme.text;
-                if (v !== null && cellStyle === 'heat' && pivot.maxV > pivot.minV) {
+                if (isNumber(v) && cellStyle === 'heat' && pivot.maxV > pivot.minV) {
                   const ratio = (v - pivot.minV) / (pivot.maxV - pivot.minV);
                   bg = hexAlpha(theme.accent, 0.06 + 0.34 * ratio);
-                } else if (v !== null && cellStyle === 'threshold') {
+                } else if (isNumber(v) && cellStyle === 'threshold') {
                   fg = thresholdColor(v, thresholds, theme.text);
                 }
                 return (
                   <td key={c} style={{ textAlign: 'right', padding: '5px 8px', fontFamily: MONO, background: bg, color: fg }}>
-                    {v === null ? (emptyCell === 'zero' ? '0' : '—') : formatValue(v, { decimals })}
+                    {v === null ? (emptyCell === 'zero' ? '0*' : '—') : formatValue(v, { decimals })}
                   </td>
                 );
               })}
@@ -150,12 +95,11 @@ export function PivotTableWidget({ options: o, data, theme, size, timeRange, mod
               )}
             </tr>
           ))}
-          {showColTotals && pivot.rows.length > 1 && (
+          {showColTotals && !pivot.mixed && pivot.rows.length > 1 && (
             <tr style={{ borderTop: `2px solid ${theme.border}`, background: theme.surface_alt, fontWeight: 700 }}>
-              <td style={{ padding: '5px 8px', color: theme.text }}>Column {reducer === 'sum' || reducer === 'count' ? 'Total' : 'Avg'}</td>
-              {pivot.cols.map((c) => {
-                const vals = pivot.rows.map((r) => r.cells.get(c)).filter(isNumber);
-                const agg = vals.length ? (reducer === 'sum' || reducer === 'count' ? vals.reduce((a, b) => a + b, 0) : vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+              <td style={{ padding: '5px 8px', color: theme.text }}>Column {reducer.toUpperCase()}</td>
+              {pivot.cols.map((c, i) => {
+                const agg = pivot.totals[i];
                 return (
                   <td key={c} style={{ textAlign: 'right', padding: '5px 8px', fontFamily: MONO, color: theme.text }}>
                     {formatValue(agg, { decimals })}
@@ -251,75 +195,62 @@ export function HeatmapDistributionWidget({ options: o, data, theme, size, timeR
 
 // ------------------------------------------------------------------------------------------ 14. Calendar heatmap
 
-export function CalendarHeatmapWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
-  const agg = optEnum(o, 'aggregation', ['avg', 'min', 'max', 'sum', 'count', 'last'] as const, 'avg');
-  const rangeDays = optInt(o, 'range_days', 90, 1, 366);
+export function CalendarHeatmapWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
+  const reducer = optEnum(o, 'aggregation', ['avg', 'min', 'max', 'sum', 'count', 'last'] as const, 'avg');
+  const days = optInt(o, 'range_days', 90, 1, 366);
+  const grain = optEnum(o, 'grain', ['day', 'hour'] as const, 'day');
+  const layout = optEnum(o, 'layout', ['weeks', 'months'] as const, 'weeks');
+  const monday = o.week_start !== 'sunday';
   const showWeekdays = optBool(o, 'show_weekdays', true);
+  const showMonths = optBool(o, 'show_months', true);
   const fs = fontScale(size, theme);
   const s = data.series[0];
-
-  const built = useMemo(() => {
-    if (!s || !isNumericSeries(s)) return null;
-    const pts = numericPoints(s.history?.points).filter((p): p is { t: number; v: number; q: string | null } => p.v !== null);
-    if (!pts.length) return null;
-    const buckets = new Map<string, number[]>();
-    for (const p of pts) {
-      const d = new Date(p.t);
-      const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const arr = buckets.get(dayKey);
-      if (arr) arr.push(p.v);
-      else buckets.set(dayKey, [p.v]);
-    }
-    const items: Array<[string, number]> = [];
-    let minV = Infinity;
-    let maxV = -Infinity;
-    buckets.forEach((vals, k) => {
-      let v: number;
-      if (agg === 'min') v = Math.min(...vals);
-      else if (agg === 'max') v = Math.max(...vals);
-      else if (agg === 'sum') v = vals.reduce((a, b) => a + b, 0);
-      else if (agg === 'count') v = vals.length;
-      else if (agg === 'last') v = vals[vals.length - 1];
-      else v = vals.reduce((a, b) => a + b, 0) / vals.length;
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-      items.push([k, Number(v.toFixed(2))]);
-    });
-    const endDate = new Date(pts[pts.length - 1].t);
-    const startDate = new Date(endDate.getTime() - rangeDays * 86_400_000);
-    const fmtD = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return { items, range: [fmtD(startDate), fmtD(endDate)], minV, maxV };
-  }, [s, agg, rangeDays]);
+  const built = useMemo(() => s && calendarPeriods(s, { grain, layout, monday, days, range: timeRange, reducer }),
+    [s, grain, layout, monday, days, timeRange.start, timeRange.end, reducer]);
 
   if (!s) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind a numeric series' : null} />;
   if (!isNumericSeries(s)) return <BodyMessage theme={theme} tone="warning" text="Source must be numeric" />;
-  if (!built?.items.length) return <BodyMessage theme={theme} text="No calendar history in selected window" />;
+  if (!built?.items.length) return <BodyMessage theme={theme} text="No calendar history in selected window"
+    hint={built?.notes.join(' · ') || 'Check the range, data quality and source history'} />;
 
+  const values = built.items.map(i => i.value[2]);
+  const min = optNumOrNull(o, 'color_min') ?? Math.min(...values);
+  const max = optNumOrNull(o, 'color_max') ?? Math.max(...values);
+  if (min > max) return <BodyMessage theme={theme} text="Check color limits" hint="Color min must be below color max" />;
+  const diverging = o.palette === 'diverging';
+  const unit = reducer === 'count' ? 'samples' : s.unit;
   const option: ChartOption = {
-    tooltip: { ...tooltipBase(theme, fs) },
+    grid: { top: 10, bottom: 10, left: 8, right: 10, containLabel: true },
+    tooltip: {
+      ...tooltipBase(theme, fs),
+      formatter: ({ data }: { data: (typeof built.items)[number] }) =>
+        `<b>${esc(data.key)}</b><br/>${esc(s.label)} · ${esc(formatValue(data.value[2], { unit }))}<br/>${esc(reducer)} · n=${data.n}`,
+    },
     visualMap: {
-      min: built.minV,
-      max: Math.max(built.minV + 1e-6, built.maxV),
-      show: false,
-      inRange: { color: [hexAlpha(theme.good, 0.2), theme.good, theme.warning, theme.bad] },
+      min, max: min === max ? max + Math.max(1e-6, Math.abs(max) * 1e-6) : max,
+      dimension: 2, show: false,
+      inRange: { color: diverging ? ['#2563EB', '#E2E8F0', '#DC2626'] : ['#DBEAFE', theme.accent, '#1E3A8A'] },
+      outOfRange: { color: theme.text_muted },
     },
-    calendar: {
-      top: 26,
-      left: 34,
-      right: 12,
-      bottom: 12,
-      range: built.range,
-      cellSize: ['auto', 14],
-      splitLine: { lineStyle: { color: theme.border, width: 1 } },
-      itemStyle: { borderWidth: 1, borderColor: theme.border, color: theme.surface_alt },
-      dayLabel: { show: showWeekdays, color: theme.text_muted, fontSize: 10 },
-      monthLabel: { color: theme.text_muted, fontSize: 10 },
-      yearLabel: { show: false },
+    xAxis: {
+      type: 'category', data: built.x, ...categoryAxisStyle(theme, fs),
+      axisLabel: { color: theme.text_muted, fontSize: 10, hideOverlap: true, show: showMonths || grain === 'hour',
+        formatter: (v: string) => grain === 'hour' && !showMonths ? v.slice(8) : v },
     },
-    series: [{ type: 'heatmap', coordinateSystem: 'calendar', data: built.items }],
+    yAxis: {
+      type: 'category', inverse: true, data: built.y, ...categoryAxisStyle(theme, fs),
+      axisLabel: { color: theme.text_muted, fontSize: 10, hideOverlap: true,
+        show: grain === 'hour' || layout === 'months' || showWeekdays },
+    },
+    series: [{ type: 'heatmap', data: built.items, itemStyle: { borderWidth: 1, borderColor: theme.border } }],
   };
-
-  return <EChart option={option} width={size.width} height={size.height} theme={theme} ariaLabel="Calendar heatmap" />;
+  return <>
+    <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme} ariaLabel="Calendar heatmap" />
+    <Footnote theme={theme} height={FOOTNOTE_H} items={[
+      displayTimeZone(), `${reducer} per ${grain}`, ...built.notes,
+      `Scale ${formatValue(min)} to ${formatValue(max, { unit })}`, 'Empty cells have no measurement',
+    ]} />
+  </>;
 }
 
 // ------------------------------------------------------------------------------------------ 15. Box plot

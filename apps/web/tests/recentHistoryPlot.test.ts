@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyPlotPoints, historyRange } from '../src/features/dataSources/recentHistoryPlot';
+import { historyPlotLayers, historyPlotPoints, historyRange } from '../src/features/dataSources/recentHistoryPlot';
 import type { HistorianSeriesPoint } from '../src/lib/storagePhysicalApi';
 
 const point = (patch: Partial<HistorianSeriesPoint>): HistorianSeriesPoint => ({
@@ -31,4 +31,18 @@ test('history caption remains compact without collapsing narrow ranges', () => {
   assert.equal(historyRange(113.73833262, 115.3966659), '113.738 – 115.397');
   assert.equal(historyRange(1.0000001, 1.0000002), '1.0000001 – 1.0000002');
   assert.equal(historyRange(0, 0), '0');
+});
+
+test('missing quality has its own trace without claiming GOOD or splicing through bad readings', () => {
+  const points = historyPlotPoints([
+    point({ value: 0 }), point({ value: 2, quality: null }), point({ value: 3, quality: null }),
+    point({ value: 999, quality: 'BAD' }), point({ value: 4, quality: null }), point({ value: 5 }),
+  ].map((p, i) => ({ ...p, ts: new Date(i * 1000).toISOString() })));
+  const layers = historyPlotLayers(points, null)!;
+  assert.equal(layers.main.dots.length, 2);
+  assert.equal(layers.unknown.dots.length, 3);
+  assert.equal(layers.unknown.path.match(/M/g)?.length, 2);
+  assert.equal(layers.main.path.includes('L'), false);
+  assert.deepEqual([layers.min, layers.max], [0, 5]);
+  assert.equal(historyPlotLayers([], null), null);
 });

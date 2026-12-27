@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from factorix.transport.http.guards import require_machine_peer
 from factorix.application.fleet import (
     create_pairing_code,
     get_machine_identity,
@@ -17,7 +18,6 @@ from factorix.application.fleet import (
     handle_pair_request,
     parse_host_port,
     probe_edge,
-    require_machine_peer,
     resolve_and_check_target,
     revoke_fleet_edge,
     set_test_requester,

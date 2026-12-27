@@ -1,3 +1,4 @@
+import { displayNumber, displayTimestamp, displayTimeZone, fromDisplayInput, offsetLabel } from '../../lib/displayFormat';
 /**
  * Historian page model: series tokens, URL/view state, time ranges, point normalisation, statistics,
  * quality segments and value formatting. Pure functions only (no React), so the page and the chart
@@ -351,48 +352,24 @@ export function rangeLabel(r: RangeState): string {
 
 // ------------------------------------------------------------------ time formatting (one time zone everywhere)
 
-export const TIME_ZONE = (() => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
-  } catch {
-    return 'local time';
-  }
-})();
-
-export function utcOffsetLabel(at = Date.now()): string {
-  const off = -new Date(at).getTimezoneOffset();
-  const sign = off >= 0 ? '+' : '-';
-  const a = Math.abs(off);
-  return `UTC${sign}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
+export const utcOffsetLabel = offsetLabel;
+export function timeZoneLabel(at = Date.now()) {
+  return displayTimeZone() + ' (' + offsetLabel(at) + ')';
 }
 
-export const TZ_LABEL = `${TIME_ZONE} (${utcOffsetLabel()})`;
-
-const pad = (n: number, w = 2) => String(n).padStart(w, '0');
-
 export function formatDateTime(ms: number, withMs = false): string {
-  const d = new Date(ms);
-  const base = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  return withMs ? `${base}.${pad(d.getMilliseconds(), 3)}` : base;
+  return displayTimestamp(ms, withMs);
 }
 
 export function formatClock(ms: number, withMs = false): string {
-  const d = new Date(ms);
-  const base = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  return withMs ? `${base}.${pad(d.getMilliseconds(), 3)}` : base;
+  return displayTimestamp(ms, withMs).split(' ')[1] || '—';
 }
 
-/** For `<input type="datetime-local">` (local time, seconds). */
 export function toLocalInput(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return displayTimestamp(ms, false).replace(' ', 'T');
 }
 
-export function fromLocalInput(v: string): number | null {
-  if (!v) return null;
-  const t = new Date(v).getTime(); // datetime-local without zone = local time
-  return Number.isFinite(t) ? t : null;
-}
+export const fromLocalInput = fromDisplayInput;
 
 export function formatDuration(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return '—';
@@ -421,7 +398,8 @@ export function formatNumber(v: number, digits = 4): string {
   if (!Number.isFinite(v)) return String(v);
   const a = Math.abs(v);
   const maxFrac = a >= 1000 ? 1 : a >= 100 ? 2 : a >= 1 ? 3 : digits;
-  return v.toLocaleString(undefined, { maximumFractionDigits: maxFrac });
+  if (v !== 0 && a < 10 ** -maxFrac) return displayNumber(v, { maximumSignificantDigits: digits });
+  return displayNumber(v, { maximumFractionDigits: maxFrac });
 }
 
 export function formatValue(v: unknown, unit?: string | null): string {
@@ -440,9 +418,14 @@ export function formatValue(v: unknown, unit?: string | null): string {
 
 export interface Pt {
   t: number;
+  /** End of a compacted state run. Never hold it across a gap. */
+  stateEndMs?: number;
   /** Numeric value used for drawing (null = gap / non-numeric). */
   v: number | null;
   raw: unknown;
+  first?: unknown;
+  last?: unknown;
+  lastTs?: number | null;
   q: string; // upper-case quality, '' when the storage has none
   min?: number | null;
   max?: number | null;
@@ -473,6 +456,9 @@ export interface Series {
   discrete: boolean;
   integer: boolean;
   status: HistorianSeriesResult['status'] | 'LOADING';
+  integerPrecisionLimited?: boolean;
+  requestedMode?: string;
+  effectiveMode?: string | null;
   fidelity: string;
   total: number;
   downsampled: boolean;
@@ -541,23 +527,32 @@ export function provenanceSummary(s: Pick<Series, 'provenance' | 'readOnly' | 'f
 function toNumber(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v === 'boolean') return v ? 1 : 0;
-  if (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))) return Number(v);
+  if (typeof v === 'string' && v.trim() !== '') {
+    const parsed = Number(v);
+    if (!Number.isFinite(parsed) || (Number.isInteger(parsed) && !Number.isSafeInteger(parsed))) return null;
+    return parsed;
+  }
   return null;
 }
 
 export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallbackLabel: string, compare = false): Series {
   const valueType = String(sr.value_type || '');
   const discrete = isDiscreteType(valueType);
+  const integerPrecisionLimited = !!sr.integer_precision_limited || (isIntegerType(valueType) &&
+    sr.points.some((p) => typeof p.value === 'string' && /^-?[0-9]+$/.test(p.value) && !Number.isSafeInteger(Number(p.value))));
   const points: Pt[] = (sr.points || [])
     .map((p) => {
       const t = Date.parse(p.ts);
       return {
         t,
-        v: discrete ? null : toNumber(p.value),
+        v: discrete || integerPrecisionLimited ? null : toNumber(p.value),
         raw: p.value,
+        first: p.first,
+        last: p.last,
+        lastTs: p.last_ts && Number.isFinite(Date.parse(p.last_ts)) ? Date.parse(p.last_ts) : null,
         q: String(p.quality || '').toUpperCase(),
-        min: p.min ?? null,
-        max: p.max ?? null,
+        min: integerPrecisionLimited ? null : toNumber(p.min),
+        max: integerPrecisionLimited ? null : toNumber(p.max),
         count: p.count,
         kind: String(p.record_kind || ''),
         streamKind: p.stream_kind ?? null,
@@ -588,12 +583,22 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
     discrete,
     integer: isIntegerType(valueType),
     status: sr.status,
+    integerPrecisionLimited,
+    requestedMode: sr.requested_mode,
+    effectiveMode: sr.effective_mode,
     fidelity: sr.fidelity,
     total: sr.total ?? points.length,
     downsampled: !!sr.downsampled,
     bucketMs: sr.bucket_ms ?? null,
     truncated: !!sr.truncated,
-    notes: (sr.coverage_notes || []).map(plainNote),
+    notes: [
+      ...(sr.coverage_notes || []).map(plainNote),
+      ...(integerPrecisionLimited ? ['Numeric charts and statistics are hidden for large integers. See Records for exact values.'] : []),
+      ...(sr.fidelity === 'model_snapshots' && points.some((p) => !p.q)
+        ? ['Dashed model readings have no recorded quality. They are excluded from the GOOD average.'] : []),
+      ...(sr.effective_mode === 'recorded' && sr.requested_mode !== 'recorded'
+        ? ['This source uses Stored rows. Exports contain recorded values only.'] : []),
+    ],
     points,
     serverStats: sr.stats || null,
     // Compare-period segments keep their original timestamps (only points are shifted): not drawn.
@@ -658,7 +663,7 @@ export function findGaps(s: Series, startMs: number, endMs: number): Gap[] {
   return s.segments.filter((g) => g.q === 'GAP' && g.endMs > startMs && g.startMs < endMs).map((g) => ({ startMs: g.startMs, endMs: g.endMs }));
 }
 
-function normQ(q: string): QualitySeg['q'] {
+export function normQ(q: string): QualitySeg['q'] {
   if (q === 'GOOD') return 'GOOD';
   if (q === 'UNCERTAIN' || q === 'WARN' || q === 'WARNING' || q === 'DELAYED') return 'UNCERTAIN';
   if (q === 'STALE' || q === 'PAUSED' || q === 'NO_DATA') return 'STALE';
@@ -690,6 +695,8 @@ export function qualitySegments(s: Series, startMs: number, endMs: number): Qual
 export interface SeriesStats {
   count: number; // rows (or underlying rows when aggregated)
   shown: number; // points drawn
+  verifiedAvg: number | null;
+  verifiedCount: number | null;
   min: number | null;
   max: number | null;
   avg: number | null;
@@ -697,6 +704,7 @@ export interface SeriesStats {
   last: unknown;
   lastTs: number | null;
   goodPct: number | null;
+  qualityRows: number | null;
   gaps: number | null;
   longestGapMs: number | null;
   coveragePct: number | null;
@@ -706,8 +714,17 @@ export interface SeriesStats {
   distinct: number | null;
 }
 
+export function missingHistoryMetric(s: Series, st: SeriesStats, metric: 'quality' | 'time'): string {
+  if (isLatestOnlySeries(s)) return 'Latest only';
+  if (s.truncated) return 'Partial results';
+  if (!st.shown) return 'No readings';
+  if (s.downsampled) return 'Aggregated';
+  if (metric === 'quality') return 'No quality data';
+  return st.gapThresholdMs == null ? 'No gap estimate' : 'Not measured';
+}
+
 export function computeStats(s: Series, _mode: HistorianMode, startMs: number, endMs: number): SeriesStats {
-  const pts = s.points.filter((p) => p.t >= startMs - 1 && p.t <= endMs + 1);
+  const pts = s.points.filter((p) => p.t >= startMs && p.t < endMs);
   const inWindow = pts.length === s.points.length;
   const nums = pts.filter((p) => p.v != null) as (Pt & { v: number })[];
   let min: number | null = null;
@@ -731,8 +748,11 @@ export function computeStats(s: Series, _mode: HistorianMode, startMs: number, e
       avg = sum / nums.length;
     }
   }
+  const verified = nums.filter((p) => p.q === 'GOOD' && typeof p.raw === 'number');
   const withQ = pts.filter((p) => p.q);
-  const goodPct = withQ.length && !s.downsampled ? (withQ.filter((p) => p.q === 'GOOD').length / withQ.length) * 100 : s.serverStats?.good_pct ?? null;
+  const goodPct = !s.downsampled
+    ? (withQ.length ? (withQ.filter((p) => p.q === 'GOOD').length / withQ.length) * 100 : null)
+    : (inWindow && !s.truncated && !s.compare ? s.serverStats?.good_pct ?? null : null);
   // Gaps and coverage are the server's (computed over the queried window); while a zoom waits for its answer
   // they do not describe the visible window, so they are not shown.
   // A snapshot-only mirror has no history obligation. A partial page cannot establish coverage.
@@ -748,17 +768,22 @@ export function computeStats(s: Series, _mode: HistorianMode, startMs: number, e
     distinct = new Set(vals).size;
     changes = vals.reduce((a, v, i) => a + (i > 0 && v !== vals[i - 1] ? 1 : 0), 0);
   }
-  const count = s.downsampled ? pts.reduce((a, p) => a + (p.count || 0), 0) || s.total : inWindow ? s.total || pts.length : pts.length;
+  const count = s.downsampled ? pts.reduce((a, p) => a + (p.count ?? 0), 0) : inWindow ? s.total || pts.length : pts.length;
+  const tail = pts[pts.length - 1];
+  const lastInRange = s.compare || tail?.lastTs == null || (tail.lastTs >= startMs && tail.lastTs < endMs);
   return {
     count,
     shown: pts.length,
+    verifiedAvg: !s.downsampled && verified.length ? verified.reduce((sum, p) => sum + p.v, 0) / verified.length : null,
+    verifiedCount: s.downsampled || s.integerPrecisionLimited ? null : verified.length,
     min: min === Infinity ? null : min,
     max: max === -Infinity ? null : max,
     avg,
-    first: pts.length ? pts[0].raw : null,
-    last: pts.length ? pts[pts.length - 1].raw : null,
-    lastTs: pts.length ? pts[pts.length - 1].t : null,
+    first: s.downsampled ? pts[0]?.first ?? null : pts[0]?.raw ?? null,
+    last: !lastInRange ? null : s.downsampled ? tail?.last ?? null : tail?.raw ?? null,
+    lastTs: !lastInRange ? null : s.downsampled ? tail?.lastTs ?? null : tail?.t ?? null,
     goodPct,
+    qualityRows: s.downsampled ? null : withQ.length,
     gaps,
     longestGapMs: longest,
     coveragePct: coverage,
@@ -781,7 +806,7 @@ export function valueAt(s: Series, t: number, step: boolean): Pt | null {
     if (pts[mid].t <= t) lo = mid;
     else hi = mid - 1;
   }
-  if (step) return pts[lo];
+  if (step) return pts[lo].stateEndMs != null && t >= pts[lo].stateEndMs! ? null : pts[lo];
   const next = pts[lo + 1];
   return next && next.t - t < t - pts[lo].t ? next : pts[lo];
 }

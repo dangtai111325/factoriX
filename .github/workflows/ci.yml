@@ -14,8 +14,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          python -m pip install -r infrastructure/docker/requirements.txt
-          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/appliance-linux-amd64.lock
           python -m pip install pytest pytest-asyncio
       - name: Verify single Alembic head
         working-directory: apps/center
@@ -44,6 +43,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+      - name: Check Manager operation responses
+        run: node --experimental-default-type=module --test tests/installation/manager-operations.test.mjs
       - name: Install & type check & build web
         working-directory: apps/web
         run: |
@@ -63,8 +64,7 @@ jobs:
           python-version: "3.12"
       - name: Install Python test and release dependencies
         run: |
-          python -m pip install -r infrastructure/docker/requirements.txt
-          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/appliance-linux-amd64.lock
           python -m pip install -r tools/release/requirements-release.txt
           python -m pip install pytest pytest-asyncio
       - name: Run release, distribution and installation contracts
@@ -75,6 +75,26 @@ jobs:
           PYTHONPATH: ".:apps/center/src:apps/acquisition/src:apps/shared/src"
         run: |
           python -m pytest tests/release tests/distribution tests/installation -q -p no:cacheprovider
+      - name: Verify recovery guards, archive round trips and isolated inbox accounting
+        run: |
+          docker pull postgres:17-alpine
+          python -m pytest tests/recovery/test_*_unit.py tests/recovery/test_docker_integration.py tests/diagnostics/test_inbox_archive.py -q -rs --junitxml=/tmp/fx-recovery.xml
+          python -c 'import xml.etree.ElementTree as ET, sys; r=ET.parse("/tmp/fx-recovery.xml"); sys.exit(not r.findall(".//testcase") or bool(r.findall(".//skipped")))'
+          python -B tests/diagnostics/test_replication_storage.py
+      - name: Exercise both listeners and worker exit codes at the appliance path
+        run: |
+          entry_packages=$(mktemp -d)
+          python -m pip install --target "$entry_packages" pytest
+          log=$(mktemp)
+          set -euo pipefail
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e PYTHONPATH=/packages \
+            -v "$PWD:/opt/factorix:ro" -v "$entry_packages:/packages:ro" \
+            -w /opt/factorix python:3.12-slim-bookworm \
+            python -B -m pytest -q -p no:cacheprovider tests/installation/test_entrypoint_shutdown.py \
+            -rs | tee "$log"
+          grep -Eq '[0-9]+ passed' "$log"
+          ! grep -Eq '[0-9]+ skipped' "$log" || exit 1
       - name: Run Harness tests
         run: python -B -m unittest discover -s harness/tests -p 'test_*.py' -v
 
@@ -106,6 +126,10 @@ jobs:
         run: |
           python -m pip install -r tools/release/requirements-release.txt pytest
           python -m pytest tests/release/test_release_windows_channel_init.py tests/release/test_release_windows_channel_operations.py tests/release/test_release_windows_key_acl.py -q -p no:cacheprovider
+
+      - name: Check backup failures and rotation with isolated Docker fixtures
+        shell: pwsh
+        run: ./tests/recovery/backup_appliance.tests.ps1
 
   installer-launchers:
     runs-on: ubuntu-latest
@@ -184,8 +208,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          python -m pip install -r infrastructure/docker/requirements.txt
-          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/appliance-linux-amd64.lock
           python -m pip install aio-pika taos-ws-py pyyaml pytest pytest-asyncio
       - name: Run Postgres migrations & downgrade round-trip
         env:

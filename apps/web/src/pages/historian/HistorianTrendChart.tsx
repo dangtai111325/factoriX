@@ -1,3 +1,4 @@
+import { displayLocale, displayParts, fromDisplayInput, offsetLabel, offsetMs } from '../../lib/displayFormat';
 /**
  * Historian trend chart (plain SVG, like the other charts of the app — no chart library).
  *
@@ -21,7 +22,7 @@ import {
   Pt,
   qualitySegments,
   Series,
-  TZ_LABEL,
+  timeZoneLabel,
   valueAt,
 } from './historianModel';
 
@@ -92,33 +93,32 @@ function timeTicks(start: number, end: number, width: number): { ticks: number[]
   const ticks: number[] = [];
   const months = MONTH_STEPS.get(step);
   if (months) {
-    // Calendar months (local time): ticks on the 1st, every `months` months.
-    const d = new Date(start);
-    d.setDate(1);
-    d.setHours(0, 0, 0, 0);
-    if (d.getTime() < start) d.setMonth(d.getMonth() + 1);
-    while (d.getMonth() % months !== 0) d.setMonth(d.getMonth() + 1);
-    for (let guard = 0; d.getTime() <= end && guard < 400; guard++) {
-      ticks.push(d.getTime());
-      d.setMonth(d.getMonth() + months);
+    const local = displayParts(start);
+    if (!local) return { ticks, step };
+    const d = new Date(Date.UTC(local.year, local.month - 1, 1));
+    for (let guard = 0; d.getTime() <= end + 86400000 && guard < 400; guard++) {
+      if (d.getUTCMonth() % months === 0) {
+        const t = fromDisplayInput(d.toISOString().slice(0, 19));
+        if (t !== null && t >= start && t <= end) ticks.push(t);
+      }
+      d.setUTCMonth(d.getUTCMonth() + 1);
     }
     return { ticks, step };
   }
-  const tzOff = new Date(start).getTimezoneOffset() * 60000;
+  const tzOff = -offsetMs(start);
   const first = Math.ceil((start - tzOff) / step) * step + tzOff;
   for (let t = first; t <= end && ticks.length < 400; t += step) ticks.push(t);
   return { ticks, step };
 }
 
 function tickLabel(t: number, step: number, span: number): string {
-  const d = new Date(t);
-  const md = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  if (MONTH_STEPS.has(step)) return step >= 365 * DAY * 1000 ? String(d.getFullYear()) : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  if (step >= 86400e3) return span > 300 * DAY * 1000 ? `${d.getFullYear()}-${md}` : md;
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  const clock = step < 60e3 ? `${hm}:${String(d.getSeconds()).padStart(2, '0')}` : hm;
-  if (span > 86400e3 || (d.getHours() === 0 && d.getMinutes() === 0 && step >= 3600e3)) return `${md} ${hm}`;
-  return clock;
+  const stamp = formatDateTime(t);
+  const md = stamp.slice(5, 10);
+  if (MONTH_STEPS.has(step)) return stamp.slice(0, step >= 365 * DAY * 1000 ? 4 : 7);
+  if (step >= 86400e3) return span > 300 * DAY * 1000 ? stamp.slice(0, 10) : md;
+  const hm = stamp.slice(11, 16);
+  if (span > 86400e3 || (hm === '00:00' && step >= 3600e3)) return md + ' ' + hm;
+  return step < 60e3 ? stamp.slice(11, 19) : hm;
 }
 
 interface Axis {
@@ -258,10 +258,11 @@ export const HistorianTrendChart: React.FC<Props> = ({
 
   const xt = timeTicks(startMs, endMs, plotW);
 
-  const stepFor = (s: Series) => mode !== 'operational' || s.integer || s.token.startsWith('mod:') || s.token.startsWith('subtable:');
+  const stepFor = (s: Series) => s.fidelity !== 'model_snapshots' &&
+    (mode !== 'operational' || s.integer || s.token.startsWith('mod:') || s.token.startsWith('subtable:'));
 
   /** Path for one numeric series; breaks at nulls and gaps. */
-  const linePath = (lane: Lane, s: Series): { d: string; band: string; dots: [number, number][] } => {
+  const linePath = (lane: Lane, s: Series, unverified = false): { d: string; band: string; dots: [number, number][] } => {
     const ax = lane.axisOf.get(s.token);
     if (!ax) return { d: '', band: '', dots: [] };
     const step = stepFor(s);
@@ -283,7 +284,8 @@ export const HistorianTrendChart: React.FC<Props> = ({
     const pts = s.points;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
-      if (p.v == null) {
+      const snapshot = s.fidelity === 'model_snapshots';
+      if (p.v == null || (snapshot && (unverified ? !!p.q : p.q !== 'GOOD'))) {
         open = false;
         closeBand();
         continue;
@@ -300,7 +302,7 @@ export const HistorianTrendChart: React.FC<Props> = ({
         bandTop.push(`${px.toFixed(1)},${yOf(lane, ax, p.max).toFixed(1)}`);
         bandBot.unshift(`${px.toFixed(1)},${yOf(lane, ax, p.min).toFixed(1)}`);
       }
-      if (mode === 'recorded' && pts.length <= 600) dots.push([px, py]);
+      if ((mode === 'recorded' || snapshot) && pts.length <= 600) dots.push([px, py]);
       const next = pts[i + 1];
       if ((!s.compare && gapStarts.has(p.t)) || (bucketGap != null && next && next.t - p.t > bucketGap)) {
         // the source went silent after this row: never bridge the gap (line nor envelope)
@@ -378,7 +380,7 @@ export const HistorianTrendChart: React.FC<Props> = ({
       : [];
 
   const tipLeft = hoverX != null ? (hoverX > width - 300 ? Math.max(4, hoverX - 290) : hoverX + 14) : 0;
-  const svgLabel = `Trend of ${series.length} series from ${formatDateTime(startMs)} to ${formatDateTime(endMs)} (${TZ_LABEL}).${tableHint ? ' Use the Records tab for the values as a table.' : ''}`;
+  const svgLabel = `Trend of ${series.length} series from ${formatDateTime(startMs)} to ${formatDateTime(endMs)} (${timeZoneLabel()}).${tableHint ? ' Use the Records tab for the values as a table.' : ''}`;
 
   return (
     <div ref={wrapRef} className="relative w-full select-none" onPointerLeave={() => setHoverX(null)}>
@@ -439,13 +441,18 @@ export const HistorianTrendChart: React.FC<Props> = ({
                   {compareSeries
                     .filter((c) => lane.axisOf.has(c.token))
                     .map((c) => {
-                      const { d } = linePath(lane, c);
+                      const { d } = linePath(lane, c, c.fidelity === 'model_snapshots' && c.points.some((p) => !p.q));
                       return d ? <path key={`cmp-${c.token}`} d={d} fill="none" stroke={c.color} strokeWidth={1.4} strokeDasharray="5 4" strokeOpacity={0.55} /> : null;
                     })}
                   {lane.series.map((s) => {
                     const { d, band, dots } = linePath(lane, s);
+                    const unknown = s.fidelity === 'model_snapshots' ? linePath(lane, s, true) : null;
                     return (
                       <g key={s.token}>
+                        {unknown?.d && <path d={unknown.d} fill="none" stroke={s.color} strokeWidth={1.8} strokeDasharray="3 4"><title>Unverified snapshots</title></path>}
+                        {unknown?.dots.map(([cx, cy], i) => (
+                          <circle key={'unknown-' + i} cx={cx} cy={cy} r={1.6} fill={s.color}><title>Unverified</title></circle>
+                        ))}
                         {band && <path d={band} fill={s.color} fillOpacity={0.12} stroke="none" />}
                         {d && <path d={d} fill="none" stroke={s.color} strokeWidth={1.8} strokeLinejoin="round" />}
                         {dots.map(([cx, cy], i) => (
@@ -466,9 +473,14 @@ export const HistorianTrendChart: React.FC<Props> = ({
                 return (
                   <g key={s.token}>
                     <rect x={padLeft} y={lane.top} width={plotW} height={lane.height} fill="#F8FAFC" stroke="#E3EAF3" />
+                    {s.truncated && pts.length > 0 && pts[0].t > startMs && (
+                      <rect x={padLeft} y={lane.top} width={Math.max(0, x(pts[0].t) - padLeft)} height={lane.height} fill="#FEF3C7">
+                        <title>Earlier states not loaded</title>
+                      </rect>
+                    )}
                     {pts.map((p, i) => {
                       const a = Math.max(padLeft, x(p.t));
-                      const nextT = i + 1 < pts.length ? pts[i + 1].t : endMs;
+                      const nextT = p.stateEndMs ?? (i + 1 < pts.length ? pts[i + 1].t : endMs);
                       const b = Math.min(padLeft + plotW, x(nextT));
                       if (b <= a) return null;
                       const text = p.raw === null || p.raw === undefined ? '—' : typeof p.raw === 'object' ? JSON.stringify(p.raw) : String(p.raw);
@@ -484,12 +496,17 @@ export const HistorianTrendChart: React.FC<Props> = ({
                         </g>
                       );
                     })}
+                    {/* Keep subpixel pulses discoverable at wide ranges. Zoom to read their real duration. */}
+                    {pts.map((p, i) => p.stateEndMs != null && x(p.stateEndMs) - x(p.t) < 1 ? (
+                      <line key={'pulse-' + i} x1={x(p.t)} x2={x(p.t)} y1={lane.top + 1} y2={lane.top + lane.height - 1}
+                        stroke={s.color} strokeWidth={1}><title>{String(p.raw) + ' · ' + (p.stateEndMs - p.t) + ' ms'}</title></line>
+                    ) : null)}
                     <rect x={padLeft - 4} y={lane.top} width={3} height={lane.height} fill={s.color} />
                     <text x={padLeft - 8} y={lane.top + lane.height / 2 + 4} textAnchor="end" fontSize={10} fill="#657794">
                       {narrow ? '' : 'text'}
                     </text>
                     <text x={padLeft} y={lane.top - 3} fontSize={10} fill="#657794">
-                      {`${s.label}${busy ? ` · ${distinct.toLocaleString()} different values (hover or see Records)` : ''}`}
+                      {`${s.label}${busy ? ` · ${distinct.toLocaleString(displayLocale())} different values (hover or see Records)` : ''}`}
                     </text>
                   </g>
                 );
@@ -586,7 +603,7 @@ export const HistorianTrendChart: React.FC<Props> = ({
           style={{ left: tipLeft, top: Math.max(4, Math.min(hoverY - 20, height - 40 - tooltipRows.length * 30)) }}
         >
           <div className="font-semibold text-[#111B37] tabular-nums mb-1">
-            {formatDateTime(hoverT, span < 120e3)} <span className="font-normal text-[#94A3B8]">{TZ_LABEL.split(' ')[1] || ''}</span>
+            {formatDateTime(hoverT, span < 120e3)} <span className="font-normal text-[#94A3B8]">{offsetLabel(hoverT)}</span>
           </div>
           <ul className="space-y-1">
             {tooltipRows.map(({ s, p, cp }) => (
@@ -598,6 +615,7 @@ export const HistorianTrendChart: React.FC<Props> = ({
                 </div>
                 {(p || cp) && (
                   <div className="pl-3.5 flex flex-wrap gap-x-2 text-[10px] text-[#657794]">
+                    {p && !p.q && s.fidelity === 'model_snapshots' && <span className="text-amber-800">Unverified</span>}
                     {p && p.q && (
                       <span style={{ color: QUALITY_COLORS[p.q] && p.q !== 'GOOD' ? (p.q === 'STALE' ? '#64748B' : QUALITY_COLORS[p.q]) : '#0A9855' }}>{QUALITY_NAMES[p.q] || p.q}</span>
                     )}

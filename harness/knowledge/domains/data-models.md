@@ -64,3 +64,5 @@ The default list and the live preview grid use the same paginated summaries and 
 ## Archive a paused model
 
 Only an Administrator can retire a single paused, locally owned model via `POST /api/v1/data-models/{model_id}/archive` with its current positive integer version. Check live references, publications, pending work and the [catalog integration tests](../../../apps/center/tests/integration/test_model_catalog_acceptance.py). A successful archive clears the active latest state and emits a tombstone. Existing retention rules apply to the archived object and its dependent records. Permanent deletion remains a separate capability and operation. The UI exposes no archive undo.
+
+For strict summaries, check [the unit resolver](../../../apps/center/src/factorix/modules/model_field_units.py) against the current schema revision. Review [the model guide](../../../wiki/data-models.md) for the optional multi-origin profile, schema preview and safe copying. Test both generated and explicit fields and replica metadata.

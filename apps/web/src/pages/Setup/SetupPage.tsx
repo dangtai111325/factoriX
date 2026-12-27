@@ -409,7 +409,7 @@ export const SetupPage: React.FC = () => {
               label="Installation name"
               value={displayName}
               onChange={setDisplayName}
-              placeholder={role === 'CENTER' ? 'e.g. HQ Enterprise Center' : 'e.g. Site 1 Edge'}
+              placeholder={role === 'CENTER' ? 'e.g. HQ Enterprise Center' : 'e.g. Production Edge'}
               error={errors.displayName}
               icon={Building2}
               autoFocus

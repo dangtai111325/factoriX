@@ -509,7 +509,7 @@ export const BulkSubtablesWizard: React.FC = () => {
             <label className="block text-[12px] font-semibold text-[#334568]">Name prefix
               <input value={prefix} onChange={(e) => setPrefix(slug(e.target.value))} className="mt-1 w-full h-9 px-2 rounded-lg border border-[#D4DFEC] text-[13px] font-mono focus:outline-none focus:border-blue-500" />
             </label>
-            <p className="text-[11px] text-[#657794]">Name = <span className="font-mono">{atomic ? `${prefix || 'prefix'}_<resource>` : `${prefix || 'prefix'}_<resource>_<field>`}</span>, e.g. <span className="font-mono">{atomic ? `${prefix}_equipment_state` : `${prefix}_equipment_state_t101`}</span></p>
+            <p className="text-[11px] text-[#657794]">Name = <span className="font-mono">{atomic ? `${prefix || 'prefix'}_<resource>` : `${prefix || 'prefix'}_<resource>_<field>`}</span>, e.g. <span className="font-mono">{atomic ? `${prefix}_unit` : `${prefix}_unit_state`}</span></p>
             <div className="space-y-1.5">
               {(['ON_CHANGE', 'ON_NEW_EVENT', 'EVERY_ACQUISITION'] as RecordingMode[]).map((m) => (
                 <label key={m} className="flex items-center gap-2 text-[13px] text-[#334568]">

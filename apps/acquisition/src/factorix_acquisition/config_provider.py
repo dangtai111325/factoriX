@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -150,9 +151,12 @@ async def load_pg_snapshot(
             """
             SELECT c.id, c.tenant_id, c.site_id, c.edge_id, c.protocol, c.name, c.endpoint_redacted,
                    c.secret_ref, encode(sha256(s.ciphertext), 'hex') AS secret_hash,
+                   encode(sha256(ca.ciphertext), 'hex') AS ca_hash,
                    c.config_json, c.status, c.version
             FROM connections c
             LEFT JOIN secret_store s ON s.id = c.secret_ref
+            LEFT JOIN secret_store ca ON c.protocol IN ('sql_database', 'mqtt') AND ca.tenant_id = c.tenant_id
+                AND ca.id::text = lower(btrim(c.config_json->>'ca_secret_ref'))
             WHERE c.status <> 'ARCHIVED'
             ORDER BY c.id
             """
@@ -168,6 +172,7 @@ async def load_pg_snapshot(
                 "endpoint_redacted": r["endpoint_redacted"],
                 "secret_ref": str(r["secret_ref"]) if r["secret_ref"] else None,
                 "secret_hash": str(r["secret_hash"]) if r["secret_hash"] else None,
+                "ca_hash": str(r["ca_hash"]) if r.get("ca_hash") else None,
                 "config_json": strip_sensitive(json_val(r["config_json"]) or {}),
                 "status": str(r["status"]),
                 "version": int(r["version"] or 1),
@@ -382,6 +387,41 @@ class PgSecretStore:
             self._stale.discard(ref)
             return entry[1]
 
+    async def get_ca(self, tenant_id: str, secret_ref: str) -> str:
+        """Load an operator-provisioned trust bundle scoped to the connection tenant.
+
+        Never use the generic credential cache for this user-selectable reference.
+        """
+        try:
+            tenant = UUID(tenant_id)
+            ref = UUID(secret_ref)
+            if str(ref) != secret_ref.strip().lower():
+                raise ValueError
+        except (TypeError, ValueError, AttributeError):
+            raise ConnectorError("CONFIG", "A tenant-scoped CA certificate reference is required.") from None
+        if self._pool is None:
+            raise ConnectorError("CENTER", "PostgreSQL is not ready for CA certificate lookup.")
+        try:
+            async with self._pool.acquire() as conn:
+                ciphertext = await conn.fetchval(
+                    "SELECT ciphertext FROM secret_store WHERE id = $1 AND tenant_id = $2", ref, tenant,
+                )
+        except Exception:  # noqa: BLE001 - no database details in commissioning output
+            raise ConnectorError("CENTER", "Cannot load the configured CA certificate.") from None
+        if ciphertext is None:
+            raise ConnectorError("CONFIG", "The configured CA certificate is unavailable.")
+        try:
+            pem = decrypt_secret(self._data_key, bytes(ciphertext))
+            if "PRIVATE KEY" in pem or not pem.strip().startswith("-----BEGIN CERTIFICATE-----"):
+                raise ValueError
+            probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            probe.load_verify_locations(cadata=pem)
+            if not probe.get_ca_certs(binary_form=True):
+                raise ValueError
+        except Exception:  # noqa: BLE001 - never include credential material in errors
+            raise ConnectorError("SECURITY", "The configured CA certificate is invalid.") from None
+        return pem
+
     async def _fetch_once(self, ref: str) -> tuple[bytes, str] | None:
         if self._fetcher is not None:
             return await self._fetcher(ref)
@@ -477,20 +517,18 @@ class LkgSnapshotStore:
         return snapshot, int(body.get("revision") or 0), digest or computed
 
 
-LEADER_PROBE_TIMEOUT_S = 5.0
-# A probe that cannot reach PostgreSQL says nothing about whether another instance took the lock
-# (the standby cannot reach PostgreSQL either). Leadership is kept for this many failed probes in a
-# row (about 3 x 2 s) before demoting, so one PG blip no longer stops every acquisition job.
-LEADER_GRACE_PROBES = 3
+LEADER_PROBE_TIMEOUT_S = 2.0
+# A standby may still reach PostgreSQL when the leader is isolated. Default
+# to stopping acquisition at the first failed ownership check.
+LEADER_GRACE_PROBES = 0
 
 
 class PgLeaderLock:
     """PostgreSQL session advisory lock gatekeeper (F-26 dual-worker active/standby).
 
-    The lock lives as long as the PG session. On a probe error the session is re-opened and the lock
-    re-tried at once; only if another instance holds it (pg_try_advisory_lock returns false) does this
-    instance demote immediately. While PostgreSQL is unreachable the current role is kept for
-    ``grace_probes`` probes.
+    The default requires continuity of the same lock on the same session.
+    A positive grace_probes explicitly opts into the old availability-first
+    behavior, unsuitable when a standby could take over concurrently.
     """
 
     def __init__(self, dsn: str, lock_key: int = DEFAULT_LOCK_KEY, *, grace_probes: int = LEADER_GRACE_PROBES) -> None:
@@ -500,24 +538,44 @@ class PgLeaderLock:
         self._conn: asyncpg.Connection | None = None
         self._is_leader = False
         self._failed_probes = 0
+        self.session_lost = asyncio.Event()
+
+    def _on_termination(self, conn: asyncpg.Connection) -> None:
+        if self._is_leader and conn is self._conn:
+            self.session_lost.set()
 
     @property
     def is_leader(self) -> bool:
         return self._is_leader
 
+    @property
+    def waiting_for_database(self) -> bool:
+        return not self._is_leader and self._failed_probes > 0
+
     async def _try_lock(self) -> bool:
         if self._conn is None or self._conn.is_closed():
+            if self._is_leader and not self.grace_probes:
+                raise ConnectionError("PostgreSQL leader session closed.")
             self._conn = await asyncpg.connect(self.dsn, timeout=LEADER_PROBE_TIMEOUT_S)
+            self._conn.add_termination_listener(self._on_termination)
             # A fresh session holds no lock until pg_try_advisory_lock succeeds.
             acquired = await self._conn.fetchval("SELECT pg_try_advisory_lock($1)", self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S)
             return bool(acquired)
         if self._is_leader:
             held = await self._conn.fetchval(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted)",
-                timeout=LEADER_PROBE_TIMEOUT_S,
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks
+                    WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted
+                      AND objsubid = 1
+                      AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+                      AND objid::bigint = ($1::bigint & 4294967295)
+                )
+                """,
+                self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S,
             )
-            if held:
-                return True
+            # Do not silently reacquire a lost lock in the same probe.
+            return bool(held)
         acquired = await self._conn.fetchval("SELECT pg_try_advisory_lock($1)", self.lock_key, timeout=LEADER_PROBE_TIMEOUT_S)
         return bool(acquired)
 
@@ -528,7 +586,16 @@ class PgLeaderLock:
                 self._is_leader = await self._try_lock()
                 self._failed_probes = 0
                 return self._is_leader
-            except Exception as exc:  # noqa: BLE001 - transient PG hiccup: re-open the session once
+            except Exception as exc:  # noqa: BLE001 - errors must not leave jobs running without ownership
+                if not self.grace_probes:
+                    self._is_leader = False
+                    self._failed_probes += 1
+                    conn, self._conn = self._conn, None
+                    if conn is not None and not conn.is_closed():
+                        conn.terminate()  # no additional close/reconnect wait ahead of demotion
+                    if self._failed_probes == 1:
+                        logger.warning("Leader session unavailable (%s); waiting for PostgreSQL", type(exc).__name__)
+                    return False
                 await self._drop_conn()
                 if attempt == 1:
                     continue

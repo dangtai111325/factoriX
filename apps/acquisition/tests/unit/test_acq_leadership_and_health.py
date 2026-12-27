@@ -86,6 +86,9 @@ class _FakePgConn:
     def is_closed(self) -> bool:
         return self.closed
 
+    def add_termination_listener(self, callback) -> None:
+        self.on_termination = callback
+
     async def fetchval(self, sql: str, *args: Any, timeout: float | None = None) -> Any:
         if self.behaviour.get("fail") or self.behaviour.pop("fail_once", False):
             self.closed = True
@@ -285,3 +288,98 @@ def test_runtime_info_lists_running_connections(tmp_path: Path) -> None:
         await runtime.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_default_lock_stops_at_first_failed_probe_and_never_reconnects_before_demotion(monkeypatch):
+    behaviour = {"grant": True}
+    connections = []
+
+    async def connect(*args, **kwargs):
+        conn = _FakePgConn(behaviour)
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(cp.asyncpg, "connect", connect)
+    lock = cp.PgLeaderLock("postgresql://x/y")
+    try:
+        assert await lock.probe()
+        behaviour["fail_once"] = True
+        assert not await lock.probe()
+        assert lock.waiting_for_database and not lock.is_leader and len(connections) == 1
+        assert await lock.probe() and not lock.waiting_for_database
+        connections[-1].closed = True
+        assert not await lock.probe() and len(connections) == 2
+        behaviour["grant"] = False
+        assert not await lock.probe() and not lock.waiting_for_database
+    finally:
+        await lock.release()
+
+
+@pytest.mark.asyncio
+async def test_cold_start_waits_for_lock_even_with_valid_lkg(tmp_path: Path, monkeypatch):
+    import json
+
+    async def offline(*args, **kwargs):
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(cp.asyncpg, "connect", offline)
+    snap = _snapshot([{"name": "a"}])
+    lock = cp.PgLeaderLock("postgresql://x/y")
+    runtime, broker, control = _runtime({"snap": snap}, tmp_path, {}, leader_lock=lock)
+    runtime.health_path = tmp_path / "health.json"
+    runtime.config_provider.lkg.save(snap, 1, cp.checksum(snap))
+    task = asyncio.create_task(runtime.run())
+    try:
+        assert await _wait(lambda: runtime.health_path.exists())
+        status = json.loads(runtime.health_path.read_text())
+        assert status["leader_state"] == "WAITING_FOR_DATABASE" and not status["ok"]
+        assert not runtime._is_leader and not runtime.job_tasks
+        assert runtime.snapshot is None and not broker.observations and not control.heartbeats
+    finally:
+        await _stop(task)
+
+
+@pytest.mark.asyncio
+async def test_demotion_cancels_all_readers_before_waiting_for_slow_cleanup(tmp_path: Path):
+    runtime, _, _ = _runtime({"snap": _snapshot([])}, tmp_path, {})
+    closing, second_cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def read(first):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if first:
+                closing.set()
+                await release.wait()
+            else:
+                second_cancelled.set()
+
+    runtime.job_tasks = {"first": asyncio.create_task(read(True)), "second": asyncio.create_task(read(False))}
+    await asyncio.sleep(0)
+    task = asyncio.create_task(runtime._demote())
+    try:
+        await asyncio.wait_for(closing.wait(), 1)
+        await asyncio.wait_for(second_cancelled.wait(), 1)
+        assert not runtime._is_leader and not task.done()
+    finally:
+        release.set()
+        await task
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_commissioning_claim_returned_after_demotion_never_starts_io(tmp_path: Path, monkeypatch):
+    runtime, _, control = _runtime({"snap": _snapshot([])}, tmp_path, {})
+
+    async def late(**kwargs):
+        await runtime._demote()
+        await runtime._promote()
+        return [{"id": "stale"}]
+
+    monkeypatch.setattr(control, "claim_commissioning_jobs", late)
+    try:
+        assert await runtime.poll_commissioning_once() == 0
+        assert not runtime._commands
+    finally:
+        await runtime.close()

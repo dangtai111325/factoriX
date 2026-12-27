@@ -23,7 +23,7 @@ class GovernancePolicy(unittest.TestCase):
         docs = [(ROOT / name).read_text() for name in entries]
         for doc, marker in zip(docs, ('ask **once**', 'hỏi một lần', 'ask-once', 'hỏi một lần', 'Ask once')):
             self.assertIn(marker, doc)
-        for marker in ('`main`', '`localhost:8080`', 'commit locally', 'không deploy hoặc dùng lab',
+        for marker in ('`iiot-platform`', 'each selected test installation using its verified endpoint', 'commit locally', 'không deploy hoặc dùng lab',
                        'backup', 'push/PR/CI/merge GitHub', 'If the owner already stated the route'):
             self.assertIn(marker, docs[0])
         for marker in ('Project Owner (PO)', 'Architecture Owner (SA)', 'Execution Agent',
@@ -64,7 +64,7 @@ class GovernancePolicy(unittest.TestCase):
         self.assertEqual(defs['disposition']['properties']['authority_verified'], {'const': False})
 
     def test_small_catalog_only_context(self):
-        out = query.context(ROOT, 'triển khai bản thử 8080 và quyền quyết định governance', None, 2048)
+        out = query.context(ROOT, 'triển khai Edge và Center và quyền quyết định governance', None, 2048)
         self.assertIn('harness/rules/governance.md', out)
         self.assertIn('feature-delivery', out)
         self.assertLessEqual(len(out.encode()), 2048)

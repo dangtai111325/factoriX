@@ -1,3 +1,4 @@
+import { displayLocale } from '../../lib/displayFormat';
 /** Historian sub-panels: statistics, records table, events list, exports, inspector, saved-view dialogs. */
 import { storageObjectPath } from '../../lib/storageRoutes';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -8,6 +9,7 @@ import { StatusBadge } from '../../components/common/StatusBadge';
 import type { ExportJob, SavedView } from '../../lib/storagePhysicalApi';
 import {
   computeStats,
+  missingHistoryMetric,
   formatBytes,
   formatDateTime,
   formatDuration,
@@ -20,7 +22,7 @@ import {
   Pt,
   Series,
   SeriesStats,
-  TZ_LABEL,
+  timeZoneLabel,
 } from './historianModel';
 import { Banner, CopyButton, Dialog, EmptyState, fieldCls, labelCls, selectCls, SideDrawer } from './hsUi';
 import { QUALITY_COLORS } from './HistorianTrendChart';
@@ -84,14 +86,14 @@ export const StatsTable: React.FC<{
         <thead>
           <tr>
             <th>Series</th>
-            <th className="text-right">Last</th>
+            <th className="text-right" title="Last sample in the displayed data. For averages, this is the final contributing sample, not the bucket mean.">Last</th>
             <th className="text-right">Min</th>
             <th className="text-right">Max</th>
-            <th className="text-right">Average</th>
+            <th className="text-right" title="All numeric values shown. For raw readings the GOOD-only average is listed separately when it differs.">Average</th>
             <th className="text-right" title={changeOnly ? 'Stored rows (change-only data: one row per change)' : 'Raw readings in the window'}>
               {changeOnly ? 'Rows / changes' : 'Readings'}
             </th>
-            <th className="text-right" title="Share of rows with GOOD quality">Good</th>
+            <th className="text-right" title="Share of readings with known quality that are GOOD. Readings with no quality are excluded.">Good</th>
             <th className="text-right" title="Intervals above the threshold shown per series. An empty history window counts as one gap.">Gaps</th>
             <th className="text-right" title="Share of the window outside gaps. Short interruptions can still occur.">Time coverage</th>
           </tr>
@@ -139,7 +141,7 @@ const StatsRow: React.FC<{
     </td>
     <td className="text-right tabular-nums whitespace-nowrap">
       <span className="font-semibold text-[#111B37]">{formatValue(st.last, s.unit)}</span>
-      {st.lastTs && <span className="block text-[10px] text-[#94A3B8]">{formatDateTime(st.lastTs)}</span>}
+      {st.lastTs != null && <span className="block text-[10px] text-[#94A3B8]">{formatDateTime(st.lastTs)}</span>}
     </td>
     {s.discrete ? (
       <td colSpan={3} className="text-right text-[12px] text-[#657794]">
@@ -151,18 +153,31 @@ const StatsRow: React.FC<{
         <td className="text-right tabular-nums whitespace-nowrap">{num(st.max, s.unit)}</td>
         <td className="text-right tabular-nums whitespace-nowrap">
           {num(st.avg, s.unit)}
+          {st.verifiedCount != null && st.verifiedCount !== st.shown && (
+            <span className="block text-[11px] text-[#475778]" title="Average of numeric GOOD samples. The value above includes all displayed numeric samples.">
+              GOOD ({st.verifiedCount}) {num(st.verifiedAvg, s.unit)}
+            </span>
+          )}
           {cst && delta(st.avg, cst.avg)}
         </td>
       </>
     )}
     <td className="text-right tabular-nums whitespace-nowrap">
-      {st.count.toLocaleString()}
+      {st.count.toLocaleString(displayLocale())}
       {changeOnly && st.changes != null && <span className="block text-[10px] text-[#94A3B8]">{st.changes} changes</span>}
       {!changeOnly && (s.discrete || s.integer) && st.changes != null && <span className="block text-[10px] text-[#94A3B8]">{st.changes} changes</span>}
     </td>
-    <td className="text-right tabular-nums whitespace-nowrap">{st.goodPct == null ? '—' : `${st.goodPct.toFixed(st.goodPct >= 99.95 || st.goodPct === 0 ? 0 : 1)} %`}</td>
     <td className="text-right tabular-nums whitespace-nowrap">
-      {st.gaps == null ? <span className="text-[#94A3B8]" title="Gap statistics are unavailable for this series or window">n/a</span> : st.gaps}
+      {st.goodPct == null ? <span className="text-xs text-[#526382]">{missingHistoryMetric(s, st, 'quality')}</span> : (
+        <>
+          {st.goodPct.toFixed(st.goodPct >= 99.95 || st.goodPct === 0 ? 0 : 1)} %
+          {st.qualityRows != null && st.qualityRows < st.shown &&
+            <span className="block text-[11px] text-[#526382]">Quality known for {st.qualityRows} of {st.shown}</span>}
+        </>
+      )}
+    </td>
+    <td className="text-right tabular-nums whitespace-nowrap">
+      {st.gaps == null ? <span className="text-xs text-[#526382]">{missingHistoryMetric(s, st, 'time')}</span> : st.gaps}
       {st.gapThresholdMs != null && (
         <span className="block text-[11px] text-[#526382]">Threshold {st.gapThresholdMs / 1000} s</span>
       )}
@@ -174,7 +189,7 @@ const StatsRow: React.FC<{
         <span className="block text-[11px] text-[#526382]">Longest gap {formatDuration(st.longestGapMs)}</span>
       ) : null}
     </td>
-    <td className="text-right tabular-nums whitespace-nowrap">{st.coveragePct == null ? '—' : `${st.coveragePct.toFixed(st.coveragePct >= 99.95 ? 0 : 1)} %`}</td>
+    <td className="text-right tabular-nums whitespace-nowrap">{st.coveragePct == null ? <span className="text-xs text-[#526382]">{missingHistoryMetric(s, st, 'time')}</span> : `${st.coveragePct.toFixed(st.coveragePct >= 99.95 ? 0 : 1)} %`}</td>
   </tr>
 );
 
@@ -226,7 +241,7 @@ export const RecordsTable: React.FC<{
       )}
       {truncated.length > 0 && (
         <Banner tone="warning">
-          {truncated.map((s) => s.label).join(', ')}: only the most recent {truncated[0].points.length.toLocaleString()} of {truncated[0].total.toLocaleString()} rows are
+          {truncated.map((s) => s.label).join(', ')}: only the most recent {truncated[0].points.length.toLocaleString(displayLocale())} of {truncated[0].total.toLocaleString(displayLocale())} rows are
           listed. Narrow the range to see all rows, or export them (exports contain every row).
         </Banner>
       )}
@@ -249,7 +264,7 @@ export const RecordsTable: React.FC<{
           <option value="NONE">No quality stored</option>
         </select>
         <span className="text-[11px] text-[#657794] ml-auto" aria-live="polite">
-          {rows.length.toLocaleString()} {aggregated ? 'rows/buckets' : 'rows'} · times in {TZ_LABEL}
+          {rows.length.toLocaleString(displayLocale())} {aggregated ? 'rows/buckets' : 'rows'} · times in {timeZoneLabel()}
         </span>
       </div>
       <div className="overflow-x-auto border border-[#E3EAF3] rounded-lg">
@@ -334,7 +349,7 @@ export const RecordsTable: React.FC<{
         </label>
         <div className="flex items-center gap-2">
           <span className="tabular-nums">
-            {rows.length ? `${(current * pageSize + 1).toLocaleString()}–${Math.min(rows.length, (current + 1) * pageSize).toLocaleString()} of ${rows.length.toLocaleString()}` : '0 rows'}
+            {rows.length ? `${(current * pageSize + 1).toLocaleString(displayLocale())}–${Math.min(rows.length, (current + 1) * pageSize).toLocaleString(displayLocale())} of ${rows.length.toLocaleString(displayLocale())}` : '0 rows'}
           </span>
           <Button size="sm" variant="outline" disabled={current === 0} onClick={() => setPage(0)}>
             First
@@ -541,7 +556,7 @@ export const ExportsPanel: React.FC<{
                   <td>
                     <StatusBadge status={st.status} label={st.label} />
                   </td>
-                  <td className="text-right tabular-nums">{j.row_count == null ? '—' : j.row_count.toLocaleString()}</td>
+                  <td className="text-right tabular-nums">{j.row_count == null ? '—' : j.row_count.toLocaleString(displayLocale())}</td>
                   <td className="text-right tabular-nums whitespace-nowrap">{formatBytes(j.byte_size)}</td>
                   <td className="whitespace-nowrap tabular-nums text-[12px]">{j.created_at ? formatDateTime(Date.parse(j.created_at)) : '—'}</td>
                   <td className="whitespace-nowrap tabular-nums text-[12px]">{j.expires_at ? formatDateTime(Date.parse(j.expires_at)) : '—'}</td>
@@ -603,7 +618,7 @@ export const PointInspector: React.FC<{
           <span className="truncate">{s.label}</span>
         </span>
       }
-      subtitle={`${formatDateTime(p.t, true)} · ${TZ_LABEL}`}
+      subtitle={`${formatDateTime(p.t, true)} · ${timeZoneLabel(p.t)}`}
       actions={
         <>
           <Button size="sm" variant="outline" icon={<ZoomIn className="w-3.5 h-3.5" />} onClick={() => onZoom(p.t)}>
@@ -628,7 +643,9 @@ export const PointInspector: React.FC<{
       }
     >
       <dl className="px-4 py-3">
-        {row('Value', <span className="font-semibold">{formatValue(p.raw, s.unit)}</span>)}
+        {row(p.kind === 'AGGREGATE' ? 'Average' : 'Value', <span className="font-semibold">{formatValue(p.raw, s.unit)}</span>)}
+        {p.kind === 'AGGREGATE' && row('Last sample', formatValue(p.last, s.unit))}
+        {p.kind === 'AGGREGATE' && p.lastTs != null && row('Last sample time', formatDateTime(p.lastTs))}
         {p.min != null && p.max != null && row('Bucket', `${p.count ?? '?'} rows · min ${formatNumber(p.min)} · max ${formatNumber(p.max)}`)}
         {row('Quality', p.q ? <span className="inline-flex items-center gap-2"><StatusBadge status={p.q} />{p.reason && <span className="font-mono text-[11px] text-[#657794]">{p.reason}</span>}</span> : 'Not stored for this row')}
         {row('Time (local)', formatDateTime(p.t, true))}

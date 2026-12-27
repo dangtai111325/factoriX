@@ -11,6 +11,7 @@ from factorix.application.health.health_service import collector_report_state
 from factorix.domain.health import effective_connection_health, heartbeat_fresh
 from factorix.domain.signal_state import canonical_stale_after_ms
 from factorix.modules.common import fetch_all
+from factorix.modules.model_field_units import LOCAL_FIELD_UNIT
 from factorix.modules.storage_bindings import extract_field
 
 from .contracts import Sample
@@ -20,7 +21,7 @@ _SOURCES = """
     SELECT s.id,'signal'::text AS source_kind,s.display_name AS label,r.name || ' / ' || s.display_name AS path,
            s.data_type,s.unit FROM signal_definitions s JOIN resources r ON r.tenant_id=s.tenant_id AND r.id=s.resource_id
      WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND r.status='ACTIVE' AND r.archived_at IS NULL
-    UNION ALL SELECT i.point_id,'model_field',i.field_path,g.display_name || ' / ' || i.field_path,i.data_type,i.unit
+    UNION ALL SELECT i.point_id,'model_field',i.field_path,g.display_name || ' / ' || i.field_path,i.data_type,""" + LOCAL_FIELD_UNIT + """ AS unit
       FROM integration_model_fields i JOIN output_groups g ON g.id=i.model_id AND g.tenant_id=i.tenant_id
      WHERE i.tenant_id=:tenant AND i.active AND NOT i.replica AND i.schema_revision=g.version AND g.status='ACTIVE'
     UNION ALL SELECT c.id,'connection',c.name,c.name,'string',NULL FROM connections c

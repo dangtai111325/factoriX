@@ -63,7 +63,7 @@ def test_gr_03_and_04_data_traversal_depth() -> None:
     edge_infra_node = {
         "id": edge_node_id,
         "kind": "edge",
-        "label": "Edge DongNai",
+        "label": "Edge SiteA",
         "health": "ONLINE",
     }
     collected_via_edge = {
@@ -99,9 +99,9 @@ def test_gr_05_relation_filtering() -> None:
 
 
 def test_gr_06_resource_without_signals() -> None:
-    nodes = [{"id": "m4", "kind": "resource", "label": "AA10-04"}]
+    nodes = [{"id": "m4", "kind": "resource", "label": "UNIT-04"}]
     signals: list[dict] = []
-    # If no signals exist for AA10-04, no data nodes or edges are generated
+    # If no signals exist for UNIT-04, no data nodes or edges are generated
     assert len(signals) == 0
     assert len(nodes) == 1
 

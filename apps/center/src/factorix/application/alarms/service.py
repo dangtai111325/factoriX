@@ -281,15 +281,15 @@ async def process_rule(session, row, sample, epoch, worker):
             await close_incident(session, row["tenant_id"], row, None, "Telemetry epoch changed", at)
             active = None
         runtime = {}
-    last = datetime.fromisoformat(runtime["last_at"]) if runtime.get("last_at") else None
-    continuous = row["owner_generation"] == worker and last and timedelta(0) <= at - last <= timedelta(seconds=3)
     if (
         sample.source_event_id
         and runtime.get("last_event")
         and [at.isoformat(), sample.source_event_id] <= runtime["last_event"]
     ):
         return
-    state, edge = advance(config, runtime, sample, active=bool(active), continuous=bool(continuous))
+    state, edge = advance(
+        config, runtime, sample, active=bool(active), continuous=row["owner_generation"] == worker
+    )
     state["epoch"] = epoch
     if sample.source_event_id:
         state["last_event"] = [at.isoformat(), sample.source_event_id]
@@ -374,12 +374,15 @@ async def tick(session, worker, limit=100):
         session,
         """
         SELECT r.id,p.event_id,p.received_at,p.source_at,p.value_json,p.quality,p.epoch
-          FROM alarm_rules r JOIN LATERAL (
+          FROM unnest(CAST(:ids AS uuid[]), CAST(:epochs AS bigint[])) AS due(rule_id, epoch)
+          JOIN alarm_rules r ON r.id=due.rule_id
+          JOIN LATERAL (
               SELECT * FROM alarm_pending_samples s WHERE s.tenant_id=r.tenant_id AND s.rule_id=r.id
-                AND s.rule_revision=r.revision ORDER BY s.received_at,s.event_id LIMIT 65
-          ) p ON true WHERE r.id=ANY(CAST(:ids AS uuid[])) ORDER BY r.id,p.received_at,p.event_id
+                AND s.rule_revision=r.revision AND s.received_at <= :now AND s.epoch <= due.epoch
+              ORDER BY s.received_at,s.event_id,s.epoch LIMIT 65
+          ) p ON true ORDER BY r.id,p.received_at,p.event_id,p.epoch
     """,
-        {"ids": [r["id"] for r in rows]},
+        {"ids": [r["id"] for r in rows], "epochs": [r["epoch"] for r in rows], "now": now},
     )
     by_rule = {}
     for item in queued:
@@ -391,11 +394,15 @@ async def tick(session, worker, limit=100):
         samples = await readings(session, tenant, rules, now)
         for rule in rules:
             events = by_rule.get(rule["id"], [])
+            consumed = []
             for item in events[:64]:
-                # Capture accepts only committed LIVE observations from this rule revision.
-                # Scheduler delay does not invalidate evidence that was fresh when received.
-                if item["epoch"] != rule["epoch"] or item["received_at"] > now:
+                if item["received_at"] > now or item["epoch"] > rule["epoch"]:
                     continue
+                if item["epoch"] < rule["epoch"]:
+                    # A reset fenced out this older epoch. It can never drive the active rule.
+                    consumed.append(item)
+                    continue
+                # Scheduler delay does not invalidate evidence that was fresh when received.
                 valid = timedelta(0) <= item["received_at"] - item["source_at"] <= timedelta(seconds=3)
                 qual = item["quality"] if item["quality"] in {"GOOD", "BAD", "UNCERTAIN"} else "UNKNOWN"
                 await process_rule(
@@ -412,18 +419,22 @@ async def tick(session, worker, limit=100):
                     rule["epoch"],
                     worker,
                 )
-            if events:
-                last = events[:64][-1]
+                consumed.append(item)
+            if consumed:
+                # Never acknowledge a range. A writer may commit an older timestamp
+                # between the queue read and this statement under READ COMMITTED.
                 await execute(
                     session,
-                    """DELETE FROM alarm_pending_samples WHERE tenant_id=:tenant AND rule_id=:rule
-                    AND rule_revision=:rev AND (received_at,event_id)<=(:at,:event)""",
+                    """DELETE FROM alarm_pending_samples p
+                    USING unnest(CAST(:epochs AS bigint[]), CAST(:events AS text[])) AS done(epoch, event_id)
+                    WHERE p.tenant_id=:tenant AND p.rule_id=:rule AND p.rule_revision=:rev
+                      AND p.epoch=done.epoch AND p.event_id=done.event_id""",
                     {
                         "tenant": tenant,
                         "rule": rule["id"],
                         "rev": rule["revision"],
-                        "at": last["received_at"],
-                        "event": last["event_id"],
+                        "epochs": [item["epoch"] for item in consumed],
+                        "events": [item["event_id"] for item in consumed],
                     },
                 )
             if len(events) > 64:

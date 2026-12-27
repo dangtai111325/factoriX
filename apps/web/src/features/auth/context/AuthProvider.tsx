@@ -1,3 +1,4 @@
+import { configureDisplay } from '../../../lib/displayFormat'
 import { watchSession } from '../../../lib/sessionCheck'
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import {
@@ -50,6 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // R1-25 / R1-45: one request at boot. The status carries the session user, so a guest on the
     // login page causes no 401 and a signed-in user waits for one round trip, not two.
     if (platform.user !== undefined) {
+      configureDisplay(platform.user)
       setState(
         platform.user
           ? { status: 'authenticated', user: platform.user, platform }
@@ -59,8 +61,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       const user = await currentUser()
+      configureDisplay(user)
       setState({ status: 'authenticated', user, platform })
     } catch {
+      configureDisplay(null)
       setState({ status: 'guest', user: null, platform })
     }
   }, [])
@@ -109,6 +113,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if ((error as { status?: number }).status !== 401) throw error
     }
     const platform = await getAuthStatus().catch(() => EMPTY_PLATFORM)
+    configureDisplay(null)
     setState({ status: 'guest', user: null, platform })
   }, [])
 

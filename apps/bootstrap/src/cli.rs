@@ -221,10 +221,13 @@ fn package(path: Option<&Path>) -> Result<Package> {
     )
 }
 fn instances(r: &Registry) -> Result<Value> {
-    let known = r.list()?;
+    let (known, unavailable) = r.inventory()?;
     let discovery = Docker::local().and_then(|docker| crate::lifecycle::discover(&docker, &known));
     let installed = known.iter().map(|i| {
         let mut view = installation::instance_view(i);
+        if let Some(summary) = crate::update_agent::maintenance::status(&r.instance(i.plan.id), i.plan.id) {
+            view["agent_maintenance"] = json!(summary);
+        }
         let status = r.instance(i.plan.id).join("update-status.json");
         if let Ok(value) = crate::registry::read_json::<Value>(&status) {
             view["update_phase"] = value["phase"].clone();
@@ -233,8 +236,8 @@ fn instances(r: &Registry) -> Result<Value> {
         view
     }).collect::<Vec<_>>();
     Ok(match discovery {
-        Ok(items) => json!({"instances":installed,"unmanaged":items,"discovery_status":"OBSERVED"}),
-        Err(e) => json!({"instances":installed,"unmanaged":[],"discovery_status":"NOT_VERIFIED","diagnostic":e.to_string()}),
+        Ok(items) => json!({"instances":installed,"unavailable":unavailable,"unmanaged":items,"discovery_status":"OBSERVED"}),
+        Err(e) => json!({"instances":installed,"unavailable":unavailable,"unmanaged":[],"discovery_status":"NOT_VERIFIED","diagnostic":e.to_string()}),
     })
 }
 
@@ -256,13 +259,10 @@ fn target(d: &Docker, r: &Registry, p: Option<&Path>, t: Target, action: &str) -
 
 fn serve_manager(path: Option<PathBuf>, browser: bool) -> Result<()> {
     let registry = Registry::open()?;
-    for installation in registry.list()? {
-        let root = registry.instance(installation.plan.id);
-        if root.join("update-agent.json").is_file() {
-            // An unavailable Agent must not block access to Manager for repair.
-            if crate::update_agent::register(&root, &installation).is_err() {
-                eprintln!("Could not restart the update Agent for {}", installation.plan.id);
-            }
+    for installation in registry.inventory()?.0 {
+        // Recover independently, including the window where the marker is absent.
+        if crate::update_agent::maintenance::resume(&registry, installation.plan.id).is_err() {
+            eprintln!("Could not recover or restart the update Agent for {}", installation.plan.id);
         }
     }
     web::serve(path, browser)
@@ -463,6 +463,16 @@ fn reviewed() -> &'static Mutex<Option<Plan>> {
 }
 
 pub fn web_action(path: Option<&Path>, name: &str, body: Value) -> Result<Value> {
+    let operation = body["operation_id"].as_str().unwrap_or_default();
+    if name == "cancel" {
+        let id: Uuid = serde_json::from_value(body["instance"].clone())?;
+        let accepted = crate::cancellation::request(id, operation);
+        return Ok(if accepted {
+            json!({"state":"CANCEL_REQUESTED", "instance":id, "accepted":true})
+        } else {
+            json!({"accepted":false, "message":"This attempt has no open cancellation window."})
+        });
+    }
     let r = Registry::open()?;
     if name == "instances" {
         return instances(&r);
@@ -504,18 +514,8 @@ pub fn web_action(path: Option<&Path>, name: &str, body: Value) -> Result<Value>
                 slot.take()
                     .ok_or_else(|| anyhow!("Plan was already submitted"))?
             };
+            let _attempt = crate::cancellation::Attempt::start(plan.id, operation)?;
             installation::install(&d, &r, &p, plan)
-        }
-        "cancel" => {
-            let id: Uuid =
-                serde_json::from_value(body.get("instance").cloned().unwrap_or(Value::Null))?;
-            let (_, j) = installation::current(&d, &r, id)?;
-            ensure!(
-                j.state == "IN_PROGRESS" && j.kind == "install",
-                "No cancellable installation stage is active"
-            );
-            installation::request_cancel(id)?;
-            Ok(json!({"state":"CANCEL_REQUESTED","instance":id}))
         }
         "operation" => {
             let id: Uuid =
@@ -542,6 +542,11 @@ pub fn web_action(path: Option<&Path>, name: &str, body: Value) -> Result<Value>
             );
             let p = if matches!(name, "repair" | "resume") {
                 path.map(Package::open).transpose()?
+            } else {
+                None
+            };
+            let _attempt = if matches!(name, "resume" | "repair" | "start" | "restart") {
+                Some(crate::cancellation::Attempt::start(id, operation)?)
             } else {
                 None
             };

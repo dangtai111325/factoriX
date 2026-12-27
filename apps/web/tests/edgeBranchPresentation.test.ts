@@ -5,28 +5,28 @@ import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, m
 const rows = [
   { id: 'enterprise' },
   { id: 'area', parent_id: 'enterprise' },
-  { id: 'plant-a', parent_id: 'area', origin_installation_id: 'origin-a', edge_label: 'Edge 01', mirrored: true },
-  { id: 'line-a', parent_id: 'plant-a', origin_installation_id: 'origin-a', mirrored: true },
+  { id: 'branch-alpha', parent_id: 'area', origin_installation_id: 'origin-a', edge_label: 'Edge Alpha', mirrored: true },
+  { id: 'line-a', parent_id: 'branch-alpha', origin_installation_id: 'origin-a', mirrored: true },
   { id: 'machine-a', parent_id: 'line-a', mirrored: true },
-  { id: 'plant-b', parent_id: 'area', originInstallationId: 'origin-b', edgeLabel: 'Edge 02', readOnly: true },
-  { id: 'machine-b', parentId: 'plant-b', originInstallationId: 'origin-b', readOnly: true },
-  { id: 'local-child', parentId: 'plant-a', mirrored: false },
-  { id: 'unknown-mirror', mirrored: true, edge_label: 'Edge 01' },
+  { id: 'branch-beta', parent_id: 'area', originInstallationId: 'origin-b', edgeLabel: 'Edge Beta', readOnly: true },
+  { id: 'machine-b', parentId: 'branch-beta', originInstallationId: 'origin-b', readOnly: true },
+  { id: 'local-child', parentId: 'branch-alpha', mirrored: false },
+  { id: 'unknown-mirror', mirrored: true, edge_label: 'Edge Alpha' },
 ];
 
 test('Center branch follows real origin identity and verified parent links, never an Edge display name', () => {
   const branches = edgeBranchPresentation(rows, true);
-  for (const id of ['plant-a', 'line-a', 'machine-a']) {
+  for (const id of ['branch-alpha', 'line-a', 'machine-a']) {
     assert.equal(branches.get(id)?.originId, 'origin-a');
-    assert.equal(branches.get(id)?.label, 'Edge 01');
-    assert.deepEqual(branches.get(id)?.colors, branches.get('plant-a')?.colors);
+    assert.equal(branches.get(id)?.label, 'Edge Alpha');
+    assert.deepEqual(branches.get(id)?.colors, branches.get('branch-alpha')?.colors);
   }
-  assert.equal(branches.get('plant-b')?.label, 'Edge 02');
+  assert.equal(branches.get('branch-beta')?.label, 'Edge Beta');
   assert.equal(branches.get('machine-b')?.originId, 'origin-b');
-  assert.equal(branches.get('plant-a')?.colors.accent, '#1D4ED8');
-  assert.equal(branches.get('plant-b')?.colors.accent, '#C2410C');
-  assert.equal(branches.get('plant-a')?.isRoot, true);
-  assert.equal(branches.get('plant-b')?.isRoot, true);
+  assert.equal(branches.get('branch-alpha')?.colors.accent, '#1D4ED8');
+  assert.equal(branches.get('branch-beta')?.colors.accent, '#C2410C');
+  assert.equal(branches.get('branch-alpha')?.isRoot, true);
+  assert.equal(branches.get('branch-beta')?.isRoot, true);
   assert.equal(branches.get('machine-a')?.isRoot, false);
   for (const id of ['enterprise', 'area', 'local-child', 'unknown-mirror']) assert.equal(branches.has(id), false);
   assert.equal(edgeBranchPresentation(rows, false).size, 0);
@@ -104,7 +104,7 @@ test('branch labels and accents remain readable on normal and selected backgroun
 
 test('only the mounted branch wrapper draws the continuous stripe', () => {
   const branches = edgeBranchPresentation(rows, true);
-  const root = branches.get('plant-a')!;
+  const root = branches.get('branch-alpha')!;
   const child = branches.get('machine-a')!;
   assert.equal(edgeBranchContainerStyle(root).borderInlineStart, '3px solid #1D4ED8');
   assert.deepEqual(edgeBranchContainerStyle(child), {});

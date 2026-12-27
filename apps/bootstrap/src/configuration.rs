@@ -184,7 +184,7 @@ mod tests {
     use super::*;
     #[test]
     fn validates_host_without_url_injection() {
-        for h in ["factory.local", "10.1.2.3", "factory-1"] {
+        for h in ["factory.local", "10.1.2.3", "site-west"] {
             assert!(valid_host(h));
         }
         for h in [

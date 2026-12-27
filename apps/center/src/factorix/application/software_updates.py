@@ -1,4 +1,4 @@
-"""Demo V1 software update admin state and authenticated agent polling IPC.
+"""Software update admin state and authenticated agent polling IPC.
 
 State is intentionally process-shared through one locked JSON file under
 ``FACTORIX_DATA_DIR/software-updates`` because the appliance serves the same app

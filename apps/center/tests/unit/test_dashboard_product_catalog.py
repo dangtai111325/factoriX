@@ -17,14 +17,14 @@ def manifests() -> dict[str, dict[str, Any]]:
     payload = json.loads(json.dumps(symbols.symbol_types_payload(), allow_nan=False))
     entries = payload["symbol_types"]
     by_id = {entry["id"]: entry for entry in entries}
-    assert len(entries) == len(by_id) == 82
+    assert len(entries) == len(by_id) == 96
     assert by_id.keys() == symbols.SYMBOL_TYPES.keys()
     return by_id
 
 
 def test_product_catalog_counts() -> None:
     assert len(registry.WIDGET_TYPES) == 50
-    assert len(symbols.SYMBOL_TYPES) == 82
+    assert len(symbols.SYMBOL_TYPES) == 96
 
 
 @pytest.mark.parametrize("kind", sorted(registry.WIDGET_TYPES))

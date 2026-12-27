@@ -53,7 +53,7 @@ metadata:
 spec:
   scope:
     mode: subtree
-    resource: $machine[AA10-01]
+    resource: $machine[UNIT-01]
   destination:
     engine: tdengine
     dbStrategy: tenant_isolated
@@ -65,15 +65,15 @@ spec:
       timeAxis: acquired_at
       tags:
         - key: plant
-          value: Factory-1
+          value: Plant-A
       fields:
         - key: temperature
-          from: $machine[AA10-01].temp_1
+          from: $machine[UNIT-01].temp_1
           type: float64
           unit: "°C"
           transform: clamp(value * 1.0, -50, 500)
         - key: speed_rpm
-          from: $machine[AA10-01].speed_rpm
+          from: $machine[UNIT-01].speed_rpm
           type: int64
           unit: "rpm"
       recording:
@@ -129,8 +129,8 @@ class FakeStorageAndHistorianSession:
             {
                 "id": RES_MACHINE_ID,
                 "tenant_id": TENANT_ID,
-                "name": "AA10-01",
-                "code": "AA10-01",
+                "name": "UNIT-01",
+                "code": "UNIT-01",
                 "site_id": None,
                 "status": "ACTIVE",
                 "type_key": "machine",
@@ -141,7 +141,7 @@ class FakeStorageAndHistorianSession:
                 "id": SIG_TEMP_ID,
                 "tenant_id": TENANT_ID,
                 "resource_id": RES_MACHINE_ID,
-                "resource_name": "AA10-01",
+                "resource_name": "UNIT-01",
                 "type_key": "machine",
                 "key": "temp_1",
                 "data_type": "float64",
@@ -155,7 +155,7 @@ class FakeStorageAndHistorianSession:
                 "id": SIG_RPM_ID,
                 "tenant_id": TENANT_ID,
                 "resource_id": RES_MACHINE_ID,
-                "resource_name": "AA10-01",
+                "resource_name": "UNIT-01",
                 "type_key": "machine",
                 "key": "speed_rpm",
                 "data_type": "int64",
@@ -172,7 +172,7 @@ class FakeStorageAndHistorianSession:
                 "tenant_id": TENANT_ID,
                 "display_name": "CNC Spindle Model",
                 "status": "ACTIVE",
-                "spec_json": {"target": "AA10-01"},
+                "spec_json": {"target": "UNIT-01"},
             }
         ]
 
@@ -334,7 +334,7 @@ class FakeStorageAndHistorianSession:
                                     "key": sig["key"],
                                     "data_type": sig["data_type"],
                                     "status": sig["status"],
-                                    "resource_name": sig.get("resource_name", "AA10-01"),
+                                    "resource_name": sig.get("resource_name", "UNIT-01"),
                                     "protocol": "opcua",
                                 }
                             )
@@ -891,7 +891,7 @@ async def test_s12_historian_latest_query_and_events(edge_mode: None) -> None:
         "signal_id": SIG_TEMP_ID,
         "signal_key": "temp_1",
         "resource_id": RES_MACHINE_ID,
-        "resource_name": "AA10-01",
+        "resource_name": "UNIT-01",
         "value_json": {"v": 78.5},
         "value_type": "float64",
         "unit": "°C",

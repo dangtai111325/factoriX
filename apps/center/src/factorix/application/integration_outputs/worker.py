@@ -27,9 +27,33 @@ from .transport import Result, deliver
 
 logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 20
+# An old failure only loses its replay body. Its error and retention clock are immutable.
+_EXPIRED = """
+    (status='PENDING' OR (status='FAILED' AND envelope IS NOT NULL))
+    AND (expires_at<=now() OR attempts>=:max_attempts)
+"""
+_EXPIRE_FIELDS = """
+    status='FAILED',envelope=NULL,next_attempt_at=NULL,
+    updated_at=CASE WHEN status='FAILED' THEN updated_at ELSE now() END,
+    last_error=CASE WHEN status='FAILED' THEN last_error
+                    WHEN attempts>=:max_attempts THEN COALESCE(last_error,'ATTEMPTS_EXHAUSTED')
+                    ELSE 'EXPIRED' END
+"""
 _MAX_WORKERS = 8
 _MAX_PENDING = 128
+# Synthetic tests have a separate head. Only a ready test gets priority.
+# Never let a test in backoff block live traffic or skip the first live event.
+_LIVE_ORDER = "d.event_sequence,d.created_at,d.id"
 _LEASE_SECONDS = 30
+_RESYNC_DELAY = timedelta(minutes=5)
+_CONFIG_WAIT_SECONDS = 300
+_CONFIGURATION_ERRORS = frozenset({
+    "BROKER_REJECTED", "TLS_REJECTED", "ENDPOINT_DENIED", "OUTPUT_TOPIC_CONFLICT", "INVALID_CONFIGURATION",
+})
+_TRANSIENT_ERRORS = frozenset({
+    "HTTP_RETRY", "DNS_UNAVAILABLE", "TRANSPORT_UNAVAILABLE",
+    "BROKER_UNAVAILABLE", "BROKER_TIMEOUT", "PUBACK_TIMEOUT",
+})
 _POLL_SECONDS = 0.5
 _MIN_POLL_SECONDS = 0.01
 _BACKOFF = (2, 5, 15, 30, 60, 120, 300)
@@ -83,6 +107,16 @@ def _next_read_at(deadline: datetime, sampled_at: datetime, interval_ms: int) ->
     return following
 
 
+def _resync_due(output: dict, sampled_at: datetime) -> bool:
+    """After exhausted transport retries, sample current state once the cooldown elapses."""
+    failed_at = output.get("exhausted_at")
+    return (
+        failed_at is not None
+        and output.get("exhausted_reason") in _TRANSIENT_ERRORS
+        and sampled_at >= failed_at + _RESYNC_DELAY
+    )
+
+
 async def _sample(session: AsyncSession, output: dict) -> None:
     """Single bounded Latest backlog per destination. Coalesce a pending sample, never an in-flight attempt."""
     sampled_at = datetime.now(timezone.utc)
@@ -96,7 +130,8 @@ async def _sample(session: AsyncSession, output: dict) -> None:
     try:
         points = await read_points(session, output)
         event, fingerprint = _payload(points)
-        if output["trigger"] == "change" and fingerprint == output["last_fingerprint"]:
+        unchanged = output["trigger"] == "change" and fingerprint == output["last_fingerprint"]
+        if unchanged and not _resync_due(output, sampled_at):
             return
         # MQTT Latest is a state projection. A newer sample supersedes an old retry, but
         # inherits its due time so outages do not turn the sampling interval into a retry loop.
@@ -112,6 +147,8 @@ async def _sample(session: AsyncSession, output: dict) -> None:
         """,
             {"id": output["id"]},
         )
+        if unchanged and queued["pending"]:
+            return  # Resynchronization never supersedes a live, in-flight or replay delivery.
         if output["trigger"] == "change" and not _changed(output, event):
             # A transient MQTT sample may already have reached the broker without its PUBACK.
             # Restore the current value at the existing retry deadline, even inside the deadband.
@@ -131,10 +168,14 @@ async def _sample(session: AsyncSession, output: dict) -> None:
         pending = await fetch_one(
             session,
             """
-            SELECT count(*) AS count FROM integration_deliveries WHERE output_id=:id
-             AND status IN ('PENDING','SENDING','FAILED') AND envelope IS NOT NULL
+            SELECT count(*) AS count FROM (
+                SELECT 1 FROM integration_deliveries WHERE tenant_id=:tenant AND output_id=:id
+                  AND status IN ('PENDING','SENDING','FAILED') AND envelope IS NOT NULL
+                  AND created_at>=now()-interval '24 hours' AND expires_at>now()
+                LIMIT :capacity
+            ) retained
         """,
-            {"id": output["id"]},
+            {"id": output["id"], "tenant": output["tenant_id"], "capacity": _MAX_PENDING},
         )
         if pending["count"] >= _MAX_PENDING:
             raise AppError(409, "OUTPUT_QUOTA", "Delivery quota reached.")
@@ -144,6 +185,14 @@ async def _sample(session: AsyncSession, output: dict) -> None:
                 session,
                 "UPDATE integration_deliveries SET next_attempt_at=:due WHERE id=:id",
                 {"id": delivery.id, "due": queued["due"]},
+            )
+            # This replacement already represents the waiting Latest state. For
+            # short cadences, resample when the retry is due instead of creating
+            # one cancelled delivery per tick during a sustained MQTT outage.
+            await execute(
+                session,
+                "UPDATE integration_outputs SET next_read_at=GREATEST(next_read_at,:due) WHERE id=:id",
+                {"id": output["id"], "due": queued["due"]},
             )
         await execute(
             session,
@@ -166,7 +215,7 @@ async def _sample(session: AsyncSession, output: dict) -> None:
                 """
                 UPDATE integration_deliveries SET status='CANCELLED',last_error='ACCESS_CHANGED',
                     envelope=NULL,updated_at=now(),next_attempt_at=NULL
-                 WHERE output_id=:id AND NOT test AND status IN ('PENDING','FAILED')
+                 WHERE output_id=:id AND NOT test AND status IN ('PENDING','FAILED') AND envelope IS NOT NULL
             """,
                 {"id": output["id"]},
             )
@@ -198,21 +247,20 @@ async def _claim(session: AsyncSession, output: dict) -> dict | None:
     )
     await execute(
         session,
-        """
-        UPDATE integration_deliveries SET status='FAILED',last_error='EXPIRED',updated_at=now(),
-            envelope=NULL,next_attempt_at=NULL WHERE output_id=:id AND status IN ('PENDING','FAILED')
-            AND (expires_at<=now() OR attempts>=20)
-    """,
-        params,
+        # Cleared FAILED bodies have no effect on claims. The regular sweep handles
+        # them on every route without scanning a week of receipts on each sample.
+        f"""UPDATE integration_deliveries SET {_EXPIRE_FIELDS}
+             WHERE output_id=:id AND status='PENDING' AND (expires_at<=now() OR attempts>=:max_attempts)""",
+        {**params, "max_attempts": _MAX_ATTEMPTS},
     )
-    order = "event_sequence,created_at,id" if output["trigger"] == "alarm" else "created_at,id"
     delivery = await fetch_one(
         session,
         f"""
-        SELECT * FROM integration_deliveries
-         WHERE output_id=:id AND revision=:revision AND status='PENDING' AND (test OR :active)
+        SELECT d.* FROM integration_deliveries d
+         WHERE d.output_id=:id AND d.revision=:revision AND d.status='PENDING' AND (d.test OR :active)
            AND NOT EXISTS (SELECT 1 FROM integration_deliveries WHERE output_id=:id AND status='SENDING')
-         ORDER BY test DESC,{order} LIMIT 1 FOR UPDATE SKIP LOCKED
+         ORDER BY (d.test AND d.next_attempt_at<=now()) DESC,d.test,{_LIVE_ORDER}
+         LIMIT 1 FOR UPDATE SKIP LOCKED
     """,
         {**params, "active": output["state"] == "ACTIVE"},
     )
@@ -318,12 +366,70 @@ async def _record_late_success(session: AsyncSession, delivery: dict, result: Re
     )
 
 
+async def _mqtt_retry_step(session: AsyncSession, delivery: dict) -> int:
+    """Carry backoff across replaced MQTT snapshots, without moving attempts between events."""
+    step = delivery["attempts"]
+    if step >= len(_BACKOFF):
+        return step
+    rows = await fetch_all(
+        session,
+        """
+        SELECT status,last_error,attempts FROM integration_deliveries
+         WHERE tenant_id=:tenant AND output_id=:output AND revision=:revision AND id<>:current
+           AND NOT test AND NOT replay AND attempts>0
+         ORDER BY created_at DESC,id LIMIT :prior
+        """,
+        {
+            "tenant": delivery["tenant_id"], "output": delivery["output_id"], "revision": delivery["revision"],
+            "current": delivery["id"], "prior": len(_BACKOFF) - step,
+        },
+    )
+    for row in rows:
+        if row["status"] != "CANCELLED" or row["last_error"] != "SUPERSEDED":
+            break
+        step += row["attempts"]
+    return step
+
+
+def _configuration_failure(reason: str | None, http_status: int | None) -> bool:
+    return reason in _CONFIGURATION_ERRORS or (reason == "HTTP_REJECTED" and http_status in (401, 403))
+
+
+async def _release_configuration_wait(session: AsyncSession, delivery: dict, current: dict) -> bool:
+    """Only a successful manual check may short-circuit a configuration delay.
+
+    PostgreSQL now() gives the same transaction timestamp to the failed attempt
+    and its sampling deadline. Match that pair, even if the failure subsequently
+    became a replay. A normal long interval must never become an immediate read.
+    """
+    if current["interval_ms"] >= _CONFIG_WAIT_SECONDS * 1000:
+        return False
+    row = await fetch_one(
+        session,
+        """
+        SELECT a.reason,a.http_status
+          FROM integration_deliveries d JOIN integration_delivery_attempts a ON a.delivery_id=d.id
+         WHERE d.tenant_id=:tenant AND d.output_id=:output AND d.revision=:revision AND NOT d.test
+           AND (d.status='FAILED' OR d.id=:delivery) AND a.status='FAILED'
+           AND a.finished_at=CAST(:deadline AS timestamptz)-interval '1 second' * :wait
+           AND a.finished_at>now()-interval '1 second' * :wait
+         LIMIT 1
+        """,
+        {
+            "tenant": delivery["tenant_id"], "output": delivery["output_id"], "revision": delivery["revision"],
+            "delivery": delivery["id"], "deadline": current["next_read_at"], "wait": _CONFIG_WAIT_SECONDS,
+        },
+    )
+    return bool(row and _configuration_failure(row["reason"], row["http_status"]))
+
+
 async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None:
     params = {"id": delivery["output_id"], "delivery": delivery["id"], "attempt": delivery["lease_id"]}
     current = await fetch_one(
         session,
         """
-        SELECT revision,qos,deadband FROM integration_outputs WHERE id=:id FOR UPDATE
+        SELECT revision,qos,deadband,trigger,state,interval_ms,next_read_at
+          FROM integration_outputs WHERE id=:id FOR UPDATE
     """,
         params,
     )
@@ -339,13 +445,20 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     retry = None
     now = datetime.now(timezone.utc)
     if state == "RETRY":
-        retry = now + timedelta(seconds=retry_delay(delivery["attempts"], result.retry_after))
+        step = delivery["attempts"]
+        if (
+            current["qos"] == 1 and current["trigger"] in {"periodic", "change"}
+            and not delivery["test"] and not delivery["replay"]
+        ):
+            step = await _mqtt_retry_step(session, delivery)
+        retry = now + timedelta(seconds=retry_delay(step, result.retry_after))
         if delivery["attempts"] >= _MAX_ATTEMPTS or retry >= delivery["expires_at"]:
             state, retry = "FAILED", None
     params.update(
         status="PENDING" if state == "RETRY" else state,
         attempt_status=state,
         best_effort=current["qos"] == 0,
+        max_attempts=_MAX_ATTEMPTS,
         reason=result.reason,
         next_time=retry,
         http=result.http_status,
@@ -356,7 +469,8 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
         UPDATE integration_deliveries SET status=:status,updated_at=now(),next_attempt_at=:next_time,
             last_error=CASE WHEN :status='SUCCESS' THEN NULL ELSE :reason END,
             lease_id=NULL,lease_until=NULL,
-            envelope=CASE WHEN :best_effort OR :status IN ('SUCCESS','CANCELLED') THEN NULL ELSE envelope END
+            envelope=CASE WHEN :best_effort OR :status IN ('SUCCESS','CANCELLED')
+                                OR attempts>=:max_attempts OR expires_at<=now() THEN NULL ELSE envelope END
          WHERE output_id=:id AND id=:delivery AND lease_id=:attempt AND status='SENDING'
         RETURNING id
     """,
@@ -372,17 +486,33 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     """,
         params,
     )
+    active_snapshot = current["state"] == "ACTIVE" and current["trigger"] in {"periodic", "change"}
+    manual = delivery["test"] or delivery["replay"]
+    params["hold"] = (
+        active_snapshot and not manual and state == "FAILED"
+        and _configuration_failure(result.reason, result.http_status)
+    )
+    params["wait"] = _CONFIG_WAIT_SECONDS
+    params["release"] = (
+        active_snapshot and manual and state == "SUCCESS"
+        and await _release_configuration_wait(session, delivery, current)
+    )
     # Retain only the confirmed, encrypted snapshot for change detection.
-    track = current["deadband"] is not None and not delivery["test"] and not delivery["replay"]
+    track = current["deadband"] is not None and not manual
     params["baseline"] = delivery["envelope"] if track and state == "SUCCESS" else None
     params["clear_baseline"] = result.reason == "ACCESS_CHANGED"
-    params["reset"] = params["clear_baseline"] or (track and state in {"FAILED", "CANCELLED"})
+    params["reset"] = (
+        params["clear_baseline"] or (track and state in {"FAILED", "CANCELLED"})
+        or (params["release"] and delivery["test"])
+    )
     await execute(
         session,
         """
         UPDATE integration_outputs SET last_error=CASE WHEN :status='SUCCESS' THEN NULL ELSE :reason END,
             last_baseline=CASE WHEN :clear_baseline THEN NULL ELSE COALESCE(CAST(:baseline AS bytea),last_baseline) END,
             last_fingerprint=CASE WHEN :reset THEN NULL ELSE last_fingerprint END,
+            next_read_at=CASE WHEN :hold THEN GREATEST(next_read_at,now()+interval '1 second' * :wait)
+                              WHEN :release THEN now() ELSE next_read_at END,
             last_success_at=CASE WHEN :status='SUCCESS' THEN now() ELSE last_success_at END
          WHERE id=:id
     """,
@@ -396,9 +526,22 @@ async def _work(output_id, factory) -> bool:
         output = await fetch_one(
             session,
             """
-            SELECT * FROM integration_outputs WHERE id=:id AND state<>'REVOKED' FOR UPDATE SKIP LOCKED
+            -- Inspect only the latest non-test row via ix_integration_delivery_owner.
+            -- Never select an older failure once a new sample or replay has taken its place.
+            SELECT o.*,latest.updated_at AS exhausted_at,latest.last_error AS exhausted_reason
+              FROM integration_outputs o
+              LEFT JOIN LATERAL (
+                  SELECT d.revision,d.replay,d.status,d.attempts,d.updated_at,d.last_error
+                    FROM integration_deliveries d
+                   WHERE d.tenant_id=o.tenant_id AND d.output_id=o.id AND NOT d.test AND o.state='ACTIVE'
+                     AND o.trigger='change' AND o.qos IS DISTINCT FROM 0 AND o.deadband IS NULL
+                     AND o.last_fingerprint IS NOT NULL
+                   ORDER BY d.created_at DESC,d.updated_at DESC,d.id LIMIT 1
+              ) latest ON latest.revision=o.revision AND NOT latest.replay
+                       AND latest.status='FAILED' AND latest.attempts>=:max_attempts
+             WHERE o.id=:id AND o.state<>'REVOKED' FOR UPDATE OF o SKIP LOCKED
         """,
-            {"id": output_id},
+            {"id": output_id, "max_attempts": _MAX_ATTEMPTS},
         )
         if not output:
             return False
@@ -434,13 +577,13 @@ async def _purge(session: AsyncSession) -> None:
     """Expire encrypted bodies even on inactive drafts. Keep terminal diagnostics for seven days."""
     await execute(
         session,
-        """
-        UPDATE integration_deliveries SET envelope=NULL WHERE id IN (
-            SELECT id FROM integration_deliveries WHERE envelope IS NOT NULL AND status='FAILED'
-               AND (expires_at<=now() OR attempts>=20) LIMIT 5000 FOR UPDATE SKIP LOCKED
+        f"""
+        UPDATE integration_deliveries SET {_EXPIRE_FIELDS} WHERE id IN (
+            SELECT id FROM integration_deliveries WHERE {_EXPIRED}
+            ORDER BY expires_at,id LIMIT 5000 FOR UPDATE SKIP LOCKED
         )
     """,
-        {},
+        {"max_attempts": _MAX_ATTEMPTS},
     )
     await execute(
         session,
@@ -458,16 +601,24 @@ async def _dispatch(session: AsyncSession, active: dict, run) -> float:
     """Look ahead one poll interval, but only start due work. A pending delivery takes precedence."""
     rows = await fetch_all(
         session,
-        """
+        f"""
+        -- A live retry blocks later live events, never a separate synthetic test.
+        -- Find the two heads before applying the horizon. A lease fences both.
+        WITH heads AS (
+            SELECT DISTINCT ON (d.output_id,d.test) d.output_id,d.status,
+                   CASE WHEN d.status='SENDING' THEN d.lease_until ELSE d.next_attempt_at END AS due_at
+              FROM integration_deliveries d
+              JOIN integration_outputs route ON route.id=d.output_id
+             WHERE d.status='SENDING'
+                OR (d.status='PENDING' AND d.revision=route.revision AND (d.test OR route.state='ACTIVE'))
+             ORDER BY d.output_id,d.test,(d.status='SENDING') DESC,{_LIVE_ORDER}
+        ), eligible AS (
+            SELECT output_id, COALESCE(max(due_at) FILTER (WHERE status='SENDING'), min(due_at)) AS due_at
+              FROM heads GROUP BY output_id
+        )
         SELECT o.id, EXTRACT(EPOCH FROM deadline.due_at - now()) AS wait_s
           FROM integration_outputs o
-          LEFT JOIN LATERAL (
-              SELECT min(CASE WHEN d.status='PENDING' THEN d.next_attempt_at ELSE d.lease_until END) AS due_at
-                FROM integration_deliveries d
-               WHERE d.output_id=o.id AND (d.test OR o.state='ACTIVE')
-                 AND ((d.status='PENDING' AND d.next_attempt_at<=now()+interval '1 second' * :horizon)
-                   OR (d.status='SENDING' AND d.lease_until<=now()+interval '1 second' * :horizon))
-          ) pending ON true
+          LEFT JOIN eligible pending ON pending.output_id=o.id
           CROSS JOIN LATERAL (
               SELECT least(pending.due_at,
                            CASE WHEN o.state='ACTIVE' AND o.trigger IN ('change','periodic')

@@ -13,7 +13,7 @@ from factorix.modules.common import fetch_all
 from factorix.modules.history_repository import get_history_provider
 from factorix.platform.errors import AppError
 
-from .calculations import Reading, Segment, combined_ratio, coverage, intersection, ratio, result_unit, summarize, sample_extrema
+from .calculations import Reading, Segment, combined_ratio, coverage, coverage_evidence, intersection, ratio, result_unit, summarize, sample_extrema
 from .contracts import PREVIEW_ROWS, Sources
 
 PAGE = 1000
@@ -272,6 +272,7 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
         source = catalog[b.source_id]
         span = None
         missing = None
+        gap_window = None
         expected = None
         count = 0
         flags = set()
@@ -286,7 +287,7 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
             else:
                 count = len(source_spans)
                 expected = ceil((period.end - period.start).total_seconds() / 60)
-                span, missing = coverage(source_spans, period)
+                span, missing, gap_window = coverage_evidence(source_spans, period)
                 if missing:
                     flags.add("PARTIAL_COVERAGE")
         else:
@@ -304,7 +305,7 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
                 expected = ceil((period.end - period.start).total_seconds() * 1000 / cadence)
             if (cadence or b.max_gap_ms) and "INTERPOLATION_REQUIRED" not in flags:
                 source_spans = segments
-                span, missing = coverage(segments, period)
+                span, missing, gap_window = coverage_evidence(segments, period)
                 if missing:
                     flags.add("PARTIAL_COVERAGE")
             if block.kind in {"trend", "table"}:
@@ -363,7 +364,15 @@ async def evaluate_block(session, ctx, block, period, catalog, *, sample, remain
         rows.extend(data)
         stats.append(source_stats)
         coverage_groups.append(source_spans)
-        issues.extend(issue(block, b.source_id, code) for code in sorted(flags))
+        for code in sorted(flags):
+            detail = issue(block, b.source_id, code)
+            if code == "PARTIAL_COVERAGE" and gap_window:
+                start, end = gap_window
+                detail.update(
+                    source_label=source["label"], gap_from=start.isoformat(), gap_to=end.isoformat(),
+                )
+                detail["message"] = "Coverage is incomplete for this source."
+            issues.append(detail)
     combined = summarize_coverage(stats)
     common = common_spans(coverage_groups)
     if common is not None:

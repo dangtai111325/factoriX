@@ -4,7 +4,7 @@
  *
  * address_json written per protocol (release contract "Source field address schemas"):
  *   mqtt       {topic, jsonpath, qos, timestamp_path?, nullable?, round_digits?}
- *   http       {method:"GET", path, jsonpath, timestamp_path?, nullable?, round_digits?}
+ *   http       {method:"GET"|"POST", path, jsonpath, timestamp_path?, nullable?, round_digits?}
  *   websocket  {jsonpath, timestamp_path?, nullable?, round_digits?}
  *   opcua      {node_id, timestamp_node_id?, nullable?, round_digits?}
  *   modbus_tcp {unit_id, register_area, offset, native_type, register_count, word_order, role?, nullable?, round_digits?}
@@ -72,6 +72,7 @@ export interface FieldRow {
 
 export interface AddressSettings {
   protocol: ProtocolType;
+  httpMethod?: 'GET' | 'POST';
   mqttQos: number;
   timestampMode: TimestampMode;
   timestampPath: string;
@@ -188,7 +189,7 @@ export function buildAddress(row: FieldRow, settings: AddressSettings): Record<s
     case 'mqtt':
       return { topic: (row.topic || '').trim(), jsonpath: (row.jsonpath || '$').trim(), qos: settings.mqttQos, ...timestampExtras(settings), ...extras };
     case 'http':
-      return { method: 'GET', path: (row.path || '/').trim(), jsonpath: (row.jsonpath || '$').trim(), ...timestampExtras(settings), ...extras };
+      return { method: settings.httpMethod || 'GET', path: (row.path || '/').trim(), jsonpath: (row.jsonpath || '$').trim(), ...timestampExtras(settings), ...extras };
     case 'websocket':
       return { jsonpath: (row.jsonpath || '$').trim(), ...timestampExtras(settings), ...extras };
     case 'opcua': {
@@ -215,13 +216,13 @@ export function buildAddress(row: FieldRow, settings: AddressSettings): Record<s
   }
 }
 
-export function describeAddress(row: FieldRow, protocol: ProtocolType): string {
+export function describeAddress(row: FieldRow, protocol: ProtocolType, httpMethod: 'GET' | 'POST' = 'GET'): string {
   if (isNewProtocol(protocol)) return row.structuredAddress ? addressSummary(protocol, row.structuredAddress) : 'Not configured';
   switch (protocol) {
     case 'mqtt':
       return `${row.topic || '?'} · ${row.jsonpath || '$'}`;
     case 'http':
-      return `GET ${row.path || '/'} · ${row.jsonpath || '$'}`;
+      return `${httpMethod} ${row.path || '/'} · ${row.jsonpath || '$'}`;
     case 'websocket':
       return row.jsonpath || '$';
     case 'opcua':

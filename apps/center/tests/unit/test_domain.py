@@ -63,8 +63,8 @@ def test_frm_007_division_warning() -> None:
 
 
 def test_map_001_nested_and_index() -> None:
-    document = {"factory": {"machine": {"name": "AA10-01"}}, "measurements": [{"value": 1}, {"value": 2}]}
-    assert eval_path("$.factory.machine.name", document) == ["AA10-01"]
+    document = {"factory": {"machine": {"name": "UNIT-01"}}, "measurements": [{"value": 1}, {"value": 2}]}
+    assert eval_path("$.factory.machine.name", document) == ["UNIT-01"]
     assert eval_path("$.measurements[0].value", document) == [1]
     assert eval_path("$.measurements[*].value", document) == [1, 2]
 
@@ -213,17 +213,17 @@ def test_res_001_cycle_and_code() -> None:
         assert_no_cycle([(second, first)], first, second)
     with pytest.raises(ResourceInvariantError):
         validate_code("bad code")
-    assert validate_code("AA10-01") == "AA10-01"
+    assert validate_code("UNIT-01") == "UNIT-01"
 
 
 def test_out_001_optional_segment_omitted_and_wildcard_rejected() -> None:
     topic = default_factory_topic(
-        {"enterprise": "TIPA", "site": "DongNai", "plant": "Factory-1", "zone": None, "line": None, "resource": "AA10-01"},
+        {"enterprise": "ORG", "site": "SiteA", "plant": "Plant-A", "zone": None, "line": None, "resource": "UNIT-01"},
         "state",
     )
-    assert topic == "fx/v1/TIPA/DongNai/Factory-1/AA10-01/state"
+    assert topic == "fx/v1/ORG/SiteA/Plant-A/UNIT-01/state"
     with pytest.raises(TopicError):
-        render_topic("fx/v1/{resource}/#", {"resource": "AA10-01"})
+        render_topic("fx/v1/{resource}/#", {"resource": "UNIT-01"})
 
 
 def test_csv_001_formula_injection() -> None:

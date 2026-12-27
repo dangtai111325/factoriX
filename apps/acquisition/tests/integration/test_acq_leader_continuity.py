@@ -1,0 +1,101 @@
+"""Session continuity with two acquisition workers against disposable PostgreSQL."""
+
+import asyncio
+import os
+from urllib.parse import urlsplit
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from factorix_acquisition.config_provider import PgLeaderLock, to_asyncpg_dsn
+from factorix_acquisition.jobs import build_specs
+from factorix_acquisition.runtime import AcquisitionRuntime
+
+
+def _test_dsn():
+    if os.getenv("FACTORIX_ENVIRONMENT") != "test" or os.getenv("FACTORIX_ENABLE_DESTRUCTIVE_TESTS") != "YES_I_USE_EPHEMERAL_DB":
+        pytest.skip("Requires an explicitly enabled ephemeral PostgreSQL fixture.")
+    dsn = to_asyncpg_dsn(os.environ["FACTORIX_DATABASE_URL"])
+    parsed = urlsplit(dsn)
+    if parsed.hostname not in {"127.0.0.1", "localhost", "postgres-test"} or parsed.path != "/factorix_test":
+        raise RuntimeError("Acquisition lock tests require the local factorix_test database.")
+    return dsn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sign", [1, -1])
+async def test_losing_exact_bigint_lock_requires_demotion_even_with_other_locks(sign):
+    dsn = _test_dsn()
+    key = sign * ((1 << 48) + (uuid4().int & 0xFFFFFFFF))
+    first, second = PgLeaderLock(dsn, key), PgLeaderLock(dsn, key)
+    try:
+        assert await first.probe() and await first.probe()
+        assert not await second.probe()
+        await first._conn.execute("SELECT pg_advisory_lock($1::bigint)", key + 1)
+        assert await first._conn.fetchval("SELECT pg_advisory_unlock($1::bigint)", key)
+        assert not await first.probe()
+        assert await second.probe()
+        assert not await first.probe()
+    finally:
+        await first.release()
+        await second.release()
+
+
+@pytest.mark.asyncio
+async def test_active_standby_session_loss_stops_old_reader_and_allows_takeover():
+    dsn = _test_dsn()
+    key = uuid4().int & ((1 << 63) - 1)
+    snapshot = {
+        "connections": [{"id": "c", "protocol": "modbus_tcp"}],
+        "jobs": [{"id": "j", "connection_id": "c"}],
+        "source_fields": [{"id": "f", "acquisition_job_id": "j"}],
+        "signal_bindings": [{"source_field_id": "f"}],
+    }
+    reads = [[], []]
+    loop = asyncio.get_running_loop()
+
+    def worker(index):
+        runtime = AcquisitionRuntime(
+            config_provider=None, control_plane=SimpleNamespace(finish_commissioning=None),
+            publisher=SimpleNamespace(), leader_lock=PgLeaderLock(dsn, key), leader_probe_s=0.05,
+        )
+        runtime.snapshot = snapshot
+        runtime.specs = build_specs(snapshot)
+
+        async def read_loop(runner):
+            while True:
+                reads[index].append(loop.time())
+                await asyncio.sleep(0.005)
+
+        runtime._job_main = read_loop
+        return runtime
+
+    first, second = worker(0), worker(1)
+    tasks = [asyncio.create_task(first._leader_loop())]
+    try:
+        async with asyncio.timeout(3):
+            while len(reads[0]) < 3:
+                await asyncio.sleep(0.01)
+            tasks.append(asyncio.create_task(second._leader_loop()))
+            await asyncio.sleep(0.15)
+            assert not reads[1] and first._is_leader and not second._is_leader
+            # Only tear down this fixture's own lock session, never an external backend.
+            lost = loop.time()
+            first.leader_lock.dsn = "postgresql://127.0.0.1:1/factorix_test"  # still isolated after session loss
+            first.leader_lock._conn.terminate()
+            while first.job_tasks or not reads[1]:
+                await asyncio.sleep(0.01)
+            old_count = len(reads[0])
+            await asyncio.sleep(0.15)
+            assert not first._is_leader and second._is_leader
+            assert len(reads[0]) == old_count and len(reads[1]) > 3
+            assert reads[0][-1] - lost < 0.25
+            print(f"Last old read after session loss: {reads[0][-1] - lost:.3f}s, takeover: {reads[1][0] - lost:.3f}s")
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for runtime in (first, second):
+            await runtime._demote()
+            await runtime.leader_lock.release()

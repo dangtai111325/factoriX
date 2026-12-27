@@ -49,6 +49,7 @@ import type { CanvasViewActions } from '../components/DashboardCanvas';
 import { WidgetCell } from '../components/WidgetCell';
 import { SymbolLiveDataDialog } from '../components/SymbolLiveDataDialog';
 import { BBOX_ANCHORS, bboxAnchorXY, findAnchorTarget, hasBBoxAnchors, isBBoxPort, resolveEndpoint } from './connectionGeometry';
+import { canStart, drawings, startDrawing } from './starterDrawings';
 import { SymbolRenderer } from './SymbolRenderer';
 
 export interface CanvasModeEditProps {
@@ -163,6 +164,9 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
   }, [symbolCatalog]);
 
   const objects = doc.objects || [];
+  const examples = mode === 'edit' && edit && pidFeatures && !objects.length
+    ? drawings.filter((drawing) => canStart(doc, symbolMap, drawing, edit.maxObjects))
+    : [];
   const byId = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects]);
   const ordered = useMemo(() => objects.slice().sort((a, b) => a.geometry.z_index - b.geometry.z_index), [objects]);
   const widgetById = useMemo(() => new Map(doc.widgets.map((w) => [w.id, w])), [doc.widgets]);
@@ -678,6 +682,33 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
         </div>
       </div>
 
+      {examples.length > 0 && edit && (
+        <section aria-label="Start a process drawing" className="shrink-0 px-3 py-2 border-b max-h-[42%] overflow-y-auto"
+          style={{ color: theme.text, background: theme.surface, borderColor: theme.border }}>
+          <h3 className="text-sm font-semibold">Start a process drawing</h3>
+          <p className="text-xs mt-1" style={{ color: theme.text_muted }}>
+            Choose a monitoring sketch or drag symbols onto the canvas. Select each device to link real data.
+          </p>
+          <div className="grid gap-2 mt-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(185px, 100%), 1fr))' }}>
+            {examples.map((drawing) => (
+              <button type="button" key={drawing.title} className="text-left p-2 border rounded-lg hover:shadow-sm focus-visible:ring-2"
+                style={{ borderColor: theme.border }} onClick={() => {
+                  const next = startDrawing(doc, symbolMap, drawing, edit.maxObjects);
+                  const first = next.objects?.[0];
+                  if (!first || next === doc) return;
+                  edit.onChangeDocument(next);
+                  setSelectedIds([first.id]);
+                  edit.onSelectObject(first.id);
+                }}>
+                <span className="block text-xs font-bold">{drawing.title}</span>
+                <span className="block text-xs mt-0.5" style={{ color: theme.text_muted }}>{drawing.description}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs mt-1.5" style={{ color: theme.text_muted }}>No live sources are selected. Undo removes the sketch in one step.</p>
+        </section>
+      )}
+
       {/* Scrollable / Pannable Plane Viewport */}
       <div
         className="flex-1 min-h-0 overflow-auto relative flex items-center justify-center p-3"
@@ -951,7 +982,7 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
             );
           })()}
 
-          {!objects.length && (
+          {!objects.length && !examples.length && (
             <div
               style={{
                 position: 'absolute',

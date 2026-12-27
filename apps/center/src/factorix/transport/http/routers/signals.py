@@ -8,7 +8,7 @@ from fastapi import Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.application.installation import require_capability
+from factorix.transport.http.guards import require_capability
 from factorix.application.replication.adapters import list_unified_signals
 from factorix.modules import collect, telemetry
 from factorix.modules import usage

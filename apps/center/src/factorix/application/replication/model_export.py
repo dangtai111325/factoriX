@@ -5,6 +5,7 @@ import json
 from uuid import UUID
 
 from factorix.modules.common import execute, fetch_all
+from factorix.modules.model_field_units import EXPORT_FIELD_UNIT, LOCAL_FIELD_UNIT
 
 from .external_export import _BINDINGS, _owner_context, _shareable
 
@@ -18,7 +19,7 @@ async def mark_model_fields(session, tenant, origin, trust, revision, models, si
     # Identity metadata follows the already policy-filtered Edge→Center field catalog.
     # Separate external_export declarations below control any onward disclosure.
     identity_rows = await fetch_all(session, """
-        SELECT i.model_id,i.schema_revision,i.field_path,i.field_id,i.unit,i.data_type
+        SELECT i.model_id,i.schema_revision,i.field_path,i.field_id,""" + LOCAL_FIELD_UNIT + """ AS unit,i.data_type
           FROM integration_model_fields i JOIN output_groups g ON g.id=i.model_id AND g.tenant_id=i.tenant_id
          WHERE i.tenant_id=:tenant AND i.model_id=ANY(CAST(:models AS uuid[])) AND g.status='ACTIVE'
            AND i.active AND NOT i.replica AND i.schema_revision=g.version
@@ -35,7 +36,7 @@ async def mark_model_fields(session, tenant, origin, trust, revision, models, si
             UNION ALL SELECT r.id,t.ancestry || r.id FROM resources r JOIN tree t ON t.id=r.parent_id
              WHERE r.tenant_id=:tenant AND r.status='ACTIVE' AND r.archived_at IS NULL AND NOT r.id=ANY(t.ancestry)
         )
-        SELECT i.model_id,i.field_id,i.field_path,i.data_type,i.unit,o.version,p.allow_aggregate_only,
+        SELECT i.model_id,i.field_id,i.field_path,i.data_type,""" + EXPORT_FIELD_UNIT + """ AS unit,o.version,p.allow_aggregate_only,
                COALESCE(t.ancestry,ARRAY[]::uuid[]) AS ancestry, o.sample_ms,o.state,
                ARRAY(SELECT r.ref_id FROM model_refs r WHERE r.model_id=i.model_id AND r.tenant_id=i.tenant_id AND ref_kind='signal') AS deps,
                ARRAY(SELECT r.ref_id FROM model_refs r WHERE r.model_id=i.model_id AND r.tenant_id=i.tenant_id AND ref_kind='resource') AS assets

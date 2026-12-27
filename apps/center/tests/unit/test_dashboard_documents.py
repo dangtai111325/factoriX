@@ -402,3 +402,26 @@ def test_v1_documents_are_not_upgraded() -> None:
     assert upgrade_document(raw) == (raw, [])
     assert validate_structure({})[0] == default_document()  # empty legacy draft: nothing to note
     assert validate_structure({})[1] == []
+
+
+@pytest.mark.parametrize(("kind", "key"), [("frequency_spectrum", "input_kind"), ("spc", "limit_mode")])
+def test_analysis_defaults_warn_when_a_source_is_added(kind: str, key: str) -> None:
+    draft, issues = validate_structure(doc(widget("w_analysis", kind)))
+    assert draft is not None and issues == []
+    assert codes(completeness_issues(draft)) == ["TOO_FEW_BINDINGS"]
+
+    draft["widgets"][0]["bindings"] = [sig()]
+    bound, issues = validate_structure(draft)
+    assert bound is not None
+    assert [(i["severity"], i["code"], i["path"]) for i in issues] == [
+        ("warning", "OPTION_MISSING", f"widgets[0].options.{key}"),
+    ]
+    assert validate_structure(bound) == (bound, issues)
+
+
+def test_unbound_analysis_drafts_still_check_explicit_settings() -> None:
+    assert "OUT_OF_RANGE" in check(doc(widget("w_analysis", "spc", lcl=15, ucl=10)))[1]
+    _, issues = validate_structure(doc(widget("w_analysis", "frequency_spectrum", fft_size=300)))
+    assert [(i["severity"], i["code"], i["path"]) for i in issues] == [
+        ("warning", "OUT_OF_RANGE", "widgets[0].options.fft_size"),
+    ]

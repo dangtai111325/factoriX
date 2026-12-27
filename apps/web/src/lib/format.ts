@@ -1,3 +1,4 @@
+import { displayNumber, displayTimestamp } from './displayFormat'
 /** Display helpers for live values, qualities and timestamps (no rounding of received values). */
 import { serverNowMs } from './liveStream'
 
@@ -17,15 +18,15 @@ export function normalizeQuality(value: unknown): QualityCode {
   return 'BAD'
 }
 
-const qualityPercent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 2 })
+const qualityPercent = (ratio: number) => displayNumber(ratio, { style: 'percent', maximumFractionDigits: 2 })
 
 /** Reserve 0% and 100% for exact counts, even in very large fleets. */
 export function formatGoodQualityPercent(good: number, active: number): string {
   if (active <= 0 || good < 0 || good > active) return '—'
   const ratio = good / active
-  if (good > 0 && ratio < 0.0001) return '<0.01%'
-  if (good < active && ratio > 0.9999) return '>99.99%'
-  return qualityPercent.format(ratio)
+  if (good > 0 && ratio < 0.0001) return '<' + qualityPercent(0.0001)
+  if (good < active && ratio > 0.9999) return '>' + qualityPercent(0.9999)
+  return qualityPercent(ratio)
 }
 
 export const QUALITY_LABEL: Record<QualityCode, string> = {
@@ -82,6 +83,10 @@ export function formatValue(value: unknown): string {
  */
 export function formatCurrentSignalValue(value: unknown, quality: unknown, enabled = true): string {
   const status = normalizeQuality(quality)
+  if (enabled && typeof value === 'number' && Number.isFinite(value) &&
+      (status === 'GOOD' || status === 'UNCERTAIN' || status === 'STALE' || status === 'PAUSED')) {
+    return displayNumber(value, { maximumSignificantDigits: 17 })
+  }
   return formatValue(enabled && (status === 'GOOD' || status === 'UNCERTAIN' || status === 'STALE' || status === 'PAUSED') ? value : null)
 }
 
@@ -155,13 +160,12 @@ export function timeAgo(iso: string | null | undefined): string {
   return `${Math.floor(diffHour / 24)} d ago`
 }
 
-/** Absolute local timestamp with milliseconds, e.g. 2026-11-06 10:41:25.123 */
+/** Account-local timestamp with milliseconds, e.g. 2026-11-06 10:41:25.123 */
 export function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return '—'
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return String(iso)
-  const pad = (n: number, w = 2) => String(n).padStart(w, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+  return displayTimestamp(date)
 }
 
 /**

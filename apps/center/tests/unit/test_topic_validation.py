@@ -38,7 +38,7 @@ def test_con07_leading_slash_empty_level_dollar():
 
 def test_con08_valid_wildcards():
     # Valid topic with single-level and multi-level wildcards
-    assert_valid_topic("uns/TIPA/+/Factory-1/#")
+    assert_valid_topic("uns/ORG/+/SiteWest/#")
     assert_valid_topic("sensors/temp")
     assert_valid_topic("a/b/c/+")
     assert_valid_topic("#")

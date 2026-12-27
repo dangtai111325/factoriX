@@ -1,0 +1,125 @@
+import React from 'react';
+import { configureDisplay } from '../src/lib/displayFormat';
+import { formatNumber, formatTime } from '../src/features/dashboard/format';
+import { fromLocalInput, rangeFromParams, toLocalInput } from '../src/features/dashboard/timeRange';
+import { timeFull, timeTick } from '../src/features/dashboard/widgets/data';
+import { renderToStaticMarkup as render } from 'react-dom/server.browser';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DashboardHeading, DashboardSampleTime } from '../src/features/dashboard/components/DashboardHeading';
+import { WidgetFrame, type WidgetFrameProps } from '../src/features/dashboard/components/WidgetFrame';
+import { DividerWidget } from '../src/features/dashboard/widgets/DividerWidget';
+import { placeMenu } from '../src/components/common/controlGeometry';
+import { BUILTIN_TOKENS } from '../src/features/dashboard/theme';
+import type { WidgetRendererProps } from '../src/features/dashboard/types';
+
+const theme = BUILTIN_TOKENS.factorix_light;
+const label = 'Factory with a complete process description and a long asset name';
+
+test('phone and tablet menus stay within viewport near both sides of the toolbar', () => {
+  for (const [width, height] of [[320, 568], [375, 812], [768, 840], [1440, 900]]) {
+    for (const left of [12, width / 3, width - 135]) {
+      for (const align of ['left', 'right'] as const) {
+        const panel = Math.min(0.92 * width, align === 'left' ? 340 : 460);
+        const anchor = { left, right: left + 120, top: 80, bottom: 112 };
+        const pos = placeMenu(anchor, panel, width, height, align);
+        const x = left + pos.left;
+        assert.ok(x >= 8 && x + panel <= width - 8);
+        assert.equal(pos.upwards, false);
+        assert.ok(112 + 6 + pos.maxHeight <= height - 8);
+        const low = { ...anchor, top: height - 126, bottom: height - 94 };
+        const above = placeMenu(low, panel, width, height, align);
+        assert.equal(above.upwards, true);
+        assert.ok(low.top - 6 - above.maxHeight >= 8);
+      }
+    }
+  }
+});
+
+test('compact dashboard heading keeps site and link state outside collapsed metadata', () => {
+  const html = render(<DashboardHeading
+    dash={{ name: 'Unit summary', description: label, revision: 3, published_at: '' }}
+    remote={{ origin_label: 'Remote', origin_installation_id: 'site', link_status: 'OFFLINE',
+      capability: 'read_only_viewer', updated_at: null }}
+    back="All dashboards" actions="Kiosk"
+  />);
+  assert.match(html, /<h1[^>]*>Unit summary<\/h1>/);
+  assert.match(html, /Read-only Edge mirror · Remote · Link OFFLINE/);
+  assert.ok(html.indexOf('Link OFFLINE') < html.indexOf('<details'));
+  assert.match(html, /<summary[^>]*>Details · Revision 3 · mirrored —<\/summary>/);
+  assert.ok(html.includes(label));
+  assert.doesNotMatch(html, /Invalid Date/);
+});
+
+test('dashboard labels and range inputs follow profile settings while preserving instants', () => {
+  for (const at of [null, NaN]) assert.equal(render(<DashboardSampleTime at={at} />), '');
+  const at = Date.parse('2026-12-27T17:23:14.025Z');
+  try {
+    configureDisplay({ timezone: 'Asia/Ho_Chi_Minh', locale: 'vi-VN' });
+    const html = render(<DashboardSampleTime at={at} />);
+    assert.match(html, /2026-12-28 00:23:14 Asia\//);
+    assert.match(html, /2026-12-27T17:23:14.025Z/);
+    assert.doesNotMatch(html, /fresh/i);
+    assert.equal(formatNumber(1234.5, 1), '1.234,5');
+    assert.equal(formatTime(at), '2026-12-28 00:23:14');
+    assert.equal(timeTick(at, 900_000), '00:23:14');
+    assert.equal(timeFull(at), '2026-12-28 00:23:14.025 UTC+07:00');
+    assert.equal(toLocalInput(at), '2026-12-28T00:23:14.025');
+    assert.equal(fromLocalInput(toLocalInput(at)), at);
+    configureDisplay({ timezone: 'UTC' });
+    assert.match(render(<DashboardSampleTime at={at} />), /2026-12-27 17:23:14 UTC/);
+    assert.equal(formatTime(0), '1970-01-01 00:00:00');
+  } finally { configureDisplay(); }
+});
+
+test('an ambiguous local hour requires an explicit instant and both offsets stay distinguishable', () => {
+  try {
+    configureDisplay({ timezone: 'America/New_York' });
+    assert.equal(fromLocalInput('2026-03-08T02:15'), null);
+    assert.equal(fromLocalInput('2026-11-01T01:30'), null);
+    assert.equal(rangeFromParams(new URLSearchParams({ from: '2026-11-01T01:30', to: '2026-11-01T03:00' })), null);
+    const from = '2026-11-01T05:30:00.000Z', to = '2026-11-01T06:30:00.000Z';
+    assert.deepEqual(rangeFromParams(new URLSearchParams({ from, to })), { kind: 'absolute', start: from, end: to });
+    assert.match(timeFull(Date.parse(from)), /01:30:00.000 UTC-04:00/);
+    assert.match(timeFull(Date.parse(to)), /01:30:00.000 UTC-05:00/);
+  } finally { configureDisplay(); }
+});
+
+test('long section labels are buttons in view, never a drag obstacle in edit', () => {
+  const props = { options: { label }, theme, size: { width: 310, height: 30 } } as WidgetRendererProps;
+  const html = render(<DividerWidget {...props} mode="view" />);
+  assert.ok(html.includes('aria-label="Section name · ' + label + '"'));
+  assert.match(html, /<button[^>]*aria-haspopup="dialog"/);
+  assert.doesNotMatch(html, /role="separator"/);
+  const edit = render(<DividerWidget {...props} mode="edit" />);
+  assert.match(edit, /role="separator"/);
+  assert.doesNotMatch(edit, /<button/);
+});
+
+test('long panel titles, mirror origins and notes have explicit touch and keyboard actions', () => {
+  const props = {
+    widget: { type: 'history_table', id: 'w_table', title: label },
+    options: { description: 'Checkpoint status' }, theme, mode: 'view',
+    data: { status: 'ready', series: [{ readOnly: true, provenance: { origin_label: 'Operations' } }], warnings: ['Limited range'] },
+    range: { kind: 'relative', last: '1h' },
+  } as unknown as WidgetFrameProps;
+  const html = render(<WidgetFrame {...props} />);
+  assert.ok(html.includes('aria-label="Panel details · ' + label + '"'));
+  assert.match(html, /aria-label="Edge mirror · Read-only Edge mirror from Operations/);
+  assert.match(html, /aria-label="Panel notes · Limited range"/);
+  assert.equal((html.match(/aria-haspopup="dialog"/g) || []).length, 3);
+  assert.doesNotMatch(render(<WidgetFrame {...props} mode="edit" />), /aria-haspopup="dialog"/);
+});
+
+test('full action menu fits beyond a clipped one-row widget at both ends of the viewport', () => {
+  for (const align of ['left', 'right'] as const) {
+    for (const left of [12, 335]) {
+      const anchor = { left, right: left + 28, top: 732, bottom: 760 };
+      const pos = placeMenu(anchor, 220, 375, 812, align);
+      assert.ok(left + pos.left >= 8 && left + pos.left + 220 <= 367);
+      assert.ok(pos.upwards && pos.maxHeight >= 160);
+      const top = placeMenu({ ...anchor, top: 24, bottom: 52 }, 220, 375, 812, align);
+      assert.ok(!top.upwards && top.maxHeight >= 160);
+    }
+  }
+});

@@ -820,7 +820,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
         assert [(float(r['value_a']),float(r['value_b']),float(r['value_d'])) for r in rows]==[(125.,150.,275.)]
         assert await pg.fetchval("SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1 AND status='CONFIRMED'",tid)==1
         sig_oid, sig_mapped, rid, roid = (uuid4() for _ in range(4))
-        await pg.execute("INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES ($1,$2,$3,$4,'machine','KF-301','KF-301')",rid,tid,origin,roid)
+        await pg.execute("INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES ($1,$2,$3,$4,'machine','EQ-7','EQ-7')",rid,tid,origin,roid)
         await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'resource',$5,$6)",uuid4(),tid,origin,otid,roid,rid)
         await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'signal',$5,$6)",uuid4(),tid,origin,otid,sig_oid,sig_mapped)
         await pg.execute("INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES ($1,$2,$3,$4,$5,'power','Power','float64')",sig_mapped,tid,origin,sig_oid,rid)
@@ -920,7 +920,11 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
 
 
 @pytest.mark.asyncio
-async def test_strict_center_model_physical_stored_rows():
+@pytest.mark.parametrize("readings", [
+    ((125., 4500.), (150., 5200.)),
+    ((70., 840.), (65., 650.), (15., 85.)),
+])
+async def test_strict_center_model_physical_stored_rows(readings):
     from factorix.application.replication.live_apply import persist_live_latest
     from factorix.application.dashboards.sources import resolve_sources
     from factorix.modules.storage_revisions import StorageRevisionService, stable_spec_from, subtable_spec_from
@@ -936,15 +940,15 @@ async def test_strict_center_model_physical_stored_rows():
         tid, db = seeded['tenant_id'], seeded['db_name']
         now = datetime.now(timezone.utc).replace(microsecond=0)
         cfgs, children, fleets = [], [], []
-        for number, values in enumerate(((125.,4500.),(150.,5200.)),1):
+        for number, values in enumerate(readings, 1):
             origin,otid,fleet,rid,roid = (uuid4() for _ in range(5))
             await pg.execute("INSERT INTO fleet_installations (id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,tls_fingerprint,enrollment_state,link_status,last_seen_at) VALUES ($1,$2,$3,$4,$5,'https://edge.invalid','fixture','CONFIRMED','ONLINE',$6)",fleet,tid,origin,otid,f'Edge {number}',now)
             await _trust_edge(pg, tid, fleet, origin, otid)
-            await pg.execute("INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES ($1,$2,$3,$4,'machine','KF-301','KF-301')",rid,tid,origin,roid)
+            await pg.execute("INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES ($1,$2,$3,$4,'machine','EQ-7','EQ-7')",rid,tid,origin,roid)
             await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'resource',$5,$6)",uuid4(),tid,origin,otid,roid,rid)
-            factory={'key':f'factory_{number:02}','origin_installation_id':str(origin)}
+            factory={'key':f'source_{number}','origin_installation_id':str(origin)}
             samples=[]
-            for key,val,unit in zip(('production_rate','power'),values,('t/h','kW')):
+            for key,val,unit in zip(('production_rate','power'),values,('units/h','kW')):
                 sid,mapped=uuid4(),uuid4()
                 await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'signal',$5,$6)",uuid4(),tid,origin,otid,sid,mapped)
                 await pg.execute("INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type,unit) VALUES ($1,$2,$3,$4,$5,$6,$6,'float64',$7)",mapped,tid,origin,sid,rid,key,unit)
@@ -955,12 +959,20 @@ async def test_strict_center_model_physical_stored_rows():
             async with maker() as session, session.begin():
                 await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=samples,received_at=now)
             cfgs.append(factory);fleets.append(fleet)
-        r1,r2=[f'{{{{sig:{f["production_rate_signal_id"]}}}}}' for f in cfgs]
-        p1,p2=[f'{{{{sig:{f["power_signal_id"]}}}}}' for f in cfgs]
-        missing=f'isnull({r1}) or isnull({r2}) or isnull({p1}) or isnull({p2})'
-        formulas=[('total_production_rate','float',f'{r1}+{r2}'),('total_power','float',f'{p1}+{p2}'),('specific_energy_rate','float',f'({p1}+{p2})/({r1}+{r2})'),('status','string',f"if({missing}, 'INCOMPLETE', 'VALID')"),('reason','string',f"if({missing}, 'STRICT_INCOMPLETE', null)"),('coverage','string',f"concat(str(if(isnull({r1}) or isnull({p1}), 0, 1) + if(isnull({r2}) or isnull({p2}), 0, 1)), '/2')")]
+        rates = [f'{{{{sig:{f["production_rate_signal_id"]}}}}}' for f in cfgs]
+        powers = [f'{{{{sig:{f["power_signal_id"]}}}}}' for f in cfgs]
+        missing = " or ".join(f"isnull({key})" for key in rates + powers)
+        count = " + ".join(f"if(isnull({rate}) or isnull({power}), 0, 1)" for rate, power in zip(rates, powers))
+        formulas = [
+            ("total_production_rate", "float", "+".join(rates)),
+            ("total_power", "float", "+".join(powers)),
+            ("specific_energy_rate", "float", f"({'+'.join(powers)})/({'+'.join(rates)})"),
+            ("status", "string", f"if({missing}, 'INCOMPLETE', 'VALID')"),
+            ("reason", "string", f"if({missing}, 'STRICT_INCOMPLETE', null)"),
+            ("coverage", "string", f"concat(str({count}), '/{len(cfgs)}')"),
+        ]
         children.extend({'type':'field','mode':'calculated','key':key,'value_type':vt,'expr':expr} for key,vt,expr in formulas)
-        spec,issues=B.normalize_spec({'version':2,'root':{'type':'object','children':children},'strict':{'mode':'multi_edge_summary','production_unit':'t/h','power_unit':'kW','specific_energy_unit':'kWh/t','factories':cfgs}})
+        spec,issues=B.normalize_spec({'version':2,'root':{'type':'object','children':children},'strict':{'mode':'multi_edge_summary','production_unit':'units/h','power_unit':'kW','specific_energy_unit':'kWh/unit','factories':cfgs}})
         assert not issues,issues
         model_id=uuid4()
         await pg.execute("INSERT INTO output_groups (id,tenant_id,key,display_name,topic_template,projection_policy_json,version,status,kind,emit_policy_json,spec_json,sample_ms,state,created_at,updated_at) VALUES ($1,$2,'strict_summary','Strict summary','','{}'::jsonb,1,'ACTIVE','STATE','{}'::jsonb,$3::jsonb,1000,'RUNNING',$4,$4)",model_id,tid,json.dumps(spec),now)
@@ -989,10 +1001,14 @@ async def test_strict_center_model_physical_stored_rows():
         rows=await td.query_rows(f"SELECT total_production_rate,total_power,specific_energy_rate,status,reason,coverage,quality,source_timestamp FROM `{db}`.`{sub}` ORDER BY ts")
         assert len(rows)==2
         good,stale=rows
-        assert float(good['total_production_rate'])==275 and float(good['total_power'])==9700
-        assert float(good['specific_energy_rate'])==pytest.approx(9700/275)
-        assert good['coverage']=='2/2' and good['quality']=='GOOD' and good['source_timestamp'] is not None
-        assert stale['total_power'] is None and stale['reason'] and stale['coverage']=='0/2' and stale['quality']!='GOOD'
+        rate_total = sum(rate for rate, _ in readings)
+        power_total = sum(power for _, power in readings)
+        assert float(good["total_production_rate"]) == rate_total and float(good["total_power"]) == power_total
+        assert float(good["specific_energy_rate"]) == pytest.approx(power_total / rate_total)
+        assert good["coverage"] == f"{len(cfgs)}/{len(cfgs)}"
+        assert good["quality"] == "GOOD" and good["source_timestamp"] is not None
+        assert stale["total_power"] is None and stale["reason"] and stale["coverage"] == f"0/{len(cfgs)}"
+        assert stale["quality"] != "GOOD"
     finally:
         if seeded is not None:
             tid=seeded['tenant_id'];REC.invalidate_bindings(tid)

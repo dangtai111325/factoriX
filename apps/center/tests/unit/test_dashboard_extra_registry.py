@@ -88,3 +88,51 @@ def test_all_eight_builtin_templates_instantiate_cleanly() -> None:
         norm, issues = validate_structure(inst)
         assert norm is not None, (tpl["id"], issues)
         assert completeness_issues(norm) == [], (tpl["id"], completeness_issues(norm))
+
+
+def test_fft_options_warn_before_showing_an_unverifiable_spectrum() -> None:
+    wt = R.WIDGET_TYPES["frequency_spectrum"]
+
+    def warnings(**options):
+        _, issues = R.normalize_options(wt, {"input_kind": "waveform", **options})
+        return {key for severity, _, key, _ in issues if severity == "warning"}
+
+    assert warnings(fft_size=128, sample_rate_hz=50, frequency_max=20) == set()
+    assert "fft_size" in warnings(fft_size=300)
+    assert "fft_size" in warnings(fft_size=8192)
+    assert "input_kind" in warnings(input_kind="spectrum")
+    assert "view" in warnings(view="spectrogram")
+    assert "frequency_min" in warnings(sample_rate_hz=50, frequency_min=30)
+
+
+def test_spc_distinguishes_supplied_limits_from_a_window_estimate() -> None:
+    wt = R.WIDGET_TYPES["spc"]
+
+    def warnings(**options):
+        _, issues = R.normalize_options(wt, options)
+        return {key for severity, _, key, _ in issues if severity == "warning"}
+
+    assert warnings(limit_mode="baseline_compute") == set()
+    assert warnings(lcl=10.25, center_line=10.5, ucl=10.75) == set()
+    assert "center_line" in warnings(ucl=10.75)
+    assert "center_line" in warnings(lcl=9, center_line=10.5, ucl=10.75)
+    assert "center_line" in warnings(lcl=9, center_line=9, ucl=11)
+    assert "limit_mode" in warnings(center_line=10.5)
+    assert "chart_type" in warnings(chart_type="xbar_r", limit_mode="baseline_compute")
+
+
+def test_operating_envelope_preserves_the_vertex_contract_and_flags_display_mismatches():
+    widget = R.WIDGET_TYPES["operating_envelope"]
+    triangle = [{"id": "tri", "vertices": [[0, 0], [5, 0], [0, 5]]}]
+    normalized, problems = R.normalize_options(widget, dict(region_kind="polygon", regions=triangle))
+    assert not problems
+    assert normalized["regions"][0]["vertices"] == triangle[0]["vertices"]
+    assert not R.normalize_options(widget, {}, has_bindings=False)[1]
+    for options in (
+        {"region_kind": "rectangle", "regions": triangle},
+        {"region_kind": "polygon", "regions": triangle, "x_scale": "log"},
+        {"region_kind": "rectangle", "regions": [{"vertices": [[0, 0], [3, 0], [3, 2], [0, 2]]}], "y_scale": "log"},
+        {"show_points": False, "show_trajectory": False},
+    ):
+        _, issues = R.normalize_options(widget, options)
+        assert issues and all(issue[0] == "warning" for issue in issues)

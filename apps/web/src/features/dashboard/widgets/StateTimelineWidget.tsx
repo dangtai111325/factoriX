@@ -1,22 +1,13 @@
-/**
- * State timeline body (ECharts custom series): one row per binding, one bar per state interval.
- *
- * - Segments come from consecutive points with the same value (equal values merged, string form, so
- *   booleans compare as `true`/`false`). A null value ends the current segment (hole, not a state).
- * - Colors from `mappings`; an unmapped value gets a neutral color and its raw value as label.
- * - A gap (> 2 × bucket_ms or > 3 × median interval) ends the segment one median interval after its
- *   last point; nothing is drawn across the gap.
- * - The last segment ends at "now" (bounded by the window end) only when the series' latest state is
- *   good/delayed; otherwise it ends at the last point + one median interval and the rest up to now is a
- *   hatched "Stale"/"No data"/"Bad" region — a state is never extended through stale or missing data.
- * - Tooltip: value, start, end, duration, worst point quality. `show_values` labels segments wide enough.
- */
+/** Shared state and activity lanes. Only raw GOOD samples support a state.
+ * Non-GOOD intervals come from the Historian. Isolated observations render
+ * as point markers, with no invented hold duration. */
 import React, { useMemo } from 'react';
 import type { WidgetRendererProps } from '../types';
-import { mapValue, STATE_LABEL, valueKey } from '../format';
-import { formatDuration, gapThreshold, historyNotes, medianInterval, timeFull, uniqueNotes } from './data';
+import { mapValue, valueKey } from '../format';
+import { formatDuration, historyNotes, seriesLegendCaptions, timeFull, uniqueNotes } from './data';
+import { observedActivity } from './activity';
 import { EChart, FONT_FAMILY, esc, timeAxis, tooltipBase, type ChartOption } from './EChart';
-import { BodyMessage, clamp, fontScale, FOOTNOTE_H, Footnote, hexAlpha, latestState, neutralColor, optBool, optMappings, readableOn, useNow } from './shared';
+import { BodyMessage, clamp, fontScale, FOOTNOTE_H, Footnote, hexAlpha, neutralColor, optBool, optMappings, optEnum, readableOn, seriesColor } from './shared';
 
 interface Seg {
   row: number;
@@ -25,78 +16,70 @@ interface Seg {
   label: string;
   raw: string;
   color: string;
-  quality: string | null;
-  kind: 'state' | 'tail';
+  kind: 'state' | 'quality';
 }
 
-export function StateTimelineWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
+export function StateTimelineWidget({ options: o, data, theme, size, timeRange, mode, gantt = false }: WidgetRendererProps & { gantt?: boolean }) {
   const mappings = useMemo(() => optMappings(o), [o.mappings]);
-  const showValues = optBool(o, 'show_values', true);
+  const group = gantt && optEnum(o, 'group_by', ['source', 'category'] as const, 'source') === 'category';
+  const showValues = gantt || optBool(o, 'show_values', true);
+  const showDuration = !gantt || optBool(o, 'show_duration', true);
   const fs = fontScale(size, theme);
-  const now = useNow(30000);
 
   const built = useMemo(() => {
     const segs: Seg[] = [];
     const notes: string[] = [];
-    const rows: string[] = [];
+    const rows = seriesLegendCaptions(data.series);
     const neutral = neutralColor(theme);
+    let isolated = 0, gaps = 0, excluded = 0;
     data.series.forEach((s, row) => {
-      rows.push(s.label);
+      const name = rows[row];
       if (s.error) {
-        notes.push(`${s.label}: ${s.error.message}`);
+        notes.push(`${name}: ${s.error.message}`);
         return;
       }
-      notes.push(...historyNotes(s.history, data.series.length > 1 ? s.label : undefined));
-      const pts = (s.history?.points ?? []).filter((p) => Number.isFinite(p.t));
-      const ts = pts.map((p) => p.t);
-      const med = medianInterval(ts) ?? (s.history?.bucket_ms || null);
-      const thr = gapThreshold(ts, s.history?.bucket_ms);
-      let cur: Seg | null = null;
-      const close = (end: number) => {
-        if (cur) {
-          cur.end = Math.max(cur.start, end);
-          segs.push(cur);
-          cur = null;
-        }
-      };
-      const worse = (a: string | null, b: string | null) => {
-        const rank = (q: string | null) => (q === 'BAD' ? 3 : q === 'UNCERTAIN' ? 2 : q === 'GOOD' ? 0 : 1);
-        return rank(b) > rank(a) ? b : a;
-      };
-      for (let i = 0; i < pts.length; i++) {
-        const p = pts[i];
-        const prevT = i > 0 ? pts[i - 1].t : null;
-        if (cur && prevT !== null && thr !== null && p.t - prevT > thr) close(prevT + (med ?? 0));
-        const isVal = p.v !== null && p.v !== undefined && !(typeof p.v === 'number' && !Number.isFinite(p.v));
-        if (!isVal) {
-          close(p.t);
-          continue;
-        }
-        const key = valueKey(p.v);
-        const q = p.q ? p.q.toUpperCase() : null;
-        const c = cur as Seg | null;
-        if (c && c.raw === key) {
-          c.quality = worse(c.quality, q);
-          continue;
-        }
-        close(p.t);
-        const m = mapValue(p.v, mappings);
-        cur = { row, start: p.t, end: p.t, label: m ? m.label : key, raw: key, color: m ? m.color : neutral, quality: q, kind: 'state' };
+      notes.push(...historyNotes(s.history, data.series.length > 1 ? name : undefined));
+      const result = observedActivity(s.history, timeRange);
+      if (result.issue) {
+        notes.push(`${name}: ${result.issue}`);
+        return;
       }
-      const last = pts.length ? pts[pts.length - 1].t : null;
-      const st = latestState(s);
-      const live = st === 'good' || st === 'delayed';
-      const horizon = Math.min(now, timeRange.end);
-      if (cur && last !== null) {
-        const cutoff = live ? Math.max(last, horizon) : last + (med ?? 0);
-        close(Math.min(cutoff, Math.max(timeRange.end, last)));
-        if (!live && cutoff < horizon) {
-          segs.push({ row, start: cutoff, end: horizon, label: STATE_LABEL[st], raw: '', color: st === 'bad' ? theme.bad : theme.stale, quality: null, kind: 'tail' });
-        }
+      gaps += result.gaps;
+      excluded += result.excluded;
+      for (const interval of result.observations) {
+        const { start, end, value } = interval;
+        const raw = valueKey(value);
+        const mapping = mapValue(value, mappings);
+        const color = mapping?.color || (gantt
+          ? (typeof value === 'boolean' ? (value ? theme.good : theme.stale)
+            : typeof value === 'number' ? (value > 0 ? theme.accent : theme.stale) : seriesColor(s, row, theme))
+          : neutral);
+        if (start === end) isolated++;
+        segs.push({ row, start, end, raw, label: mapping?.label || raw, color, kind: 'state' });
+      }
+      for (const { start, end, quality } of result.unavailable) {
+        const color = quality === 'BAD' ? theme.bad : quality === 'UNCERTAIN' ? theme.warning : theme.stale;
+        segs.push({ row, start, end, label: quality || 'Unknown quality', color, raw: '', kind: 'quality' });
       }
     });
+    if (excluded) notes.unshift(`Missing or unverified samples excluded · ${excluded}`);
+    if (gaps) notes.unshift(`Breaks in sample coverage · ${gaps}`);
+    if (isolated) notes.unshift(`Single observations · ${isolated} with unknown duration`);
+    if (group) {
+      // A separate row per category AND source preserves simultaneous events.
+      const key = (seg: Seg) => JSON.stringify([seg.kind, seg.label, seg.row]);
+      const names = new Map(segs.map(seg => [key(seg), (seg.kind === 'quality' ? 'Quality ' : '') + seg.label + ' · ' + rows[seg.row]]));
+      if (names.size > 40) {
+        notes.unshift('Showing sources · narrow the range for up to 40 category rows');
+      } else {
+        const categories = [...names.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+        const lookup = new Map(categories.map(([key], index) => [key, index]));
+        for (const seg of segs) seg.row = lookup.get(key(seg))!;
+        rows.splice(0, rows.length, ...categories.map(([, label]) => label));
+      }
+    }
     return { segs, rows, notes: uniqueNotes(notes) };
-  }, [data.series, mappings, theme, timeRange.end, now]);
+  }, [data.series, mappings, theme, timeRange.start, timeRange.end, gantt, group]);
 
   const { segs, rows, notes } = built;
   const W = size.width;
@@ -119,12 +102,17 @@ export function StateTimelineWidget({ options: o, data, theme, size, timeRange, 
           const sg = segs[p.value?.[3]];
           if (!sg) return '';
           const head = `<div style="font-weight:600;margin-bottom:4px">${esc(rows[sg.row])}</div>`;
-          if (sg.kind === 'tail') return `${head}<div style="color:${sg.color}">${esc(sg.label)} since ${esc(timeFull(sg.start))}</div><div style="color:${theme.text_muted}">The state is not extended through ${esc(sg.label.toLowerCase())} data</div>`;
+          if (sg.kind === 'quality') {
+            return `${head}<b>Quality · ${esc(sg.label)}</b><div>${esc(timeFull(sg.start))} → ${esc(timeFull(sg.end))}</div><div>No state inferred in this interval</div>`;
+          }
           const raw = sg.raw !== sg.label ? ` <span style="color:${theme.text_muted}">(${esc(sg.raw)})</span>` : '';
-          const q = sg.quality && sg.quality !== 'GOOD' ? `<div style="color:${sg.quality === 'BAD' ? theme.bad : sg.quality === 'UNCERTAIN' ? theme.warning : theme.text_muted}">Quality: ${esc(sg.quality.toLowerCase())}</div>` : !sg.quality ? `<div style="color:${theme.text_muted}">Quality unknown</div>` : '';
+          const interval = sg.end === sg.start
+            ? esc(timeFull(sg.start)) + (showDuration ? ' · Duration unknown' : '')
+            : esc(timeFull(sg.start)) + ' → ' + esc(timeFull(sg.end)) +
+              (showDuration ? ' · ' + (sg.end - sg.start < 1000 ? (sg.end - sg.start) + ' ms' : esc(formatDuration(sg.end - sg.start))) : '');
           return (
             `${head}<div style="display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:2px;background:${esc(sg.color)}"></span><b>${esc(sg.label)}</b>${raw}</div>` +
-            `<div style="color:${theme.text_muted};margin-top:2px">${esc(timeFull(sg.start))} → ${esc(timeFull(sg.end))}</div><div>Duration <b>${esc(formatDuration(sg.end - sg.start))}</b></div>${q}`
+            `<div style="color:${theme.text_muted};margin-top:2px">${interval}</div>`
           );
         },
       },
@@ -139,7 +127,7 @@ export function StateTimelineWidget({ options: o, data, theme, size, timeRange, 
       },
       series: [
         {
-          type: 'custom',
+          type: 'custom', clip: true,
           encode: { x: [1, 2], y: 0 },
           data: segs.map((s, i) => [s.row, s.start, s.end, i]),
           renderItem: (params: any, api: any) => {
@@ -153,33 +141,34 @@ export function StateTimelineWidget({ options: o, data, theme, size, timeRange, 
             const x1 = Math.min(b[0], cs.x + cs.width);
             if (x1 - x0 < 0.5 && !(x1 >= x0 && sg.kind === 'state')) return null;
             const w = Math.max(1, x1 - x0);
-            const tail = sg.kind === 'tail';
+            if (sg.kind === 'state' && sg.start === sg.end) {
+              return {
+                type: 'circle', shape: { cx: x0, cy: a[1], r: Math.min(4, Math.max(1.5, h / 2)) },
+                style: { fill: sg.color, stroke: theme.surface, lineWidth: 1 },
+              };
+            }
+            const uncertain = sg.kind === 'quality';
             const text = showValues && w > sg.label.length * fontPx * 0.62 + 10 && h >= fontPx + 2 ? sg.label : '';
             return {
               type: 'rect',
               shape: { x: x0, y: a[1] - h / 2, width: w, height: h, r: Math.min(3, w / 2) },
-              style: tail
+              style: uncertain
                 ? { fill: hexAlpha(sg.color, theme.dark ? 0.18 : 0.14), stroke: hexAlpha(sg.color, 0.7), lineWidth: 1, lineDash: [3, 3] }
                 : { fill: sg.color, stroke: theme.surface, lineWidth: w > 3 ? 1 : 0 },
-              textContent: text ? { style: { text, fill: tail ? theme.text_muted : readableOn(sg.color), fontSize: fontPx, fontWeight: 600, fontFamily: FONT_FAMILY } } : undefined,
+              textContent: text ? { style: { text, fill: uncertain ? theme.text_muted : readableOn(sg.color), fontSize: fontPx, fontWeight: 600, fontFamily: FONT_FAMILY } } : undefined,
               textConfig: text ? { position: 'inside' } : undefined,
             };
           },
         },
       ],
     };
-  }, [segs, rows, theme, fs, labelW, chartH, showValues, timeRange, W]);
+  }, [segs, rows, theme, fs, labelW, chartH, showValues, showDuration, timeRange, W]);
 
   if (!data.series.length) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind boolean or enum sources' : null} />;
-  const empty = !segs.some((s) => s.kind === 'state');
+  if (!segs.length) return <BodyMessage theme={theme} text="No verified state intervals" hint={notes[0] || 'Bind a source with raw GOOD samples'} />;
   return (
     <div style={{ width: W, height: H, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <EChart option={option} width={W} height={chartH} theme={theme} ariaLabel="State timeline" />
-      {empty ? (
-        <div style={{ position: 'absolute', left: labelW, right: 10, top: 6, height: Math.max(20, chartH - 30), display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-          <span style={{ fontSize: 12, color: theme.text_muted, background: hexAlpha(theme.surface, 0.85), padding: '3px 10px', borderRadius: 6 }}>No state data in the selected time range</span>
-        </div>
-      ) : null}
+      <EChart option={option} width={W} height={chartH} theme={theme} ariaLabel={gantt ? 'Interval Gantt chart' : 'State timeline'} />
       {showFooter ? <Footnote theme={theme} items={notes} height={FOOTNOTE_H} /> : null}
     </div>
   );

@@ -26,6 +26,7 @@ import aiormq.exceptions
 import httpx
 from aio_pika.abc import AbstractIncomingMessage, AbstractRobustChannel, AbstractRobustConnection, AbstractRobustExchange, AbstractRobustQueue
 
+from factorix.platform import telemetry_profile as profile
 from factorix.domain.canonical import (
     OBS_BATCH_CONTENT_TYPE,
     OBS_BATCH_ENVELOPE_VERSION,
@@ -112,7 +113,7 @@ class BrokerConfig:
     freshness_window_s: float = 12.0
     max_inflight_publishes: int = 64
     confirm_timeout_s: float = 10.0
-    consumer_concurrency: int = 32
+    consumer_concurrency: int = profile.INGESTION_CONSUMER_CONCURRENCY
     live_consumer_concurrency: int = 256
     reconnect_interval_s: float = 2.0
     # Wire format of the publisher: "batch" = v2 envelopes (default), "single" = legacy one-message-per-observation.
@@ -864,31 +865,46 @@ class RabbitMQConsumer:
             await message.reject(requeue=False)
             self.metrics.consumed_dlq += 1
 
-    async def stop(self, *, drain_timeout_s: float = 15.0) -> None:
+    async def stop(self, *, drain_timeout_s: float = 15.0) -> bool:
+        """Share the caller's drain budget between cancellation, handlers and transport close."""
         self._stopping = True
-        if self._queue is not None and self._consumer_tag is not None:
-            try:
-                await self._queue.cancel(self._consumer_tag)
-            except Exception:  # noqa: BLE001
-                logger.debug("Ignoring consumer cancel error during shutdown", exc_info=True)
-            self._consumer_tag = None
-        if self._inflight_tasks:
-            done, pending = await asyncio.wait(self._inflight_tasks, timeout=drain_timeout_s)
-            del done
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, drain_timeout_s)
+        clean = True
+        try:
+            async with asyncio.timeout_at(deadline):
+                if self._queue is not None and self._consumer_tag is not None:
+                    try:
+                        await self._queue.cancel(self._consumer_tag)
+                    except Exception:
+                        logger.warning("Consumer cancellation failed for %s", self.target_queue_name)
+                        clean = False
+                    self._consumer_tag = None
+                if self._inflight_tasks:
+                    await asyncio.wait(tuple(self._inflight_tasks))
+                if self._channel is not None and not self._channel.is_closed:
+                    await self._channel.close()
+        except Exception as exc:
+            clean = False
+            logger.warning("Consumer drain interrupted for %s (%s)", self.target_queue_name, type(exc).__name__)
+        finally:
+            pending = [t for t in self._inflight_tasks if not t.done()]
             for t in pending:
                 t.cancel()
             if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-        if self._channel is not None and not self._channel.is_closed:
+                clean = False
+                logger.warning("Releasing %d unsettled deliveries on %s", len(pending), self.target_queue_name)
+            # Reserve bounded cleanup time even when the drain budget has elapsed.
             try:
-                await self._channel.close()
-            except Exception:  # noqa: BLE001
-                logger.debug("Ignoring consumer channel close error", exc_info=True)
-        if self._conn is not None and not self._conn.is_closed:
-            try:
-                await self._conn.close()
-            except Exception:  # noqa: BLE001
-                logger.debug("Ignoring consumer connection close error", exc_info=True)
+                async with asyncio.timeout(1.0):
+                    if pending:
+                        await asyncio.wait(pending, timeout=0.25)
+                    if self._conn is not None and not self._conn.is_closed:
+                        await self._conn.close()
+            except Exception as exc:
+                clean = False
+                logger.warning("Consumer cleanup failed for %s (%s)", self.target_queue_name, type(exc).__name__)
+        return clean
 
 
 async def probe_broker_health(cfg: BrokerConfig) -> BrokerHealthSnapshot:
@@ -899,7 +915,7 @@ async def probe_broker_health(cfg: BrokerConfig) -> BrokerHealthSnapshot:
     legacy_unacked: int | None = None
     live_unacked: int | None = None
     dlq_count: int | None = None
-    oldest_age_s: float | None = None
+    legacy_age = live_age = None
     warnings: list[str] = []
 
     try:
@@ -951,43 +967,44 @@ async def probe_broker_health(cfg: BrokerConfig) -> BrokerHealthSnapshot:
                 if resp.status_code == 200:
                     data = resp.json()
                     if legacy_ready is None:
-                        legacy_ready = int(data.get("messages_ready", 0))
-                    legacy_unacked = int(data.get("messages_unacknowledged", 0))
+                        legacy_ready = int(data["messages_ready"]) if data.get("messages_ready") is not None else None
+                    legacy_unacked = int(data["messages_unacknowledged"]) if data.get("messages_unacknowledged") is not None else None
                     head_ts = data.get("head_message_timestamp")
                     if isinstance(head_ts, (int, float)) and head_ts > 0 and (legacy_ready or 0) > 0:
-                        oldest_age_s = max(0.0, round(time.time() - float(head_ts), 3))
-                    elif legacy_ready == 0 and oldest_age_s is None:
-                        oldest_age_s = 0.0
+                        legacy_age = max(0.0, round(time.time() - float(head_ts), 3))
 
                 # Query live queue
                 live_resp = await client.get(f"{base}/api/queues/{vhost}/{quote(cfg.live_queue_name, safe='')}", auth=auth)
                 if live_resp.status_code == 200:
                     live_data = live_resp.json()
                     if live_ready is None:
-                        live_ready = int(live_data.get("messages_ready", 0))
-                    live_unacked = int(live_data.get("messages_unacknowledged", 0))
+                        live_ready = int(live_data["messages_ready"]) if live_data.get("messages_ready") is not None else None
+                    live_unacked = int(live_data["messages_unacknowledged"]) if live_data.get("messages_unacknowledged") is not None else None
                     live_head_ts = live_data.get("head_message_timestamp")
                     if isinstance(live_head_ts, (int, float)) and live_head_ts > 0 and (live_ready or 0) > 0:
                         live_age = max(0.0, round(time.time() - float(live_head_ts), 3))
-                        oldest_age_s = max(oldest_age_s or 0.0, live_age)
 
                 # Query DLQ
                 dlq_resp = await client.get(f"{base}/api/queues/{vhost}/{quote(cfg.dlq_name, safe='')}", auth=auth)
                 if dlq_resp.status_code == 200:
                     dlq_data = dlq_resp.json()
                     if dlq_count is None:
-                        dlq_count = int(dlq_data.get("messages_ready", 0))
+                        dlq_count = int(dlq_data["messages_ready"]) if dlq_data.get("messages_ready") is not None else None
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"Management HTTP probe unavailable: {scrub_secrets(exc)}")
 
-    # Total combined ready and unacked for backwards compatibility
-    total_ready = None
-    if legacy_ready is not None or live_ready is not None:
-        total_ready = (legacy_ready or 0) + (live_ready or 0)
+    # A partial measurement never certifies zero. Do not count a shared queue twice.
+    shared = cfg.queue_name == cfg.live_queue_name
 
-    total_unacked = None
-    if legacy_unacked is not None or live_unacked is not None:
-        total_unacked = (legacy_unacked or 0) + (live_unacked or 0)
+    def combined(a: int | None, b: int | None) -> int | None:
+        if shared:
+            return a if a is not None else b
+        return None if a is None or b is None else a + b
+
+    total_ready = combined(legacy_ready, live_ready)
+    total_unacked = combined(legacy_unacked, live_unacked)
+    ages = [age for count, age in ((legacy_ready, legacy_age), (live_ready, live_age)) if count]
+    oldest_age_s = max(ages) if total_ready and ages and None not in ages else None
 
     return BrokerHealthSnapshot(
         broker_ok=True,

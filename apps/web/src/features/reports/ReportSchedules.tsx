@@ -6,36 +6,50 @@ import React, { useState } from 'react';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { SearchField } from '../../components/common/SearchPicker';
-import { useApp } from '../../store/AppContext';
-import { previewSchedule, previewShift, reportError, reportUrl, saveSchedule, saveShift } from './reportApi';
+import { useInstallation } from '../installation';
+import { ShiftEditor } from './ShiftEditor';
+import { ProductionWindow } from './ProductionWindow';
+import { localStamp, validZone } from './shiftPeriods';
+import { previewSchedule, reportError, reportUrl, saveSchedule } from './reportApi';
 import { displayUtc } from './reportModel';
-import { PageControls, RangeText, useReportPage } from './reportUi';
-import type { ReportInfo, ReportSchedule, ReportTemplate, ScheduleDraft, SchedulePreview, Shift, ShiftDraft, ShiftPreview } from './reportTypes';
+import { PageControls, useReportPage } from './reportUi';
+import type { ReportInfo, ReportSchedule, ReportTemplate, ScheduleDraft, SchedulePreview, Shift } from './reportTypes';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 function ScheduleEditor({ existing, info, onSave, onCancel }: {
   existing?: ReportSchedule; info: ReportInfo; onSave: () => void; onCancel: () => void;
 }) {
+  const { profile } = useInstallation();
   const [draft, setDraft] = useState<ScheduleDraft>(() => existing ? {
     name: existing.name, template_id: existing.template_id, frequency: existing.frequency, timezone: existing.timezone,
     local_time: existing.local_time, weekdays: existing.weekdays, month_day: existing.month_day, shift_id: existing.shift_id,
     grace_minutes: existing.grace_minutes, missed_policy: existing.missed_policy, enabled: existing.enabled,
-  } : { name: '', template_id: '', frequency: 'daily', timezone: 'UTC', local_time: '00:00', weekdays: [],
+  } : { name: '', template_id: '', frequency: 'daily', timezone: validZone(profile?.timezone) ? profile.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', local_time: '00:00', weekdays: [],
     month_day: 1, shift_id: null, grace_minutes: 5, missed_policy: 'skip', enabled: false });
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const templates = useReportPage<ReportTemplate>(reportUrl('/templates', { q: query.trim(), limit: '50', cursor: cursors[cursors.length - 1] }));
-  const shifts = useReportPage<Shift>('/shifts?limit=50');
+  const [shiftCursors, listShifts] = useState<(string | null)[]>([null]);
+  const [selection, selectShift] = useState<Shift | null>(null);
+  const shifts = useReportPage<Shift>(draft.frequency === 'shift'
+    ? reportUrl('/shifts', { limit: '50', cursor: shiftCursors[shiftCursors.length - 1] }) : null);
+  const activeShift = shifts.page?.items.find(s => s.id === draft.shift_id)
+    ?? (selection?.id === draft.shift_id ? selection : null);
   const [preview, setPreview] = useState<SchedulePreview | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   function patch(p: Partial<ScheduleDraft>) { setDraft(old => ({ ...old, ...p })); setPreview(null); setError(''); }
   function validate() {
     if (!draft.name.trim() || !draft.template_id) return 'Choose a template and enter a schedule name.';
+    if (!validZone(draft.timezone)) return 'Enter a valid timezone, for example Asia/Ho_Chi_Minh.';
+    if (!draft.local_time) return 'Enter a local time for the report.';
     if (draft.frequency === 'weekly' && !draft.weekdays.length) return 'Choose at least one weekday.';
     if (draft.frequency === 'monthly' && (!draft.month_day || draft.month_day < 1 || draft.month_day > 31)) return 'Enter a valid day of month.';
     if (draft.frequency === 'shift' && !draft.shift_id) return 'Choose a production shift.';
-    if (!Number.isInteger(draft.grace_minutes) || draft.grace_minutes < 0) return 'Enter a nonnegative grace period.';
+    if (draft.frequency === 'shift' && activeShift && activeShift.timezone !== draft.timezone)
+      return 'Use the selected shift timezone · ' + activeShift.timezone;
+    if (!Number.isInteger(draft.grace_minutes) || draft.grace_minutes < 0 || draft.grace_minutes > 1440)
+      return 'Enter a grace period between 0 and 1,440 minutes.';
     return '';
   }
   async function submit(previewOnly: boolean) {
@@ -44,18 +58,36 @@ function ScheduleEditor({ existing, info, onSave, onCancel }: {
     try { if (previewOnly) setPreview(await previewSchedule(draft)); else { await saveSchedule(draft, existing); onSave(); } }
     catch (err) { setError(reportError(err)); } finally { setBusy(false); }
   }
-  return <Card title={existing ? 'Edit schedule' : 'New schedule'}><div className="space-y-3 text-[13px]">
+  return <Card title={existing ? 'Edit schedule' : 'New schedule'}><fieldset className="min-w-0 space-y-3 text-[13px]" disabled={busy}>
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="fx-field-label">Name<InputControl className="mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
+      <label className="fx-field-label">Schedule name<InputControl className="mt-1" maxLength={160} placeholder="e.g. Daily operations report" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
       <label className="fx-field-label">Timezone (IANA)<InputControl className="mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
-      <label className="fx-field-label">Frequency<SelectControl className="mt-1" value={draft.frequency} onChange={e => patch({ frequency: e.target.value as ScheduleDraft['frequency'] })}>
+      <label className="fx-field-label">Frequency<SelectControl className="mt-1" value={draft.frequency} onChange={e => {
+        const frequency = e.target.value as ScheduleDraft['frequency'];
+        patch({ frequency, enabled: frequency === 'manual' ? false : draft.enabled,
+          local_time: draft.local_time || '00:00', shift_id: frequency === 'shift' ? draft.shift_id : null });
+      }}>
         {(Object.keys(frequencyLabels) as ScheduleDraft['frequency'][]).map(f => <option key={f} value={f}>{frequencyLabels[f]}</option>)}</SelectControl></label>
       {draft.frequency !== 'manual' && draft.frequency !== 'shift' && <label className="fx-field-label">Local time<InputControl type="time" className="mt-1" value={draft.local_time} onChange={e => patch({ local_time: e.target.value })} /></label>}
       {draft.frequency === 'monthly' && <label className="fx-field-label">Day of month<InputControl type="number" min={1} max={31} className="mt-1" value={draft.month_day ?? ''} onChange={e => patch({ month_day: e.target.value ? Number(e.target.value) : null })} /></label>}
-      {draft.frequency === 'shift' && <label className="fx-field-label">Shift<SelectControl className="mt-1" value={draft.shift_id || ''} onChange={e => patch({ shift_id: e.target.value || null })}>
-        <option value="">Choose shift</option>{draft.shift_id && !shifts.page?.items.some(s => s.id === draft.shift_id) && <option value={draft.shift_id}>{draft.shift_id}</option>}
-        {shifts.page?.items.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</SelectControl></label>}
-      <label className="fx-field-label">Grace (minutes)<InputControl type="number" min={0} className="mt-1" value={draft.grace_minutes} onChange={e => patch({ grace_minutes: Number(e.target.value) })} /></label>
+      {draft.frequency === 'shift' && <div>
+        <label className="fx-field-label">Shift plan<SelectControl className="mt-1" value={draft.shift_id || ''} onChange={e => {
+          const selected = shifts.page?.items.find(s => s.id === e.target.value);
+          selectShift(selected || null);
+          patch({ shift_id: selected?.id || null, timezone: selected?.timezone || draft.timezone });
+        }}>
+          <option value="">Choose a shift plan</option>
+          {draft.shift_id && !shifts.page?.items.some(s => s.id === draft.shift_id) &&
+            <option value={draft.shift_id}>{activeShift?.name || 'Selected plan · ' + draft.shift_id}</option>}
+          {shifts.page?.items.map(s => <option key={s.id} value={s.id}>{s.name} · {s.timezone}</option>)}
+        </SelectControl></label>
+        <p className="text-xs text-fx-muted">Selecting a plan also sets the schedule timezone. The report runs after each period ends plus the grace time.</p>
+        {shifts.loading && <p role="status">Loading shift plans…</p>}
+        {shifts.error && <InlineNotice>{shifts.error}</InlineNotice>}
+        {shifts.page && !shifts.page.items.length && <p>Create a plan under Production shifts first.</p>}
+        <PageControls cursors={shiftCursors} next={shifts.page?.next_cursor} setCursors={listShifts} />
+      </div>}
+      <label className="fx-field-label">Grace (minutes)<InputControl type="number" min={0} max={1440} className="mt-1" value={draft.grace_minutes} onChange={e => patch({ grace_minutes: Number(e.target.value) })} /></label>
       <label className="fx-field-label">Missed run policy<SelectControl className="mt-1" value={draft.missed_policy} onChange={e => patch({ missed_policy: e.target.value as ScheduleDraft['missed_policy'] })}>
         <option value="skip">Skip</option><option value="catch_up_one">Catch up once</option></SelectControl></label>
     </div>
@@ -72,52 +104,14 @@ function ScheduleEditor({ existing, info, onSave, onCancel }: {
     <label><CheckboxControl checked={draft.enabled} disabled={draft.frequency === 'manual'} onChange={e => patch({ enabled: e.target.checked })} /> Enabled</label>
     {error && <InlineNotice>{error}</InlineNotice>}
     {preview && <div className="rounded border border-fx-border p-2"><strong>Next runs</strong>
-      {preview.next.map(n => <p key={n.scheduled_at}>{displayUtc(n.scheduled_at)} · <RangeText range={n.range} /></p>)}
+      {!preview.next.length && <p>{draft.frequency === 'manual' ? 'Manual reports only run when requested.' : 'No runs scheduled.'}</p>}
+      {preview.next.map(n => <ProductionWindow key={n.scheduled_at} range={n.range}
+        name={'Run ' + localStamp(n.scheduled_at, draft.timezone) + ' · ' + displayUtc(n.scheduled_at)} />)}
       {preview.issues.map((issue, i) => <p key={i}>{issueLabel(issue)}</p>)}</div>}
     <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => void submit(true)}>Preview next runs</Button>
       <Button disabled={busy || !info.capabilities.includes('reports.schedule')} onClick={() => void submit(false)}>Save schedule</Button>
       <Button variant="ghost" onClick={onCancel}>Cancel</Button></div>
-  </div></Card>;
-}
-function ShiftEditor({ existing, onSave, onCancel }: { existing?: Shift; onSave: () => void; onCancel: () => void }) {
-  const { resources } = useApp();
-  const [draft, setDraft] = useState<ShiftDraft>(() => existing ? {
-    name: existing.name, factory_id: existing.factory_id, timezone: existing.timezone, periods: existing.periods,
-  } : { name: '', factory_id: null, timezone: 'UTC', periods: [{ name: '', start_local: '00:00', end_local: '08:00' }] });
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [preview, setPreview] = useState<ShiftPreview | null>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const factories = resources.filter(r => ['site', 'plant', 'factory'].includes((r.typeKey || r.type_key || r.type).toLowerCase()));
-  function patch(p: Partial<ShiftDraft>) { setDraft(old => ({ ...old, ...p })); setPreview(null); setError(''); }
-  async function submit(previewOnly: boolean) {
-    if (!draft.name.trim() || !draft.periods.length || draft.periods.some(p => !p.name.trim() || !p.start_local || !p.end_local)) {
-      setError('Enter a name and complete each shift period.'); return;
-    }
-    setBusy(true); setError('');
-    try { if (previewOnly) setPreview(await previewShift(draft, date)); else { await saveShift(draft, existing); onSave(); } }
-    catch (err) { setError(reportError(err)); } finally { setBusy(false); }
-  }
-  return <Card title={existing ? 'Edit production shifts' : 'New production shifts'}><div className="space-y-3 text-[13px]">
-    <div className="grid gap-3 sm:grid-cols-2"><label className="fx-field-label">Name<InputControl className="mt-1" value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
-      <label className="fx-field-label">Timezone (IANA)<InputControl className="mt-1" value={draft.timezone} onChange={e => patch({ timezone: e.target.value })} /></label>
-      <label className="fx-field-label">Factory<SelectControl className="mt-1" value={draft.factory_id || ''} onChange={e => patch({ factory_id: e.target.value || null })}>
-        <option value="">All factories</option>{draft.factory_id && !factories.some(r => r.id === draft.factory_id) && <option value={draft.factory_id}>{draft.factory_id}</option>}
-        {factories.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</SelectControl></label></div>
-    {draft.periods.map((period, i) => <div key={i} className="grid gap-2 rounded border border-fx-border p-2 sm:grid-cols-4">
-      {(['name', 'start_local', 'end_local'] as const).map(field => <label key={field} className="fx-field-label">{field === 'name' ? 'Name' : field === 'start_local' ? 'Start (local)' : 'End (local)'}
-        <InputControl type={field === 'name' ? 'text' : 'time'} className="mt-1" value={period[field]}
-          onChange={e => patch({ periods: draft.periods.map((p, n) => n === i ? { ...p, [field]: e.target.value } : p) })} /></label>)}
-      <Button size="sm" variant="ghost" onClick={() => patch({ periods: draft.periods.filter((_, n) => n !== i) })}>Remove</Button>
-    </div>)}
-    <Button size="sm" variant="outline" onClick={() => patch({ periods: [...draft.periods, { name: '', start_local: '00:00', end_local: '08:00' }] })}>Add period</Button>
-    <label className="fx-field-label block">Production date<InputControl type="date" className="mt-1" value={date} onChange={e => { setDate(e.target.value); setPreview(null); }} /></label>
-    {error && <InlineNotice>{error}</InlineNotice>}
-    {preview && <div><strong>Production windows</strong>{preview.windows.map((w, i) => <p key={i}>{w.name} · {w.production_date} · <RangeText range={w.range} /></p>)}
-      {preview.issues.map((issue, i) => <p key={i}>{issueLabel(issue)}</p>)}</div>}
-    <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy || !date} onClick={() => void submit(true)}>Preview windows</Button>
-      <Button disabled={busy} onClick={() => void submit(false)}>Save shifts</Button><Button variant="ghost" onClick={onCancel}>Cancel</Button></div>
-  </div></Card>;
+  </fieldset></Card>;
 }
 export function ReportSchedules({ info }: { info: ReportInfo }) {
   const [tab, setTab] = useState<'schedules' | 'shifts'>(() =>

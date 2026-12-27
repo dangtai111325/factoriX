@@ -4,6 +4,8 @@ import {
   activeReferenceEdges,
   allowedChildTypes,
   buildAttributesPayload,
+  confirmedMove,
+  confirmResourceCreation,
   formatAttributeValue,
   incomingReferences,
   isMirroredResource,
@@ -50,7 +52,7 @@ test('mirrored resources are detected and excluded from possible parents', () =>
     node('root', undefined, { name: 'Root', type: 'enterprise' }),
     node('line-a', 'root', { name: 'Line A', type: 'line' }),
     node('line-b', 'root', { name: 'Line B', type: 'line' }),
-    node('machine', 'line-a', { name: 'Machine 01', type: 'machine' }),
+    node('machine', 'line-a', { name: 'Main unit', type: 'machine' }),
     node('child', 'machine', { name: 'Sub unit', type: 'machine' }),
     node('mirror', 'line-b', { name: 'Mirror', type: 'machine', attributes: { read_only: 'true' } }),
   ];
@@ -100,8 +102,8 @@ test('typed attribute parsing preserves numbers, booleans, dates and enum option
   assert.deepEqual(parseAttributeInput('text', 'Siemens'), { ok: true, value: 'Siemens' });
   assert.deepEqual(parseAttributeInput('date', '2026-02-28'), { ok: true, value: '2026-02-28' });
   assert.equal(parseAttributeInput('date', '2026-02-30').ok, false);
-  assert.deepEqual(parseAttributeInput('enum', 'grinding', ['grinding', 'milling']), { ok: true, value: 'grinding' });
-  assert.equal(parseAttributeInput('enum', 'other', ['grinding', 'milling']).ok, false);
+  assert.deepEqual(parseAttributeInput('enum', 'manual', ['manual', 'automatic']), { ok: true, value: 'manual' });
+  assert.equal(parseAttributeInput('enum', 'other', ['manual', 'automatic']).ok, false);
   assert.equal(parseAttributeInput('number', 'not-a-number').ok, false);
   assert.deepEqual(parseAttributeInput('text', '   '), { ok: true, value: undefined });
   assert.equal(formatAttributeValue(false), 'false');
@@ -111,8 +113,8 @@ test('typed attribute parsing preserves numbers, booleans, dates and enum option
 test('buildAttributesPayload skips untouched inherited rows and emits overrides/resets', () => {
   const untouchedInherited = row({
     key: 'company',
-    valueText: 'Cement Operations',
-    inheritedValueText: 'Cement Operations',
+    valueText: 'Operations',
+    inheritedValueText: 'Operations',
     inheritedFromName: 'Enterprise',
   });
   const skipped = buildAttributesPayload([untouchedInherited]);
@@ -145,14 +147,14 @@ test('buildAttributesPayload skips untouched inherited rows and emits overrides/
     hasLocal: false,
     definedLocally: true,
     resetToInherited: true,
-    inheritedFromName: 'Factory 01',
+    inheritedFromName: 'Parent group',
   });
   const enumRow = row({
     key: 'mode',
     type: 'enum',
-    valueText: 'milling',
-    inheritedValueText: 'grinding',
-    optionsText: 'grinding, milling',
+    valueText: 'automatic',
+    inheritedValueText: 'manual',
+    optionsText: 'manual, automatic',
     hasLocal: true,
     definedLocally: true,
   });
@@ -172,8 +174,8 @@ test('buildAttributesPayload skips untouched inherited rows and emits overrides/
   assert.equal(byKey.get('enabled')?.inherit, false);
   assert.equal(byKey.get('timezone')?.reset_to_inherited, true);
   assert.equal(byKey.get('timezone')?.value, undefined);
-  assert.deepEqual(byKey.get('mode')?.options, ['grinding', 'milling']);
-  assert.equal(byKey.get('mode')?.value, 'milling');
+  assert.deepEqual(byKey.get('mode')?.options, ['manual', 'automatic']);
+  assert.equal(byKey.get('mode')?.value, 'automatic');
 });
 
 test('buildAttributesPayload rejects duplicates, bad names and missing enum options', () => {
@@ -208,4 +210,29 @@ test('a later selection survives removal of the previously selected resource', (
   assert.equal(resolveHierarchySelection(refreshed, 'cell-a', previouslySelected)?.id, 'line');
   assert.equal(resolveHierarchySelection(refreshed, 'line', next)?.id, 'line');
   assert.equal(resolveHierarchySelection([], 'cell-a', previouslySelected), undefined);
+});
+
+test('Undo uses the move receipt version even if the original list is stale', () => {
+  const before = node('M', 'A', { attributes: { version: '7' } });
+  const moved = confirmedMove(before, 'B', { id: 'M', parent_id: 'B', version: 8 });
+  assert.equal(moved?.attributes?.version, '8');
+  assert.equal(moved?.parentId, 'B');
+  assert.equal(before.attributes?.version, '7');
+  const undone = confirmedMove(moved!, 'A', { id: 'M', parent_id: 'A', version: 9 });
+  assert.equal(undone?.attributes?.version, '9');
+  for (const receipt of [undefined, { id: 'other', parent_id: 'B', version: 8 },
+    { id: 'M', parent_id: 'A', version: 8 }, { id: 'M', parent_id: 'B', version: 7 },
+    { id: 'M', parent_id: 'B', version: 9 }]) {
+    assert.equal(confirmedMove(before, 'B', receipt), undefined);
+  }
+});
+
+test('confirmed site survives a failed scope reload without offering another create', async () => {
+  const site = { id: 'site-root' };
+  assert.deepEqual(await confirmResourceCreation(site, async () => { throw Error('offline'); }),
+    { id: 'site-root', reloadFailed: true });
+  assert.deepEqual(await confirmResourceCreation(site, async () => {}), { id: 'site-root', reloadFailed: false });
+  assert.deepEqual(await confirmResourceCreation(site), { id: 'site-root', reloadFailed: false });
+  await assert.rejects(() => confirmResourceCreation(null), /Reload the model/);
+  await assert.rejects(() => confirmResourceCreation({ id: '  ' }), /Reload the model/);
 });

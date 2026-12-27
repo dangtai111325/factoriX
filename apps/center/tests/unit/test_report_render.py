@@ -14,7 +14,7 @@ def fixture():
     header, note, kpi, trend, bar, table, alarms, footer = [str(uuid4()) for _ in range(8)]
     start, end = "2026-12-24T15:00:00Z", "2026-12-24T23:00:00Z"
     source, origin = str(uuid4()), str(uuid4())
-    name = "Báo cáo sản xuất – Nhà máy Đồng Nai"
+    name = "Báo cáo sản xuất – Khu vực thử nghiệm"
     unit = "m³/h"
     template = {
         "name": name,
@@ -43,12 +43,12 @@ def fixture():
         "origin_id": origin,
         "time": start,
         "unit": unit,
-        "label": "Lò nung số 01",
+        "label": "Thiết bị số 01",
         "value": -15.12345,
         "quality": "GOOD",
         "metric": "sample_mean",
     }
-    rows = [{**row, "label": f"Lò nung số {i:03d}"} for i in range(100)]
+    rows = [{**row, "label": f"Thiết bị số {i:03d}"} for i in range(100)]
     rows[0].update(label='=1+2, "test"\nTên nguồn', comment=" @formula")
     rows[-1].update(label="Dữ liệu cuối cùng")
     issues = [{"code": "MISSING_SOURCE", "message": "Thiếu dữ liệu", "source_id": source, "block_id": table}]
@@ -71,7 +71,7 @@ def fixture():
                 {
                     **row,
                     "severity": "CRITICAL",
-                    "owner": "Edge 01",
+                    "owner": "Node Alpha",
                     "duration_ms": 500,
                     "activated_at": start,
                     "acked_at": start,
@@ -117,6 +117,24 @@ def test_rejects_sample_unknown_blocks_and_oversized_artifacts(monkeypatch):
     assert exc.value.code == "REPORT_ARTIFACT_TOO_LARGE"
 
 
+def test_report_exact_int64_and_text_formatting():
+    for value in (2**53 + 1, 2**63 - 1, -(2**63)):
+        assert render._format(value, 0) == str(value)
+        assert render._format(value, 2) == str(value) + ".00"
+    assert render._format("0012", 2) == "0012"
+
+
+def test_pdf_contains_original_counter_digits_and_text_codes():
+    from io import BytesIO
+    pypdf = pytest.importorskip("pypdf")
+    template, run, result = fixture()
+    rows = result["blocks"][0]["rows"]
+    rows[:] = [{**rows[0], "value": value} for value in (9007199254740993, "0012")]
+    pdf = pypdf.PdfReader(BytesIO(render.render(template, run, result)["pdf"]))
+    content = "".join(page.extract_text() for page in pdf.pages)
+    assert "9007199254740993.00" in content and "0012" in content
+
+
 def test_vietnamese_extraction_and_page_numbers():
     pypdf = pytest.importorskip("pypdf")
     from io import BytesIO
@@ -126,7 +144,7 @@ def test_vietnamese_extraction_and_page_numbers():
     reader = pypdf.PdfReader(BytesIO(data["pdf"]))
     assert len(reader.pages) >= 3
     pages = [page.extract_text() for page in reader.pages]
-    assert any("Báo cáo sản xuất – Nhà máy Đồng Nai" in page for page in pages)
+    assert any("Báo cáo sản xuất – Khu vực thử nghiệm" in page for page in pages)
     assert any("Nhiệt độ °C · Năng lượng kWh/t" in page for page in pages)
     assert any("m³/h" in page for page in pages)
     assert any("Dữ liệu cuối cùng" in page for page in pages)

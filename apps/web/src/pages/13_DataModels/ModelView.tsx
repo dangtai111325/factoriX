@@ -112,7 +112,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
   const parsed = useMemo(() => tryParse(body), [body]);
   // For strict models the evaluated body is authoritative. Field diagnostics
   // poll independently and may still describe the previous evaluation.
-  const evaluation = detail?.spec.strict ? strictHealth(parsed, serverNowMs()) : null;
+  const evaluation = detail?.spec.strict ? strictHealth(parsed, serverNowMs(), detail.spec.strict.factories.length) : null;
   const healthy = evaluation ? evaluation.valid : q.quality?.status === 'good';
   const issueMap = useMemo(() => (root ? errorsByUid(root, [...(detail?.issues || []), ...errors]) : new Map()), [root, detail, errors]);
   const rows = useMemo(() => (root ? flatten(root) : []), [root]);

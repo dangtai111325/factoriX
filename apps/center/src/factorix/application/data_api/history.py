@@ -25,6 +25,7 @@ from factorix.domain.signal_state import canonical_stale_after_ms
 from factorix.modules.historian_sources import gap_stats
 from factorix.modules.history_repository import TDengineHistoryRepository, get_history_provider, get_model_snapshot_provider
 from factorix.platform.errors import AppError
+from factorix.platform import operational_v2 as op2
 from factorix.platform.security import hash_token, new_fernet
 from factorix.platform.settings import get_settings
 from factorix.platform.tdengine import TDEngineError
@@ -80,30 +81,40 @@ def _binding(
     ], default=str, separators=(",", ":")))
 
 
-def _cursor(binding: str, timestamp: datetime) -> str:
+def _cursor(binding: str, timestamp: datetime, *, uid: str | None = None) -> str:
     content = json.dumps([binding, timestamp.isoformat()]).encode()
+    if uid is not None:
+        # Canonical UIDs cannot contain line breaks. Raw UTF-8 keeps even 256
+        # four-byte characters below the public 2048-byte encrypted cursor cap.
+        content += b"\n" + uid.encode("utf-8")
     return new_fernet(get_settings().data_key).encrypt(content).decode("ascii")
 
 
-def _resume(binding: str, token: str, request: HistoryRequest) -> datetime:
+def _resume(binding: str, token: str, request: HistoryRequest, *, composite: bool = False) -> tuple[datetime, str | None]:
     try:
         encoded = token.encode("ascii")
         if base64.urlsafe_b64encode(base64.urlsafe_b64decode(encoded)) != encoded:
             raise _invalid_cursor()
         content = new_fernet(get_settings().data_key).decrypt(encoded, ttl=900)
-        owner, time = json.loads(content)
+        head, separator, tail = content.partition(b"\n")
+        if bool(separator) != composite:
+            raise _invalid_cursor()
+        uid = tail.decode("utf-8") if separator else None
+        if uid is not None:
+            op2.event_key(1, uid)
+        owner, time = json.loads(head)
         timestamp = datetime.fromisoformat(time)
         if owner != binding or not request.start <= timestamp < request.end:
             raise _invalid_cursor()
-        return timestamp
-    except (InvalidToken, UnicodeError, ValueError, TypeError, OverflowError):
+        return timestamp, uid
+    except (InvalidToken, UnicodeError, ValueError, TypeError, OverflowError, op2.PilotError):
         raise _invalid_cursor() from None
 
 
 async def _points(
     provider: TDengineHistoryRepository | None, session: AsyncSession, tenant_id: UUID,
     row: dict, item: SeriesInput, dataset: UUID | None, start: datetime, end: datetime, limit: int,
-    *, newest: bool = False,
+    *, newest: bool = False, after_uid: str | None = None,
 ) -> list[HistoryPoint]:
     """Read one extra event to distinguish a full page from a truncated page."""
     if item.mode == "snapshot":
@@ -137,6 +148,7 @@ async def _points(
         tenant_id, signal_id=sid, start=start, end=end, limit=limit + 1,
         mode=item.mode, dataset_id=dataset, active_epoch=epoch, value_type=row["data_type"],
         session=session, strict_epoch=True, order="newest" if newest else "oldest",
+        **({"cursor": start.isoformat() + "|" + op2.event_key(epoch, after_uid)} if after_uid is not None else {}),
     )
     fidelity = _fidelity(item.mode)
     if page.downsampled or page.fidelity != fidelity or (page.next_cursor and len(page.items) <= limit):
@@ -318,19 +330,24 @@ class HistoryReader:
         for item in request.series:
             row, dataset = sources[item.point_id, item.mode]
             binding = _binding(principal, self.snapshot, request, item, _identity(row, dataset))
-            anchor = _resume(binding, item.cursor, request) if item.cursor else request.start
-            # Each TDengine subtable has a unique microsecond timestamp per event.
-            start = anchor + timedelta(microseconds=1) if item.cursor else anchor
+            composite = (item.mode == "operational" and not row["replica"]
+                         and getattr(provider, "operational_v2", False) is True)
+            anchor, uid = _resume(binding, item.cursor, request, composite=composite) if item.cursor else (request.start, None)
+            start = anchor + timedelta(microseconds=1) if item.cursor and not composite else anchor
             try:
                 points = await _points(
                     provider, self.session, principal.tenant_id, row, item, dataset, start, request.end, request.limit,
+                    **({"after_uid": uid} if uid is not None else {}),
                 )
             except (TDEngineError, ValidationError):
                 raise _provider_error() from None
             if (
                 len(points) > request.limit + 1
                 or any(not start <= point.timestamp < request.end for point in points)
-                or any(a.timestamp >= b.timestamp for a, b in zip(points, points[1:]))
+                or (uid is not None and points and (points[0].timestamp, points[0].id) <= (anchor, uid))
+                or any(a.timestamp > b.timestamp or
+                       (a.timestamp == b.timestamp and (not composite or a.id >= b.id))
+                       for a, b in zip(points, points[1:]))
             ):
                 raise _provider_error()
 
@@ -344,7 +361,8 @@ class HistoryReader:
                 fidelity=_fidelity(item.mode),
                 unit=row["unit"], page_from=anchor, page_to=page_to, points=points,
                 good_count=sum(point.quality == Quality.GOOD and point.value is not None for point in points),
-                gaps=Gaps(**gaps, threshold_ms=threshold), next_cursor=_cursor(binding, page_to) if more else None,
+                gaps=Gaps(**gaps, threshold_ms=threshold),
+                next_cursor=_cursor(binding, page_to, uid=points[-1].id if composite else None) if more else None,
             )
             size += len(series.model_dump_json().encode("utf-8")) + 1
             if size + 12 > MAX_BYTES:

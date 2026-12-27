@@ -9,7 +9,7 @@ const tank = {
   id: 'tank', port_space: 'view_box_v1', view_box: [0, 0, 100, 160], ports: [top],
   display_name: 'Tank', category: 'vessels', tags: ['bồn đứng'],
 } as SymbolManifest;
-const belt = { ...tank, id: 'belt', display_name: 'Belt Weigh Feeder', tags: ['cân băng định lượng', 'cement'] };
+const belt = { ...tank, id: 'belt', display_name: 'Belt Weigh Feeder', tags: ['cân băng định lượng', 'bulk solids'] };
 
 test('view box anchors stay aligned on resize, rotation and absolute legacy paths', () => {
   const objects = new Map([['a', { geometry: { x: 30, y: 10, w: 200, h: 100, rotation: 90 }, symbol_ref: { id: 'tank' } } as CanvasObject]]);
@@ -25,7 +25,7 @@ test('view box anchors stay aligned on resize, rotation and absolute legacy path
 test('Vietnamese aliases, accentless words, category and industry compose with favorites', () => {
   const shelf = updateShelf({ recent: [], favorites: [] }, belt.id, 'toggle');
   for (const query of ['can bang', 'Cân Băng', 'dinh luong', 'weigh feeder']) {
-    assert.deepEqual(filterSymbols([tank, belt], query, 'Cement', 'favorites', shelf), [belt]);
+    assert.deepEqual(filterSymbols([tank, belt], query, 'Bulk solids', 'favorites', shelf), [belt]);
   }
   assert.deepEqual(filterSymbols([tank, belt], 'bon dung', '', 'all', shelf), [tank]);
   assert.deepEqual(filterSymbols([tank, belt], '', 'Water', 'favorites', shelf), []);
@@ -39,4 +39,23 @@ test('recent list deduplicates, drops unavailable symbols and keeps only twelve 
   }
   assert.equal(shelf.recent.length, 12);
   assert.deepEqual(filterSymbols([tank, belt], '', '', 'recent', shelf), [belt, tank]);
+});
+
+test('instrument tags ignore loop numbers without bypassing the selected industry or favorites', () => {
+  const shelf = { favorites: ['steam_trap'], recent: [] };
+  const symbols = [
+    { ...tank, id: 'steam_trap', category: 'piping', tags: ['steam', 'bẫy hơi'] },
+    { ...tank, id: 'transmitter_dp', category: 'instruments', tags: ['steam', 'chênh áp'] },
+    { ...tank, id: 'transmitter', category: 'instruments', tags: ['field'] },
+    { ...tank, id: 'valve_safety_relief', category: 'valves', tags: ['steam', 'psv'] },
+  ];
+  const find = (term: string, industry = 'Process') => filterSymbols(symbols, term, industry, 'all', shelf).map(s => s.id);
+  assert.deepEqual(find('bay hoi', 'Steam'), ['steam_trap']);
+  assert.deepEqual(find('pdt_101B'), ['transmitter_dp']);
+  assert.deepEqual(find('chênh áp'), ['transmitter_dp']);
+  assert.deepEqual(find('PT-101'), ['transmitter']);
+  assert.deepEqual(find('PSV432'), ['valve_safety_relief']);
+  assert.deepEqual(find('PT', 'Bulk solids'), []);
+  assert.deepEqual(filterSymbols(symbols, 'pt', 'Process', 'favorites', shelf), []);
+  assert.deepEqual(find('PT-XYZ'), []);
 });

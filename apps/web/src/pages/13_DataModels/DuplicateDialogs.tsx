@@ -5,6 +5,8 @@ import { Button } from '../../components/common/Button';
 import { useSubmit } from '../../lib/useSubmit';
 import { duplicateModel, duplicateToTargets, errorText, getModel, isNotFound } from './api';
 import { useCatalog } from './hooks';
+import { confirmCopies, copyPlan } from './copyPlan';
+import { modelSearchTerm } from './wizard/modelSearch';
 import { resourceLabel, resourcePath } from './rules';
 import { wireOwners } from './spec';
 import type { DuplicateOutcome, ModelDetail, ModelListItem } from './types';
@@ -17,22 +19,24 @@ export const DuplicateDialog: React.FC<{
   onDone: (createdId: string | null, message: string) => void;
 }> = ({ model, models, onClose, onDone }) => {
   const [name, setName] = useState('');
+  const [edited, setEdited] = useState(false);
+  useEffect(() => setEdited(false), [model?.id]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (!model) return;
-    let candidate = `${model.name} (copy)`;
-    for (let i = 2; models.some((m) => m.name.toLowerCase() === candidate.toLowerCase()); i += 1) candidate = `${model.name} (copy ${i})`;
+    if (!model || edited) return;
+    let candidate = `${model.name.slice(0, 193)} (copy)`;
+    for (let i = 2; models.some((m) => m.name.toLowerCase() === candidate.toLowerCase()); i += 1) candidate = `${model.name.slice(0, 191 - String(i).length)} (copy ${i})`;
     setName(candidate);
     setError(null);
-  }, [model, models]);
+  }, [model, models, edited]);
   const trimmed = name.trim();
   const taken = models.some((m) => m.name.trim().toLowerCase() === trimmed.toLowerCase());
   const submit = useSubmit(async () => {
     if (!model) return;
     setError(null);
     try {
-      const out = await duplicateModel(model.id, trimmed);
-      onDone(out.createdId, `Created “${out.createdName || trimmed}”.`);
+      const out = await duplicateModel(model.id, trimmed, model.version);
+      onDone(out.createdId, `Created “${out.createdName || trimmed}” paused. Review its inputs before resuming.`);
     } catch (err) {
       setError(errorText(err, 'Could not duplicate the model.'));
     }
@@ -44,7 +48,7 @@ export const DuplicateDialog: React.FC<{
       busy={submit.pending}
       width="sm"
       title="Duplicate data model"
-      subtitle={model ? `A copy of “${model.name}” with the same body and references.` : undefined}
+      subtitle={model ? `A paused copy of “${model.name}” keeps the same fields, rules and source signals.` : undefined}
       footer={
         <>
           <Button variant="outline" size="sm" onClick={onClose} disabled={submit.pending}>
@@ -63,7 +67,7 @@ export const DuplicateDialog: React.FC<{
         id="dup-name"
         value={name}
         maxLength={200}
-        onChange={(e) => setName(e.target.value)}
+        onChange={(e) => { setEdited(true); setName(e.target.value); }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && trimmed && !taken) void submit.run();
         }}
@@ -186,11 +190,12 @@ export const DuplicateToMachinesDialog: React.FC<{
   }, [sourceType, index, Array.from(sourceIds).sort().join(',')]);
 
   // Dry run of every model against every candidate once: exact names and unmatched references per target.
-  const planKey = `${usable.map((s) => `${s.model.id}:${s.sourceId}`).join('|')}#${candidates.map((c) => c.id).join(',')}`;
+  const planKey = `${usable.map((s) => `${s.model.id}:${s.detail.version}:${s.sourceId}`).join('|')}#${candidates.map((c) => c.id).join(',')}`;
   useEffect(() => {
     setPlans(new Map());
     setPlanError(null);
-    if (!open || !usable.length || !candidates.length) return;
+    if (!open || !usable.length || !candidates.length) { setPlanning(false); return; }
+    const controller = new AbortController();
     let alive = true;
     setPlanning(true);
     (async () => {
@@ -200,9 +205,13 @@ export const DuplicateToMachinesDialog: React.FC<{
         const ids = candidates.map((c) => c.id);
         for (let i = 0; i < ids.length; i += DRY_RUN_CHUNK) {
           const chunk = ids.slice(i, i + DRY_RUN_CHUNK);
-          const out = await duplicateToTargets(s.model.id, s.sourceId!, chunk, { dryRun: true });
-          out.forEach((o, k) => {
-            const plan = next.get(o.targetId || chunk[k]);
+          const out = await duplicateToTargets(s.model.id, s.sourceId!, chunk, {
+            dryRun: true, sourceVersion: s.detail.version, signal: controller.signal,
+          });
+          if (!alive) return;
+          copyPlan(chunk, out);
+          out.forEach(o => {
+            const plan = next.get(o.targetId!);
             if (!plan) return;
             plan.outcomes.set(s.model.id, o);
             plan.unmatchedFields += o.unmatchedFields;
@@ -220,17 +229,20 @@ export const DuplicateToMachinesDialog: React.FC<{
       .finally(() => alive && setPlanning(false));
     return () => {
       alive = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planKey, open]);
 
-  const q = query.trim().toLowerCase();
-  const shown = candidates.filter((r) => !q || resourceLabel(r).toLowerCase().includes(q) || r.code.toLowerCase().includes(q));
+  const q = modelSearchTerm(query);
+  const shown = candidates.filter(r => !q || resourcePath(index, r.id).some(item =>
+    [resourceLabel(item), item.code, item.id].some(label => modelSearchTerm(label).includes(q))));
   const complete = (id: string) => {
     const p = plans.get(id);
     return Boolean(p) && p!.unmatchedFields === 0;
   };
-  const selectable = (id: string) => !onlyComplete || complete(id);
+  const selectable = (id: string) => Boolean(plans.get(id)?.outcomes.size === usable.length
+    && !planError && !planning && (!onlyComplete || complete(id)));
   const selected = Array.from(targets).filter((id) => candidates.some((c) => c.id === id) && selectable(id));
   const partial = selected.filter((id) => !complete(id));
   const partialFields = partial.reduce((n, id) => n + (plans.get(id)?.unmatchedFields || 0), 0);
@@ -238,16 +250,20 @@ export const DuplicateToMachinesDialog: React.FC<{
   const needsConfirm = partial.length > 0 && !confirmPartial;
 
   useEffect(() => {
-    if (!partial.length) setConfirmPartial(false);
-  }, [partial.length]);
+    setConfirmPartial(false);
+  }, [targets, plans, onlyComplete]);
 
   const submit = useSubmit(async () => {
-    if (!selected.length || !usable.length) return;
+    if (!selected.length || selected.length > DRY_RUN_CHUNK || !usable.length || needsConfirm || planError || planning) return;
     setError(null);
     const out: Array<{ model: ModelListItem; outcome: DuplicateOutcome }> = [];
     try {
       for (const s of usable) {
-        const res = await duplicateToTargets(s.model.id, s.sourceId!, selected, { dryRun: false, skipUnmatched: !confirmPartial });
+        const checked = selected.flatMap(id => plans.get(id)?.outcomes.get(s.model.id) ?? []);
+        const res = await duplicateToTargets(s.model.id, s.sourceId!, selected, {
+          dryRun: false, skipUnmatched: !confirmPartial, sourceVersion: s.detail.version, plans: copyPlan(selected, checked),
+        });
+        confirmCopies(selected, res);
         res.forEach((o) => out.push({ model: s.model, outcome: o }));
       }
       setResults(out);
@@ -283,7 +299,7 @@ export const DuplicateToMachinesDialog: React.FC<{
       title={single ? 'Duplicate to resources' : `Duplicate ${models?.length || 0} models to resources`}
       subtitle={
         models && models.length
-          ? `One copy ${single ? `of “${models[0].name}”` : 'of each model'} per target. Every reference to the source moves to the signal with the same key on the target.`
+          ? `One paused copy ${single ? `of “${models[0].name}”` : 'of each model'} per target. Check signal keys, types and units before resuming. Other source branches stay connected to their original signals.`
           : undefined
       }
       footer={
@@ -301,7 +317,7 @@ export const DuplicateToMachinesDialog: React.FC<{
             <Button variant="outline" size="sm" onClick={onClose} disabled={submit.pending}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" disabled={!copies || submit.pending || needsConfirm || planning} onClick={() => void submit.run()}>
+            <Button variant="primary" size="sm" disabled={!copies || submit.pending || needsConfirm || planning || Boolean(planError) || selected.length > DRY_RUN_CHUNK} onClick={() => void submit.run()}>
               {submit.pending ? 'Creating…' : `Create ${copies || ''} cop${copies === 1 ? 'y' : 'ies'}`}
             </Button>
           </>
@@ -335,7 +351,7 @@ export const DuplicateToMachinesDialog: React.FC<{
                     <li key={u.ref}>
                       <span className="font-mono">{u.ref}</span> — {u.reason}
                       {u.count > 1 ? ` (${u.count} fields)` : ''}
-                      {!r.skipped && ' · still reads the source'}
+                      {!r.skipped && ' · still points to the original source'}
                     </li>
                   ))}
                 </ul>
@@ -416,6 +432,9 @@ export const DuplicateToMachinesDialog: React.FC<{
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search…" aria-label="Search targets" className="w-full h-8 pl-8 pr-2 border border-[#D4DFEC] rounded-lg text-[12px] focus:outline-none focus:border-blue-500" />
             </div>
+            {selected.length > DRY_RUN_CHUNK && <p role="alert" className="text-xs text-amber-900">
+              Choose up to {DRY_RUN_CHUNK} targets per operation. Clear the selection and choose a smaller group.
+            </p>}
             {planError && <p className="mb-2 text-[11px] text-amber-800">{planError}</p>}
             {shown.length === 0 ? (
               <p className="text-[12px] text-[#657794]">No other {typeName} found.</p>
@@ -423,7 +442,7 @@ export const DuplicateToMachinesDialog: React.FC<{
               <ul className="max-h-72 overflow-y-auto border border-[#E2E8F0] rounded-lg divide-y divide-slate-100">
                 {shown.map((r) => {
                   const plan = plans.get(r.id);
-                  const can = selectable(r.id) && (Boolean(plan) || Boolean(planError));
+                  const can = selectable(r.id);
                   const on = targets.has(r.id) && can;
                   const firstName = plan && models ? plan.outcomes.get(models[0].id)?.createdName : undefined;
                   return (
@@ -432,13 +451,15 @@ export const DuplicateToMachinesDialog: React.FC<{
                         <input type="checkbox" checked={on} disabled={!can} onChange={() => toggle(r.id)} className="mt-0.5" />
                         <span className="min-w-0 flex-1">
                           <span className="block text-[12px] font-semibold text-[#111B37]">{resourceLabel(r)}</span>
-                          <span className="block text-[11px] text-[#657794] truncate">{resourcePath(index, r.id).slice(0, -1).map(resourceLabel).join(' › ')}</span>
+                          <span className="block text-[11px] text-[#657794] break-words">
+                            {[...resourcePath(index, r.id).slice(0, -1).map(resourceLabel), r.code, r.id.slice(0, 8)].filter(Boolean).join(' › ')}
+                          </span>
                           {plan && (
                             <span className="block mt-1 text-[11px]">
                               {on && <span className="block text-[#334568]">{single ? `Creates “${firstName || ''}”` : `Creates ${usable.length} copies`}</span>}
                               {plan.missing.length > 0 ? (
                                 <span className="block text-amber-800" title={plan.missing.map((u) => `${u.ref}: ${u.reason}`).join('\n')}>
-                                  Missing {plan.missing.length} signal(s):{' '}
+                                  {plan.missing.length} unmatched input(s) · {plan.missing[0].reason}{' '}
                                   <span className="font-mono">
                                     {plan.missing
                                       .slice(0, 5)
@@ -465,7 +486,7 @@ export const DuplicateToMachinesDialog: React.FC<{
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 cursor-pointer">
               <input type="checkbox" checked={confirmPartial} onChange={(e) => setConfirmPartial(e.target.checked)} className="mt-0.5" />
               <span>
-                Create the copies for {partial.map((id) => resourceLabel(index.resById.get(id))).join(', ')} anyway. {partialFields} field(s) in them keep reading the source
+                Create paused copies for {partial.map((id) => resourceLabel(index.resById.get(id))).join(', ')} anyway. {partialFields} field(s) in them keep reading the source
                 {usable.length === 1 ? ` ${resourceLabel(index.resById.get(usable[0].sourceId!))}` : ''} until you fix them.
               </span>
             </label>

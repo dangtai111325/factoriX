@@ -23,7 +23,7 @@ BODY_TS = datetime(2026, 11, 18, 6, 50, 25, 639000, tzinfo=timezone.utc)
 
 
 def _targets(mode: str = "ON_CHANGE") -> dict[str, list[REC.RecordingTarget]]:
-    rows = [{"id": uuid4(), "physical_db": DB, "physical_subtable": "condition_aa10_02_ambient_temp",
+    rows = [{"id": uuid4(), "physical_db": DB, "physical_subtable": "condition_unit_02_ambient_temp",
              "target_column": "value_f64", "model_id": MODEL, "model_field_path": "ambient_temp",
              "row_assembly_policy": "INDEPENDENT_EVENTS", "policy_config_json": {"mode": mode},
              "parent_name": "st_machine_condition_value"}]
@@ -206,7 +206,7 @@ class _R3TD:
     def __init__(self, vanish: set[str]) -> None:
         self.calls = 0
         self.vanish = vanish
-        self.subs = [f"op_float64_{'a' * 32}", "condition_aa10_02_ambient_temp", "energy_aa10_01_power"]
+        self.subs = [f"op_float64_{'a' * 32}", "condition_unit_02_ambient_temp", "energy_unit_01_power"]
 
     async def list_subtables(self, db: str) -> list[str]:
         self.calls += 1
@@ -232,24 +232,24 @@ def _run(managed_before: list[str]) -> STAGES.ResetRun:
 
 @pytest.mark.asyncio
 async def test_r3_reports_measured_preserved_and_missing_subtables() -> None:
-    run = _run(["condition_aa10_02_ambient_temp", "energy_aa10_01_power"])
+    run = _run(["condition_unit_02_ambient_temp", "energy_unit_01_power"])
     await STAGES.stage_r3_clear_tdengine(_R3Session(), run, _R3TD(vanish=set()))
     r3 = run.stage_details["R3"]
     assert r3["cleared_subtables_total"] == 3
     assert r3["preserved_subtables_total"] == 3 and r3["preserved_managed_subtables"] == 2
     assert r3["dropped_subtables_total"] == 0 and r3["missing_subtables"] == []
 
-    run = _run(["condition_aa10_02_ambient_temp", "energy_aa10_01_power"])
-    await STAGES.stage_r3_clear_tdengine(_R3Session(), run, _R3TD(vanish={"energy_aa10_01_power"}))
+    run = _run(["condition_unit_02_ambient_temp", "energy_unit_01_power"])
+    await STAGES.stage_r3_clear_tdengine(_R3Session(), run, _R3TD(vanish={"energy_unit_01_power"}))
     r3 = run.stage_details["R3"]
     assert r3["dropped_subtables_total"] == 1  # measured, no longer a constant 0
-    assert r3["missing_subtables"] == [f"{DB}.energy_aa10_01_power"]
+    assert r3["missing_subtables"] == [f"{DB}.energy_unit_01_power"]
     assert r3["preserved_managed_subtables"] == 1  # no longer max(cleared, preflight)
 
 
 class _RegSession:
     async def execute(self, stmt: Any, params: Any = None) -> _Res:
-        return _Res([{"td_subtable": "condition_aa10_02_ambient_temp", "tier": "MANAGED"},
+        return _Res([{"td_subtable": "condition_unit_02_ambient_temp", "tier": "MANAGED"},
                      {"td_subtable": "zz_test_r2_purged_sub", "tier": "MANAGED"}])  # purged, row left behind
 
 
@@ -263,13 +263,13 @@ class _ListTD:
     async def list_subtables(self, db: str) -> list[str]:
         if self.fail:
             raise RuntimeError("connection refused")
-        return [f"op_float64_{'a' * 32}", "condition_aa10_02_ambient_temp"]
+        return [f"op_float64_{'a' * 32}", "condition_unit_02_ambient_temp"]
 
 
 @pytest.mark.asyncio
 async def test_stale_registry_rows_are_not_counted_when_tdengine_answers() -> None:
     op, managed = await INV._inspect_tdengine_subtables(_RegSession(), TENANT, _ListTD())
-    assert op == [f"op_float64_{'a' * 32}"] and managed == ["condition_aa10_02_ambient_temp"]
+    assert op == [f"op_float64_{'a' * 32}"] and managed == ["condition_unit_02_ambient_temp"]
     # TDengine unreachable -> the registry is the only inventory left (unchanged fallback)
     op, managed = await INV._inspect_tdengine_subtables(_RegSession(), TENANT, _ListTD(fail=True))
-    assert managed == ["condition_aa10_02_ambient_temp", "zz_test_r2_purged_sub"]
+    assert managed == ["condition_unit_02_ambient_temp", "zz_test_r2_purged_sub"]

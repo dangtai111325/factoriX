@@ -73,8 +73,8 @@ export const WIDGET_RENDERERS: Record<string, ComponentType<WidgetRendererProps>
   range_indicator: RangeIndicatorWidget,
   value_grid: ValueGridWidget,
   status_history: StatusHistoryWidget,
-  heatmap_matrix: lazyChart('HeatmapMatrixWidget', () => import('./ex/R1TableAndCompareWidgets').then((m) => m.HeatmapMatrixWidget)),
-  pareto: lazyChart('ParetoWidget', () => import('./ex/R1TableAndCompareWidgets').then((m) => m.ParetoWidget)),
+  heatmap_matrix: lazyChart('HeatmapMatrixWidget', () => import('./ex/R1ChartWidgets').then((m) => m.HeatmapMatrixWidget)),
+  pareto: lazyChart('ParetoWidget', () => import('./ex/R1ChartWidgets').then((m) => m.ParetoWidget)),
   dashboard_list: DashboardListWidget,
   collection: CollectionWidget,
   // R2 Advanced Generic (12)

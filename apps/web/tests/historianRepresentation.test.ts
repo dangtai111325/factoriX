@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeStats,
+  missingHistoryMetric,
   normalizeSeries,
   historianEventQuery,
   historianRecordCount,
@@ -35,7 +36,7 @@ test('gap coverage distinguishes short silences from gaps and unavailable histor
 
 const SIGNAL = '11111111-1111-4111-8111-111111111111';
 const MODEL = 'mod:22222222-2222-4222-8222-222222222222:total';
-const TABLE = 'subtable:cement.state_samples:value';
+const TABLE = 'subtable:samples.state_samples:value';
 
 function view(overrides: Partial<ViewState> = {}): ViewState {
   return {
@@ -107,7 +108,7 @@ test('historian events are scoped by representation and fixed UTC window', () =>
 
 
 test('storage deep links and older physical-only URLs open Stored and preserve the exact physical token', () => {
-  const table = 'subtable:cement.rm201_fresh_inlet_tph';
+  const table = 'subtable:samples.unit_input_rate';
   const url = new URL(historianLinkForSubtable(table), 'http://localhost');
   assert.equal(url.searchParams.get('mode'), 'recorded');
   assert.equal(url.searchParams.get('sources'), table);
@@ -119,10 +120,10 @@ test('storage deep links and older physical-only URLs open Stored and preserve t
   const column = stateFromParams(new URL(historianLinkForSubtable(TABLE), 'http://localhost').searchParams);
   assert.deepEqual(column.sources, [TABLE]);
   assert.equal(column.mode, 'recorded');
-  const oldRawLink = stateFromParams(new URLSearchParams({ source_id: 'cement.state_samples:value', kind: 'subtable', mode: 'operational' }));
+  const oldRawLink = stateFromParams(new URLSearchParams({ source_id: 'samples.state_samples:value', kind: 'subtable', mode: 'operational' }));
   assert.equal(oldRawLink.mode, 'recorded');
   assert.deepEqual(oldRawLink.sources, [TABLE]);
-  const bareLink = stateFromParams(new URLSearchParams({ sources: 'cement.state_samples:value' }));
+  const bareLink = stateFromParams(new URLSearchParams({ sources: 'samples.state_samples:value' }));
   assert.deepEqual(bareLink.sources, [TABLE]);
   assert.equal(bareLink.mode, 'recorded');
 });
@@ -141,18 +142,83 @@ test('mixed series preserve explicitly selected modes and never rewrite tokens',
 });
 
 test('Historian live and selected labels identify the same source during and after loading', () => {
-  const local = { label: 'RM-201 · fresh_inlet_tph' };
+  const local = { label: 'UNIT-MAIN · input_rate' };
   assert.equal(historianSeriesLabel(local), local.label);
-  assert.equal(historianSeriesLabel(local, 'Edge 01'), `Edge 01 · ${local.label}`);
-  const mirror = { ...local, provenance: { origin_label: 'Edge 02' } };
-  const expected = `Edge 02 · ${local.label}`;
-  assert.equal(historianSeriesLabel(mirror, 'Edge 01'), expected);
+  assert.equal(historianSeriesLabel(local, 'Edge Alpha'), `Edge Alpha · ${local.label}`);
+  const mirror = { ...local, provenance: { origin_label: 'Edge Beta' } };
+  const expected = `Edge Beta · ${local.label}`;
+  assert.equal(historianSeriesLabel(mirror, 'Edge Alpha'), expected);
   assert.equal(historianSeriesLabel({ ...mirror, label: expected }), expected);
-  assert.equal(historianSeriesLabel({ label: 'flow', resourceName: 'RM-201' }), 'RM-201 / flow');
+  assert.equal(historianSeriesLabel({ label: 'flow', resourceName: 'UNIT-MAIN' }), 'UNIT-MAIN / flow');
 });
 
 test('Records counts displayed buckets and raw points separately from the number of stored readings', () => {
   const series = [{ total: 7200, points: Array(1440) }, { total: 3, points: Array(3) }];
   assert.equal(historianRecordCount(series), 1443);
   assert.equal(historianRecordCount([]), 0);
+});
+
+test('bucket endpoints survive normalization, zeroes and zoom without displaying a mean as Last', () => {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const bucket = (t: number, value: number, first: number, last: number) => ({
+    ts: iso(t), value, count: 2, quality: null, record_kind: 'AGGREGATE', first, last, last_ts: iso(t + 500),
+  });
+  const series = normalizeSeries({
+    series_key: 'flow', display_name: 'Flow', source_kind: 'signal', status: 'OK', fidelity: 'operational_full',
+    points: [bucket(0, 50, 10, 90), bucket(1000, 2, 4, 0)],
+    total: 4, downsampled: true, bucket_ms: 1000, truncated: false, coverage_notes: [],
+    stats: { min: 0, max: 90, avg: 26, last: 0, last_ts: iso(1500), count: 4, total: 4, good_pct: null },
+  }, '#123456', 'Flow');
+  const stats = computeStats(series, 'operational', 0, 1000);
+  assert.deepEqual([stats.first, stats.avg, stats.last, stats.lastTs], [10, 50, 90, 500]);
+  assert.equal(series.points[0].v, 50);
+  assert.equal(missingHistoryMetric(series, stats, 'quality'), 'Aggregated');
+  assert.equal(missingHistoryMetric({ ...series, truncated: true }, stats, 'time'), 'Partial results');
+  assert.equal(computeStats(series, 'operational', 0, 400).last, null);
+  assert.equal(computeStats(series, 'operational', 2000, 3000).count, 0);
+  assert.equal(computeStats(series, 'operational', 0, 2000).last, 0);
+  const legacy = { ...series, points: [{ ...series.points[0], last: undefined, lastTs: null }] };
+  assert.equal(computeStats(legacy, 'operational', 0, 2000).last, null);
+  assert.equal(computeStats(legacy, 'operational', 0, 2000).lastTs, null);
+});
+
+test('model snapshots distinguish unknown quality, GOOD numeric counts and actual read mode', () => {
+  const s = normalizeSeries({
+    series_key: MODEL, display_name: 'Load', source_kind: 'model_field', status: 'OK', fidelity: 'model_snapshots',
+    requested_mode: 'operational', effective_mode: 'operational', total: 4, truncated: false, downsampled: false, coverage_notes: [],
+    points: [0, 10, 40, 100].map((value, i) => ({ ts: new Date(i * 1000).toISOString(), value,
+      record_kind: 'MODEL_SAMPLE', quality: ['GOOD', 'GOOD', null, 'BAD'][i] })),
+    stats: { min: 0, max: 100, avg: 37.5, last: 100, last_ts: null, count: 4, total: 4, good_pct: null },
+  }, '#123456', 'Load');
+  const result = computeStats(s, 'operational', 0, 4000);
+  assert.equal(result.avg, 37.5);
+  assert.equal(result.verifiedCount, 2);
+  assert.equal(result.verifiedAvg, 5);
+  assert.equal(result.qualityRows, 3);
+  assert.equal(result.goodPct, (2 / 3) * 100);
+  const zoom = computeStats({ ...s, serverStats: { ...s.serverStats!, good_pct: 100 } }, 'operational', 2000, 3000);
+  assert.equal(zoom.goodPct, null);
+  assert.equal(missingHistoryMetric(s, zoom, 'quality'), 'No quality data');
+  assert.match(s.notes.join(' '), /Dashed/);
+  assert.equal(s.effectiveMode, 'operational');
+  assert.equal(computeStats(s, 'operational', 2000, 3000).verifiedAvg, null);
+});
+
+test('unsafe integer text remains exact in Records and cannot be charted or averaged as a nearby value', () => {
+  const values = [9007199254740991, '9007199254740992', '9007199254740993'];
+  for (const integer_precision_limited of [true, undefined]) {
+    const s = normalizeSeries({
+      series_key: SIGNAL, display_name: 'Counter', source_kind: 'signal', status: 'OK', fidelity: 'operational_full',
+      value_type: 'int64', integer_precision_limited, total: 3, truncated: false, downsampled: false, coverage_notes: [],
+      points: values.map((value, i) => ({ ts: new Date(i * 1000).toISOString(), value, record_kind: 'RAW_OPERATIONAL', quality: 'GOOD' })),
+      stats: { min: values[0], max: values[2], avg: values[1], last: values[2], last_ts: null, count: 3, total: 3, good_pct: 100 },
+    }, '#123456', 'Counter');
+    assert.deepEqual(s.points.map((p) => p.raw), values);
+    assert.deepEqual(s.points.map((p) => p.v), [null, null, null]);
+    const stats = computeStats(s, 'operational', 0, 3000);
+    assert.equal(stats.last, '9007199254740993');
+    assert.equal(stats.avg, null);
+    assert.equal(stats.verifiedAvg, null);
+    assert.match(s.notes.join(' '), /large integers/);
+  }
 });

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../store/AppContext';
 import { subscribeModels, subscribeSignals, useStreamStatus } from '../../lib/liveStream';
 import { useCatalogSync } from '../../lib/catalogSync';
+import type { ResourceOption } from '../../utils/resourceIdentity';
 import { errorText, getCatalog, getLatest, getLatestValues, isNotFound, getModelPage, type ModelQuery, normErrors, previewSpec, validateSpec } from './api';
 import { CatalogIndex, indexCatalog } from './rules';
 import type { ApiSpec, Catalog, FieldError, LatestBody, ModelListItem, PreviewResult, ValidateResult } from './types';
@@ -49,7 +50,7 @@ function useVisibleDocument(): boolean {
 // ------------------------------------------------------------------ list
 
 export function useModelList(query: ModelQuery) {
-  const [pageInfo, setPageInfo] = useState({ offset: 0, total: 0, matched: 0, running: 0, machines: [] as string[] });
+  const [pageInfo, setPageInfo] = useState({ offset: 0, total: 0, matched: 0, running: 0, machines: [] as string[], machineOptions: undefined as ResourceOption[] | undefined });
   const active = useRef<AbortController | null>(null);
   const [models, setModelsState] = useState<ModelListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -74,7 +75,7 @@ export function useModelList(query: ModelQuery) {
       const data = await getModelPage(query, controller.signal);
       if (seq === seqRef.current) {
         setModelsState(data.items);
-        setPageInfo({ offset:data.offset,total:data.total,matched:data.matched,running:data.running,machines:data.machines });
+        setPageInfo({ offset:data.offset,total:data.total,matched:data.matched,running:data.running,machines:data.machines,machineOptions:data.machine_options });
         setError(null);
         setLoaded(true);
       }
@@ -342,9 +343,7 @@ export function useModelQuality(modelId: string | null, opts: { enabled: boolean
  * every change. Requests never overlap; a newer spec aborts the running one.
  */
 export function usePreviewLoop(spec: ApiSpec | null, sampleMs: number, enabled: boolean, modelId: string | null) {
-  // Keeps stateful filter state between preview calls on the server (5 min idle TTL).
-  const sessionId = useMemo(() => `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, []);
-  const [result, setResult] = useState<PreviewResult | null>(null);
+  const [snapshot, setSnapshot] = useState<{ sessionId: string; result: PreviewResult } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
@@ -352,7 +351,10 @@ export function usePreviewLoop(spec: ApiSpec | null, sampleMs: number, enabled: 
   const visible = useVisibleDocument();
   const specText = useMemo(() => (spec ? JSON.stringify(spec) : ''), [spec]);
   const inflight = useRef<AbortController | null>(null);
-  const lastText = useRef('');
+  // Stateful filters belong to a specific expression and set of inputs. A
+  // late response to an earlier request must never label a new draft.
+  const sessionId = useMemo(() => Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join(''), [modelId, specText]);
+  const result = snapshot?.sessionId === sessionId ? snapshot.result : null;
 
   const run = useCallback(async (text: string) => {
     if (!text) return;
@@ -363,12 +365,12 @@ export function usePreviewLoop(spec: ApiSpec | null, sampleMs: number, enabled: 
     try {
       const res = await previewSpec(JSON.parse(text) as ApiSpec, { sessionId, modelId }, ctrl.signal);
       if (ctrl.signal.aborted) return;
-      lastText.current = text;
-      setResult(res);
+      setSnapshot({ sessionId, result: res });
       setError(null);
       setUnsupported(false);
     } catch (err) {
       if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+      setSnapshot(null);
       if (isNotFound(err)) setUnsupported(true);
       else setError(errorText(err, 'Preview failed.'));
     } finally {
@@ -379,12 +381,17 @@ export function usePreviewLoop(spec: ApiSpec | null, sampleMs: number, enabled: 
     }
   }, [sessionId, modelId]);
 
-  // Debounced run after a change.
   useEffect(() => {
-    if (!enabled || !specText || unsupported) return;
+    setError(null);
+    return () => inflight.current?.abort();
+  }, [sessionId, enabled, paused, visible]);
+
+  // Pausing must also stop one-shot debounced evaluations after an edit.
+  useEffect(() => {
+    if (!enabled || !specText || !visible || paused || unsupported) return;
     const t = window.setTimeout(() => void run(specText), 400);
     return () => window.clearTimeout(t);
-  }, [specText, enabled, run, unsupported]);
+  }, [specText, enabled, run, unsupported, visible, paused]);
 
   // Heartbeat at the model's sampling rate.
   useEffect(() => {
@@ -396,27 +403,29 @@ export function usePreviewLoop(spec: ApiSpec | null, sampleMs: number, enabled: 
     return () => window.clearInterval(t);
   }, [specText, sampleMs, enabled, visible, paused, run, unsupported]);
 
-  useEffect(() => () => inflight.current?.abort(), []);
-
   return { result, error, running, unsupported, paused, setPaused, refresh: () => void run(specText) };
 }
 
 /** Debounced POST /data-models/validate for the editor. */
 export function useValidation(spec: ApiSpec | null, enabled: boolean, modelId: string | null, delayMs = 600) {
-  const [result, setResult] = useState<ValidateResult | null>(null);
+  const [snapshot, setSnapshot] = useState<{ specText: string; result: ValidateResult } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   const specText = useMemo(() => (spec ? JSON.stringify(spec) : ''), [spec]);
   useEffect(() => {
-    if (!enabled || !specText || unsupported) return;
+    setError(null);
+    if (!enabled || !specText || unsupported) {
+      setPending(false);
+      return;
+    }
     const ctrl = new AbortController();
     setPending(true);
     const t = window.setTimeout(() => {
       validateSpec(JSON.parse(specText) as ApiSpec, modelId, ctrl.signal)
         .then((r) => {
           if (ctrl.signal.aborted) return;
-          setResult(r);
+          setSnapshot({ specText, result: r });
           setError(null);
         })
         .catch((err) => {
@@ -431,7 +440,7 @@ export function useValidation(spec: ApiSpec | null, enabled: boolean, modelId: s
       window.clearTimeout(t);
     };
   }, [specText, enabled, delayMs, unsupported, modelId]);
-  return { result, error, pending, unsupported };
+  return { result: snapshot?.specText === specText ? snapshot.result : null, error, pending, unsupported };
 }
 
 export type { FieldError };

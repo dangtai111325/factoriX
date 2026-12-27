@@ -19,6 +19,7 @@
 !apps/shared/src
 !infrastructure/postgres
 !infrastructure/docker/requirements.txt
+!infrastructure/docker/appliance-linux-amd64.lock
 !infrastructure/docker/requirements-render.txt
 !infrastructure/docker/entrypoint.sh
 !infrastructure/docker/backup.sh

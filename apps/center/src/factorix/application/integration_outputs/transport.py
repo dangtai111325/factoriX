@@ -6,12 +6,15 @@ import asyncio
 import hashlib
 import hmac
 import ipaddress
+import math
 import os
 import re
 import socket
 import ssl
 import time
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,7 +23,8 @@ import paho.mqtt.client as mqtt
 
 from factorix.platform.errors import AppError
 
-MAX_BODY = 128 * 1024
+from .wire_v1 import MAX_BODY
+
 MAX_RESPONSE = 16 * 1024
 TIMEOUT = 5.0
 
@@ -127,12 +131,27 @@ def webhook_headers(
     }
 
 
+def _retry_after(value: str | None) -> int | None:
+    """RFC 9110 §10.2.3, using the existing 300-second delivery policy cap."""
+    if not value or len(value) > 128:
+        return None
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return min(300, int(value))
+    try:
+        stamp = parsedate_to_datetime(value)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)  # HTTP asctime form.
+        return min(300, max(0, math.ceil(stamp.timestamp() - time.time())))
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
 def _http_status(code: int, retry_after: str | None = None) -> Result:
     if 200 <= code < 300:
         return Result("SUCCESS", http_status=code)
     if code in {408, 429} or 500 <= code < 600:
-        delay = min(300, int(retry_after)) if retry_after and re.fullmatch(r"[0-9]{1,6}", retry_after) else None
-        return Result("RETRY", "HTTP_RETRY", code, delay)
+        return Result("RETRY", "HTTP_RETRY", code, _retry_after(retry_after))
     return Result("FAILED", "HTTP_REJECTED", code)
 
 
@@ -187,20 +206,29 @@ def _mqtt(destination: Destination, pin: str, topic: str, raw: bytes, output_id:
     if credential.get("username"):
         client.username_pw_set(credential["username"], credential["password"])
     connected = None
+    unavailable = False
 
     def on_connect(_client, _userdata, _flags, reason, _props):
-        nonlocal connected
+        nonlocal connected, unavailable
         connected = not reason.is_failure
+        if not connected:
+            # Paho v2 maps the MQTT 3.1.1 CONNACK return code to a reason code.
+            unavailable = reason == mqtt.convert_connack_rc_to_reason_code(mqtt.CONNACK_REFUSED_SERVER_UNAVAILABLE)
 
     client.on_connect = on_connect
     deadline = time.monotonic() + TIMEOUT
     try:
         client.connect(destination.host, destination.port, keepalive=30)
         while connected is None and time.monotonic() < deadline:
-            if client.loop(timeout=0.1) != mqtt.MQTT_ERR_SUCCESS:
+            rc = client.loop(timeout=0.1)
+            # A refused CONNACK can invoke on_connect and return a loop error
+            # together. Keep the broker's explicit denial ahead of that error.
+            if connected is False:
+                break
+            if rc != mqtt.MQTT_ERR_SUCCESS:
                 return Result("RETRY", "BROKER_UNAVAILABLE")
         if connected is False:
-            return Result("FAILED", "BROKER_REJECTED")
+            return Result("RETRY", "BROKER_UNAVAILABLE") if unavailable else Result("FAILED", "BROKER_REJECTED")
         if not connected:
             return Result("RETRY", "BROKER_TIMEOUT")
         result = client.publish(topic, raw, qos=qos, retain=False)

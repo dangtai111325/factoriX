@@ -16,8 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from factorix.application.data_api import history, signal_reader
+from factorix.application.data_api.history_contracts import HistoryPoint
 from factorix.application.reports import calendar, catalog, definitions, engine, jobs, worker
-from factorix.application.reports.contracts import Period, Schedule, ScheduleEdit, Shift, Template, TemplateEdit
+from factorix.application.reports.contracts import Period, Preview, Revision, Schedule, ScheduleEdit, Shift, Template, TemplateEdit
 from factorix.platform.errors import AppError
 from factorix.transport.http.routers import reports as routes
 
@@ -407,6 +408,69 @@ async def test_l04_local_calendar_and_utc_window_are_distinct(lab):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("selection, reason", [
+    ({"method": "batch_sum"}, "BATCH_PROVENANCE_UNAVAILABLE"),
+    ({"reset_policy": "declared_reset"}, "RESET_PROVENANCE_UNAVAILABLE"),
+])
+async def test_report_draft_requires_evidence_without_invalidating_old_templates(lab, monkeypatch, selection, reason):
+    fixture_history(monkeypatch, lab)
+    async with lab.factory.begin() as session:
+        who = await catalog.access(session, lab.tenant, lab.actor)
+        ctx = routes.Context(session, who)
+        assert (await routes.info(ctx))["history_evidence"] == []
+        counter = await bind(session, lab, "kWh", "counter_delta")
+        unsupported = draft("production", [block("kpi", "Quantity", [{**counter, **selection}])])
+        with pytest.raises(AppError) as error:
+            await routes.create_template(unsupported, ctx)
+        assert error.value.code == reason
+        with pytest.raises(AppError) as error:
+            await routes.preview(Preview(template=unsupported, range=window(3)), ctx)
+        assert error.value.code == reason
+        # Simulate an existing template. Reads and correction must remain available.
+        saved = await definitions.save(session, who, "templates", unsupported)
+        with pytest.raises(AppError) as error:
+            await routes.duplicate(saved["id"], Revision(expected_revision=1), ctx)
+        assert error.value.code == reason
+        edit = TemplateEdit.model_validate({**unsupported.payload(), "expected_revision": 1})
+        with pytest.raises(AppError) as error:
+            await routes.update_template(saved["id"], edit, ctx)
+        assert error.value.code == reason
+        corrected = {**counter, "reset_policy": "declared_rollover", "rollover_value": 1000}
+        edit = TemplateEdit.model_validate({**draft("production", [block("kpi", "Quantity", [corrected])]).payload(),
+                                            "expected_revision": 1})
+        assert (await routes.update_template(saved["id"], edit, ctx))["revision"] == 2
+
+
+@pytest.mark.asyncio
+async def test_history_points_preserve_counter_unit_increments_and_text_through_reports(lab, monkeypatch):
+    data = fixture_history(monkeypatch, lab)
+    big = 2**53 + 1
+    async with lab.factory.begin() as session:
+        who = await catalog.access(session, lab.tenant, lab.actor)
+        counter = await bind(session, lab, "pcs", "counter_delta")
+        code = await bind(session, lab, "code", "quality_summary")
+        for binding, kind, values in [(counter, "int64", [big, big + 1]), (code, "string", ["0012"])]:
+            await session.execute(text("UPDATE signal_definitions SET data_type=:kind WHERE id=:id"),
+                                  {"id": binding["source_id"], "kind": kind})
+            data[binding["source_id"]] = [
+                HistoryPoint(id=str(uuid4()), timestamp=START + timedelta(minutes=n), value=value,
+                             source_time=None, unit=binding["unit"], quality="GOOD")
+                for n, value in enumerate(values)
+            ]
+        template = draft("production", [
+            block("kpi", "Minimum", [{**counter, "method": "min"}]),
+            block("kpi", "Change", [counter]),
+            block("table", "Code", [code]),
+        ])
+        preview = await routes.preview(Preview(template=template, range=window(1)), routes.Context(session, who))
+        assert [block["rows"][0]["value"] for block in preview["blocks"]] == [str(big), 1, "0012"]
+        assert preview["blocks"][0]["sources"][0]["extrema"] == {"min": str(big), "max": str(big)}
+    job, rows = await run(lab, template, window(1))
+    assert [row["value"] for row in rows] == [str(big), "1", "0012"]
+    assert job["status"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
 async def test_l07_rollover_and_missing_provenance_never_infer_reset_or_batch(lab, monkeypatch):
     data = fixture_history(monkeypatch, lab)
     async with lab.factory.begin() as session:
@@ -515,6 +579,10 @@ async def test_l09_snapshot_uses_only_committed_current_revision_and_never_lates
     assert job["status"] == "PARTIAL"
     assert [(r["value"], r["quality"]) for r in rows] == [("10", "GOOD"), ("", "BAD")]
     assert {"SCHEMA_REVISION_BOUNDARY", "PARTIAL_COVERAGE"} <= {i["code"] for i in job["issues"]}
+    gap = next(i for i in job["issues"] if i["code"] == "PARTIAL_COVERAGE")
+    assert gap["source_id"] == str(field.point_id) and gap["source_label"]
+    assert datetime.fromisoformat(gap["gap_from"]) == START
+    assert datetime.fromisoformat(gap["gap_to"]) == START + timedelta(minutes=6)
     samples.clear()
     async with lab.factory.begin() as session:
         ctx = await catalog.access(session, lab.tenant, lab.actor)

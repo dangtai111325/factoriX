@@ -25,6 +25,7 @@ import {
   RadarChart,
   SankeyChart,
   ScatterChart,
+  SunburstChart,
   TreemapChart,
 } from 'echarts/charts';
 import {
@@ -46,7 +47,7 @@ import {
 import { CanvasRenderer } from 'echarts/renderers';
 import type { ThemeTokens } from '../types';
 import { prefersReducedMotion } from './shared';
-import { timeTick } from './data';
+import { timeFull, timeTick } from './data';
 import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 
 echarts.use([
@@ -60,6 +61,7 @@ echarts.use([
   CandlestickChart,
   RadarChart,
   ParallelChart,
+  SunburstChart,
   TreemapChart,
   GraphChart,
   SankeyChart,
@@ -223,6 +225,7 @@ export function timeAxis(theme: ThemeTokens, fs: number, range: { start: number;
     max: range.end,
     splitNumber: Math.max(2, Math.min(8, Math.floor(width / 95))),
     ...timeAxisStyle(theme, fs),
+    axisPointer: { label: { formatter: ({ value }: { value: number }) => timeFull(value) } },
     axisLabel: {
       color: theme.text_muted,
       fontSize: axisFont(fs),

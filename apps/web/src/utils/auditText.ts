@@ -26,7 +26,7 @@ export interface AuditLookups {
 
 export interface AuditText {
   actor: string;
-  /** Sentence without the actor, e.g. "archived Line 1". */
+  /** Sentence without the actor, e.g. "archived Main unit". */
   action: string;
   /** Optional second line with the most useful detail. */
   detail?: string;
@@ -37,7 +37,7 @@ type Verb = { verb: string; noun?: string; system?: boolean; tone?: AuditText['t
 
 /**
  * One entry per event type the Center records (grep `event_type=` in apps/center/src). The sentence is
- * "<actor> <verb> <target>", e.g. "You archived Line 1". The dynamic SIGNAL_BULK_<ACTION> types and the
+ * "<actor> <verb> <target>", e.g. "You archived Main unit". The dynamic SIGNAL_BULK_<ACTION> types and the
  * template "apply" summary are composed in describeAudit.
  */
 const EVENTS: Record<string, Verb> = {

@@ -25,16 +25,20 @@ import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { validateTopicFilter } from '../../utils/mqttTopic';
 import { api, ApiError } from '../../api/client';
-import { BrowseNode, COLLECTOR_STARTING_MESSAGE, CommissionResult, runCapture, runConnectionTest, runProtocolBrowse, runQueryPreview, SqlPreview, useCollectorStarting } from '../../lib/commissioning';
+import { BrowseNode, COLLECTOR_STARTING_MESSAGE, CommissionResult, httpReadMethod, runCapture, runConnectionTest, runProtocolBrowse, runQueryPreview, sqlMappingVerified, SqlPreview, useCollectorStarting } from '../../lib/commissioning';
 import { formatValue } from '../../lib/format';
 import { ConnectionFormModal, SavedConnection } from '../05_Connections/ConnectionFormModal';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { isNewProtocol, PROTOCOL_LABEL, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
 import { ConnectionStatusCell } from '../05_Connections/connectionStatus';
+import { fieldSummary } from '../05_Connections/JobFields';
 import { TestResultPanel } from '../05_Connections/TestResultPanel';
 import { DEFAULT_HTTP_RATE_LIMIT, httpPathsOfConnection, rateBudget } from '../05_Connections/httpRate';
 import { ALL_PROTOCOLS, matchesProtocolSearch } from '../05_Connections/protocolCatalog';
 import { FieldTable } from './FieldTable';
+import { collectionFieldHint, collectionRequestId, verifyCollectionReceipt, type CollectionReceipt } from './collectionStart';
+import { reviewMapping } from './mappingReview';
+import { browseNodeLabel, confirmedPath, findBrowsedNodes, objectsPath, rememberFolder, type OpcBookmark, type OpcPath, type VisitedFolder } from './opcBrowse';
 import { ConfigureAddressModal } from './address-editors/ConfigureAddressModal';
 import { JsonSampleTree } from './JsonSampleTree';
 import { SimilarResourcesDialog } from './SimilarResourcesDialog';
@@ -101,18 +105,11 @@ interface SampleView {
   reordered: boolean;
 }
 
-interface TargetOutcome {
-  resourceId: string;
-  name: string;
-  ok: boolean;
-  message: string;
-}
-
-
 const JSON_PROTOCOLS: ProtocolType[] = ['mqtt', 'http', 'websocket'];
 const DRAFT_KEY = 'fx.addData.draft.v2';
 
 interface Draft {
+  pendingStartId?: string;
   step: number;
   targetId: string;
   connectionId: string;
@@ -126,6 +123,7 @@ interface Draft {
   timestampMode: TimestampMode;
   timestampPath: string;
   opcTimestampNodeId: string;
+  opcBookmark?: OpcBookmark;
   rewrites: TargetRewrite[];
   jobChoice: string;
   jobName: string;
@@ -210,7 +208,9 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [sqlParameters, setSqlParameters] = useState('{}');
   const [sqlTimestamp, setSqlTimestamp] = useState('');
   const [paramName, setParamName] = useState('');
-  const [sqlPreview, setSqlPreview] = useState<{ key: string; data: SqlPreview; result: CommissionResult } | null>(null);
+  const [sqlPreview, setSqlPreview] = useState<{ key: string; data: SqlPreview } | null>(null);
+  const [testedSqlKey, setTestedSqlKey] = useState<string | null>(null);
+  const testSequence = useRef(0);
   const [sqlPreviewBusy, setSqlPreviewBusy] = useState(false);
   const [sqlPreviewError, setSqlPreviewError] = useState('');
   const connectorTypes = useConnectorTypes(capabilities.can_collect_ot);
@@ -219,6 +219,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [mqttTopicFilter, setMqttTopicFilter] = useState('');
   const [mqttQos, setMqttQos] = useState(1);
   const [httpPath, setHttpPath] = useState('');
+  const [postAction, setPostAction] = useState<'capture' | 'test' | 'start' | null>(null);
   const [intervalMs, setIntervalMs] = useState(1000);
   const [modbusUnitId, setModbusUnitId] = useState(1);
   const [addressError, setAddressError] = useState<string | null>(null);
@@ -234,6 +235,8 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [opcTimestampNodeId, setOpcTimestampNodeId] = useState('');
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [captureWarning, setCaptureWarning] = useState<string | null>(null);
+  const [discoverWarning, setDiscoverWarning] = useState<string | null>(null);
   const [samples, setSamples] = useState<SampleView[]>([]);
   const [sampleIndex, setSampleIndex] = useState(0);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -243,7 +246,13 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [mapMessage, setMapMessage] = useState<string | null>(null);
   const [nodeText, setNodeText] = useState('');
   const [nodeMessage, setNodeMessage] = useState<string | null>(null);
-  const [browseStack, setBrowseStack] = useState<Array<{ nodeId: string; label: string }>>([]);
+  const [browseStack, setBrowseStack] = useState<OpcPath>([]);
+  const [opcBookmark, setOpcBookmark] = useState<OpcBookmark>();
+  const [visitedFolders, setVisitedFolders] = useState<VisitedFolder[]>([]);
+  const [browseSearch, setBrowseSearch] = useState('');
+  const browseSequence = useRef(0);
+  const browseMatches = useMemo(() => findBrowsedNodes(visitedFolders, browseSearch), [visitedFolders, browseSearch]);
+  const previousFolder = confirmedPath(opcBookmark, selectedConnectionId, connDetail?.version);
   const [browseNodes, setBrowseNodes] = useState<BrowseNode[] | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
@@ -253,6 +262,8 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<CommissionResult | null>(null);
   const [liveValues, setLiveValues] = useState<Record<string, string>>({});
+  const [acceptedAliases, setAcceptedAliases] = useState<string | null>(null);
+  const [acceptedUnitless, setAcceptedUnitless] = useState<string | null>(null);
   const [acceptUntested, setAcceptUntested] = useState(false);
 
   // Step 5
@@ -260,7 +271,8 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [rawInherit, setRawInherit] = useState(true);
   const [similarOpen, setSimilarOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [outcomes, setOutcomes] = useState<TargetOutcome[] | null>(null);
+  const [pendingStartId, setPendingStartId] = useState<string>();
+  const [receiptMessage, setReceiptMessage] = useState<string>();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
@@ -289,6 +301,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
     restoredDraftRef.current = false;
     if (draft && matchesQuery) {
       restoredDraftRef.current = true;
+      if (draft.pendingStartId) setPendingStartId(draft.pendingStartId);
       draftConnectionRef.current = draft.connectionId || null;
       if (draft.targetId) setSelectedTargetId(draft.targetId);
       if (draft.connectionId) setSelectedConnectionId(draft.connectionId);
@@ -302,6 +315,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
       if (draft.timestampMode) setTimestampMode(draft.timestampMode);
       if (draft.timestampPath) setTimestampPath(draft.timestampPath);
       if (draft.opcTimestampNodeId) setOpcTimestampNodeId(draft.opcTimestampNodeId);
+      if (draft.opcBookmark) setOpcBookmark(draft.opcBookmark);
       if (Array.isArray(draft.rewrites)) setRewrites(draft.rewrites);
       setJobChoice(draft.jobChoice || '');
       setJobName(draft.jobName || '');
@@ -326,6 +340,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
   useEffect(() => {
     if (!selectedTargetId && !selectedConnectionId && fields.length === 0) return;
     const draft: Draft = {
+      pendingStartId,
       step: currentStep,
       targetId: selectedTargetId,
       connectionId: selectedConnectionId,
@@ -339,6 +354,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
       timestampMode,
       timestampPath,
       opcTimestampNodeId,
+      opcBookmark,
       rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp,
     };
     try {
@@ -346,7 +362,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
     } catch (error) {
       console.warn('Add Data draft could not be saved', error);
     }
-  }, [currentStep, selectedTargetId, selectedConnectionId, fields, mqttTopicFilter, mqttQos, httpPath, intervalMs, modbusUnitId, rawInherit, timestampMode, timestampPath, opcTimestampNodeId, rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp]);
+  }, [pendingStartId, currentStep, selectedTargetId, selectedConnectionId, fields, mqttTopicFilter, mqttQos, httpPath, intervalMs, modbusUnitId, rawInherit, timestampMode, timestampPath, opcTimestampNodeId, opcBookmark, rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp]);
 
   const clearDraft = () => {
     try {
@@ -435,6 +451,9 @@ const AuthorizedAddDataWizard: React.FC = () => {
   }, [selectedConnectionId]);
 
   const invalidateTest = useCallback(() => {
+    testSequence.current += 1;
+    setTesting(false);
+    setTestedSqlKey(null);
     setTestResult(null);
     setLiveValues({});
     setSourceTimeValue(null);
@@ -476,13 +495,17 @@ const AuthorizedAddDataWizard: React.FC = () => {
     setHttpPath('');
     invalidateTest();
     setSamples([]);
+    setCaptureWarning(null);
+    setDiscoverWarning(null);
     setDiscovered(null);
     chooseJob('', null);
   };
 
+  const httpMethod = protocol === 'http' ? httpReadMethod(connDetail?.config_json?.method) : 'GET';
+  const readOnlyPost = httpMethod === 'POST';
   const settings: AddressSettings = useMemo(
-    () => ({ protocol, mqttQos, timestampMode, timestampPath, opcTimestampNodeId, modbusUnitId }),
-    [protocol, mqttQos, timestampMode, timestampPath, opcTimestampNodeId, modbusUnitId],
+    () => ({ protocol, httpMethod, mqttQos, timestampMode, timestampPath, opcTimestampNodeId, modbusUnitId }),
+    [protocol, httpMethod, mqttQos, timestampMode, timestampPath, opcTimestampNodeId, modbusUnitId],
   );
 
   // ---------------------------------------------------------------- Step 3 helpers
@@ -513,6 +536,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
     if (!selectedConnectionId) return;
     const filter = mqttTopicFilter && !validateTopicFilter(mqttTopicFilter) ? mqttTopicFilter : '#';
     setDiscovering(true);
+    setDiscoverWarning(null);
     setDiscoverError(null);
     const result = await runCapture(selectedConnectionId, { topics: [filter], topic_filter: filter, duration_seconds: 5, max_messages: 200 });
     setDiscovering(false);
@@ -522,7 +546,8 @@ const AuthorizedAddDataWizard: React.FC = () => {
     }
     const topics = Array.from(new Set(result.captured.map((s) => s.topic).filter(Boolean))).sort();
     setDiscovered(topics);
-    if (!topics.length) setDiscoverError(`No message on "${filter}" within 5 s.`);
+    setDiscoverWarning(result.captureWarning ?? null);
+    if (!topics.length && !result.captureWarning) setDiscoverError(`No message on "${filter}" within 5 s.`);
   };
 
   const sqlParams = useMemo<Record<string, SqlParameter>>(() => {
@@ -532,18 +557,22 @@ const AuthorizedAddDataWizard: React.FC = () => {
     kind: 'sql_query', mode: 'SNAPSHOT', query: sqlSource.trim(), parameters: sqlParams,
     timestamp_column: sqlTimestamp || null, max_rows: 1, query_timeout_ms: Number(jobTimeout),
   } : null;
-  const sqlKey = JSON.stringify([selectedConnectionId, jobChoice, sqlSource, sqlParameters, jobTimeout]);
+  const sqlKey = JSON.stringify([selectedConnectionId, connDetail?.version, jobChoice, job?.version, sqlSource, sqlParameters, jobTimeout]);
+  const sqlMappingKey = protocol === 'sql_database' ? JSON.stringify([
+    sqlKey, sqlTimestamp, fields.map((row) => [row.key, row.dataType, buildAddress(row, settings)]),
+  ]) : '';
   const preview = sqlPreview?.key === sqlKey ? sqlPreview.data : null;
   const validTimeout = Number.isInteger(Number(jobTimeout)) && Number(jobTimeout) >= 200 && Number(jobTimeout) <= 30000;
   const previewQuery = async () => {
     if (!sqlConfig || !validTimeout) return;
+    invalidateTest();
     setSqlPreviewBusy(true);
     setSqlPreview(null);
     setSqlPreviewError('');
     try {
       const result = await runQueryPreview(selectedConnectionId, sqlConfig);
       if (!result.passed || !result.preview) setSqlPreviewError(result.message || 'No preview returned.');
-      else setSqlPreview({ key: sqlKey, data: result.preview, result });
+      else setSqlPreview({ key: sqlKey, data: result.preview });
     } finally { setSqlPreviewBusy(false); }
   };
   const changeParam = (name: string, value: SqlParameter) => {
@@ -617,15 +646,17 @@ const AuthorizedAddDataWizard: React.FC = () => {
     return set;
   }, [fields, protocol, activeSample]);
 
-  const handleCapture = async () => {
+  const handleCapture = async (approved = false) => {
     if (!selectedConnectionId) return;
+    if (readOnlyPost && !approved) { setPostAction('capture'); return; }
     setCapturing(true);
+    setCaptureWarning(null);
     setCaptureError(null);
     const request =
       protocol === 'mqtt'
         ? { topics: [mqttTopicFilter], topic_filter: mqttTopicFilter, duration_seconds: 10, max_messages: 100 }
         : protocol === 'http'
-          ? { topics: [httpPath], topic_filter: httpPath, duration_seconds: 5, max_messages: 1 }
+          ? { topics: [httpPath], topic_filter: httpPath, duration_seconds: 5, max_messages: 1, approved_post_version: readOnlyPost && approved ? connDetail?.version : undefined }
           : { duration_seconds: 5, max_messages: 20 };
     const result = await runCapture(selectedConnectionId, request);
     setCapturing(false);
@@ -634,7 +665,9 @@ const AuthorizedAddDataWizard: React.FC = () => {
       return;
     }
     const views: SampleView[] = [];
+    setCaptureWarning(result.captureWarning ?? null);
     result.captured.forEach((sample) => {
+      if (sample.truncated) return;
       let root: JNode | null = null;
       let reordered = true;
       if (sample.raw) {
@@ -655,7 +688,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
     });
     setSamples(views);
     setSampleIndex(0);
-    if (!views.length) setCaptureError(protocol === 'mqtt' ? `No message on "${mqttTopicFilter}" within 10 s.` : 'The source returned no payload.');
+    if (!views.length && !result.captureWarning) setCaptureError(protocol === 'mqtt' ? `No message on "${mqttTopicFilter}" within 10 s.` : 'The source returned no payload.');
   };
 
   const handleApplyPaste = () => {
@@ -760,23 +793,37 @@ const AuthorizedAddDataWizard: React.FC = () => {
     );
   };
 
-  const browse = async (nodeId: string, label: string, push: boolean) => {
-    if (!selectedConnectionId) return;
+  useEffect(() => {
+    browseSequence.current += 1;
+    setBrowsing(false);
+    setBrowseStack([]);
+    setBrowseNodes(null);
+    setVisitedFolders([]);
+    setBrowseError(null);
+    setBrowseSearch('');
+  }, [selectedConnectionId, connDetail?.version]);
+
+  const browse = async (path: OpcPath) => {
+    if (!path.length || !selectedConnectionId || connDetail?.id !== selectedConnectionId) return;
+    const request = ++browseSequence.current;
+    const { nodeId } = path[path.length - 1];
     setBrowsing(true);
     setBrowseError(null);
     const result = await runCapture(selectedConnectionId, { browse_node: nodeId, duration_seconds: 5, max_messages: 1 });
+    if (request !== browseSequence.current) return;
     setBrowsing(false);
     if (!result.passed) {
-      setBrowseError(result.message || 'Browse failed.');
+      setBrowseError(result.message || 'Browse failed. Check the connection or paste a known NodeId.');
       return;
     }
     if (!result.browse.length) {
-      setBrowseError('The collector returned no child nodes. Paste node IDs instead.');
-      setBrowseNodes([]);
-      return;
+      setBrowseError(result.captureWarning || 'The collector returned no child nodes. Return to a parent folder or paste a known NodeId.');
     }
     setBrowseNodes(result.browse);
-    setBrowseStack((prev) => (push ? [...prev, { nodeId, label }] : [{ nodeId, label }]));
+    setBrowseStack(path);
+    setBrowseSearch('');
+    setVisitedFolders((previous) => rememberFolder(previous, { path, nodes: result.browse }));
+    setOpcBookmark({ connection: selectedConnectionId, version: connDetail.version, path });
   };
 
   const handleAddRegisterMap = () => {
@@ -817,8 +864,11 @@ const AuthorizedAddDataWizard: React.FC = () => {
     return !result.hasError && result.rows.length > 0;
   };
 
-  const handleRunTest = async () => {
+  const handleRunTest = async (approved = false) => {
     if (!selectedConnectionId || !validateCurrentRows()) return;
+    if (readOnlyPost && !approved) { setPostAction('test'); return; }
+    const sequence = ++testSequence.current;
+    setTestedSqlKey(null);
     setTesting(true);
     setTestResult(null);
     setLiveValues({});
@@ -829,9 +879,14 @@ const AuthorizedAddDataWizard: React.FC = () => {
     const tsKey = tsNode ? ['source_timestamp', 'source_time_node', '_source_time_node'].find((k) => !usedKeys.has(k)) || '' : '';
     const testFields = fields.map((row) => ({ key: row.key.trim(), name: row.displayName || row.key, data_type: row.dataType, address: buildAddress(row, settings) }));
     if (tsKey) testFields.push({ key: tsKey, name: 'Source time', data_type: 'string', address: { node_id: tsNode, nullable: true } });
-    const result = protocol === 'sql_database' && sqlPreview?.key === sqlKey
-      ? sqlPreview.result
-      : await runConnectionTest(selectedConnectionId, { mode: 'FULL', fields: testFields });
+    const result = await runConnectionTest(selectedConnectionId, {
+      mode: 'FULL',
+      fields: testFields,
+      approvedPostVersion: readOnlyPost && approved ? connDetail?.version : undefined,
+      sourceConfig: protocol === 'sql_database' ? sqlConfig || undefined : undefined,
+    });
+    if (sequence !== testSequence.current) return;
+    if (protocol === 'sql_database') setTestedSqlKey(sqlMappingKey);
     setTesting(false);
     setTestResult(result);
     const samplesObj = result.samples && typeof result.samples === 'object' && !Array.isArray(result.samples) ? (result.samples as Record<string, unknown>) : {};
@@ -841,12 +896,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
       const key = row.key.trim();
       let value: unknown;
       let found = false;
-      const sqlRow = protocol === 'sql_database' ? preview?.rows[0] : undefined;
-      const sqlColumn = String(row.structuredAddress?.column || '');
-      if (sqlRow && Object.prototype.hasOwnProperty.call(sqlRow, sqlColumn)) {
-        value = sqlRow[sqlColumn];
-        found = true;
-      } else if (key in samplesObj && key !== 'meta') {
+      if (key in samplesObj && key !== 'meta') {
         value = samplesObj[key];
         found = true;
       } else if (row.nodeId && row.nodeId in samplesObj) {
@@ -888,11 +938,78 @@ const AuthorizedAddDataWizard: React.FC = () => {
     [rewrites, fields, protocol, settings, targetResource?.code],
   );
 
+  const mappingReview = useMemo(() => reviewMapping(selectedConnectionId, settings, [
+    { target: targetResource?.name || targetResource?.code || 'Target', rows: fields, addresses: fields.map((row) => buildAddress(row, settings)) },
+    ...rewriteRows.map(({ rw, rows, addresses }) => ({ target: rw.resourceName, rows, addresses })),
+  ], connectionSignals), [selectedConnectionId, settings, fields, targetResource, rewriteRows, connectionSignals]);
+  const aliasesReviewed = !mappingReview.aliases.length || acceptedAliases === mappingReview.aliasKey;
+  const unitsReviewed = !mappingReview.missingUnits.length || acceptedUnitless === mappingReview.unitKey;
+  const mappingNotes = (mappingReview.aliases.length || mappingReview.missingUnits.length) ? (
+    <section aria-label="Mapping checks" className="rounded-lg p-3 border border-amber-200 bg-amber-50 text-xs text-amber-950 space-y-2">
+      <h4 className="font-semibold">Check units and source addresses</h4>
+      <p>A successful read verifies the value only. Review these choices before starting collection.</p>
+      {!!mappingReview.missingUnits.length && (
+        <div>
+          <p>{mappingReview.missingUnits.length} numeric field(s) without a unit. Enter units in Map fields or confirm these values are unitless.</p>
+          <p className="font-mono max-h-20 overflow-y-auto break-all">{mappingReview.missingUnits.map((row) => row.key || '(unnamed field)').join(', ')}</p>
+          {currentStep === 5 && (
+            <label className="flex gap-2 items-start py-1">
+              <input type="checkbox" disabled={submitting} checked={unitsReviewed} onChange={(e) => setAcceptedUnitless(e.target.checked ? mappingReview.unitKey : null)} />
+              Keep the listed fields without a unit
+            </label>
+          )}
+        </div>
+      )}
+      {!!mappingReview.aliases.length && (
+        <div>
+          <p>{mappingReview.aliases.length} shared source address(es). Remove duplicate fields or confirm that these are intentional aliases for the same source.</p>
+          <ul className="max-h-32 overflow-y-auto list-disc pl-4 break-all">
+            {mappingReview.aliases.map(({ id, labels }) => <li key={id}>{labels.join(' · ')}</li>)}
+          </ul>
+          {currentStep === 5 && (
+            <label className="flex gap-2 items-start py-1">
+              <input type="checkbox" disabled={submitting} checked={aliasesReviewed} onChange={(e) => setAcceptedAliases(e.target.checked ? mappingReview.aliasKey : null)} />
+              Keep these aliases intentionally
+            </label>
+          )}
+        </div>
+      )}
+      {currentStep === 5 && <button type="button" className="font-semibold underline" disabled={submitting} onClick={() => setCurrentStep(4)}>Edit units or addresses in Map fields</button>}
+    </section>
+  ) : null;
+
   // ---------------------------------------------------------------- Start collecting
   /** In-flight guard (R3-DM-04): a double click on Start collecting creates the signals once. */
   const startRunningRef = useRef(false);
-  const handleStartCollecting = async () => {
-    if (startRunningRef.current) return;
+  const showSavedSignals = async (receipt: CollectionReceipt) => {
+    await refresh().catch((error) => console.warn('Refresh after Start collecting failed', error));
+    notifyCatalogChanged('connections', 'signals');
+    clearDraft();
+    leaveGuard.allowNext();
+    navigate(`/collector/signals?resourceId=${encodeURIComponent(receipt.resource_id)}`);
+  };
+
+  const checkSave = async () => {
+    if (!pendingStartId || startRunningRef.current) return;
+    startRunningRef.current = true;
+    setSubmitting(true);
+    try {
+      const receipt = await api<CollectionReceipt>(`/api/v1/jobs/start-collection/${encodeURIComponent(pendingStartId)}`);
+      verifyCollectionReceipt(receipt, pendingStartId);
+      await showSavedSignals(receipt);
+    } catch (error) {
+      setReceiptMessage(error instanceof ApiError && error.code === 'NO_RECEIPT'
+        ? 'No committed save found yet. Check again or retry the same draft using Start collecting.'
+        : 'Could not verify this save. Check the connection to the platform and try again.');
+    } finally {
+      setSubmitting(false);
+      startRunningRef.current = false;
+    }
+  };
+
+  const handleStartCollecting = async (approved = false) => {
+    if (startRunningRef.current || !aliasesReviewed || !unitsReviewed) return;
+    if (readOnlyPost && !approved) { setPostAction('start'); return; }
     startRunningRef.current = true;
     try {
       await startCollecting();
@@ -903,10 +1020,14 @@ const AuthorizedAddDataWizard: React.FC = () => {
 
   const startCollecting = async () => {
     if (!selectedTargetId || !connDetail || !jobReady || !validateCurrentRows()) return;
+    if (protocol === 'sql_database' && !sqlMappingVerified(testResult, testedSqlKey, sqlMappingKey)) {
+      setSubmitError('Run the live SQL mapping test again after editing fields or the timestamp.');
+      return;
+    }
     const setupError = step3Valid();
     if (setupError) { setSubmitError(setupError); return; }
     setSubmitError(null);
-    setOutcomes(null);
+    setReceiptMessage(undefined);
     const targets: Array<{ resourceId: string; name: string; rows: FieldRow[]; addresses: Array<Record<string, unknown>> }> = [
       {
         resourceId: selectedTargetId,
@@ -932,69 +1053,48 @@ const AuthorizedAddDataWizard: React.FC = () => {
       }
     }
     setSubmitting(true);
-    const results: TargetOutcome[] = [];
     try {
-      let jobId = job?.id || '';
-      const updates = {
-        name: jobName.trim(), mode: effectiveMode, interval_ms: isPolling ? intervalMs : null,
-        timeout_ms: Number(jobTimeout), enabled: true,
-        ...(protocol === 'sql_database' && sqlConfig ? { source_config_json: sqlConfig } : {}),
-      };
-      if (!jobId) {
-        const created = await api<{ id: string }>('/api/v1/jobs', {
-          method: 'POST', body: JSON.stringify({ connection_id: connDetail.id, ...updates }),
-        });
-        jobId = created.id;
-        setJobChoice(jobId);
-      } else if (job && (
-        job.name !== updates.name || job.mode !== updates.mode || job.interval_ms !== updates.interval_ms ||
-        job.timeout_ms !== updates.timeout_ms || !job.enabled || Boolean(updates.source_config_json)
-      )) {
-        await api(`/api/v1/jobs/${encodeURIComponent(jobId)}`, {
-          method: 'PATCH', body: JSON.stringify({ version: job.version, ...updates }),
-        });
-      }
-      // Keep the selected Job/version current if field insertion must be retried.
-      await api<ConnDetail>(`/api/v1/connections/${encodeURIComponent(connDetail.id)}`).then(setConnDetail);
-      const expected = isPolling ? intervalMs : 1000;
-      for (const target of targets) {
-        try {
-          await api('/api/v1/signals/bulk', {
-            method: 'POST',
-            body: JSON.stringify({
-              resource_id: target.resourceId,
-              atomic: true,
-              items: target.rows.map((row, index) => ({
-                key: row.key.trim(),
-                name: (row.displayName || row.key).trim(),
-                data_type: row.dataType,
-                unit: row.unit.trim() || undefined,
-                expected_interval_ms: expected,
-                raw_inherit: rawInherit,
-                source_field: {
-                  acquisition_job_id: jobId,
-                  address_kind: addressKindFor(protocol),
-                  address: target.addresses[index],
-                },
-              })),
-            }),
-          });
-          results.push({ resourceId: target.resourceId, name: target.name, ok: true, message: `${target.rows.length} signal(s) created` });
-        } catch (error) {
-          results.push({ resourceId: target.resourceId, name: target.name, ok: false, message: error instanceof Error ? error.message : 'Request failed' });
-        }
-      }
-      await refresh().catch((error) => console.warn('Refresh after Start collecting failed', error));
-      notifyCatalogChanged('connections', 'signals');
-      setOutcomes(results);
-      if (results.every((r) => r.ok)) {
-        clearDraft();
-        leaveGuard.allowNext();
-        navigate(`/collector/signals?resourceId=${encodeURIComponent(selectedTargetId)}`);
-      }
+      const requestId = collectionRequestId(pendingStartId);
+      setPendingStartId(requestId);
+      const receipt = await api<CollectionReceipt>('/api/v1/jobs/start-collection', {
+        method: 'POST',
+        body: JSON.stringify({
+          request_id: requestId,
+          connection_id: connDetail.id,
+          connection_version: connDetail.version,
+          approved_post_version: readOnlyPost ? connDetail.version : undefined,
+          job_id: job?.id,
+          job_version: job?.version,
+          name: jobName.trim(),
+          mode: effectiveMode,
+          interval_ms: isPolling ? intervalMs : null,
+          timeout_ms: Number(jobTimeout),
+          source_config_json: protocol === 'sql_database' ? sqlConfig : undefined,
+          targets: targets.map((target) => ({
+            resource_id: target.resourceId,
+            atomic: true,
+            items: target.rows.map((row, index) => ({
+              key: row.key.trim(),
+              name: (row.displayName || row.key).trim(),
+              data_type: row.dataType,
+              unit: row.unit.trim() || undefined,
+              expected_interval_ms: isPolling ? intervalMs : 1000,
+              raw_inherit: rawInherit,
+              source_field: { address_kind: addressKindFor(protocol), address: target.addresses[index] },
+            })),
+          })),
+        }),
+      });
+      verifyCollectionReceipt(receipt, requestId, targets.map((target) => target.rows.length));
+      await showSavedSignals(receipt);
     } catch (error) {
-      setOutcomes(results.length ? results : null);
-      setSubmitError(error instanceof ApiError || error instanceof Error ? error.message : 'Could not start collecting.');
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.code !== 'COLLECTION_ALREADY_COMMITTED') {
+        setPendingStartId(undefined);
+        const hint = collectionFieldHint(error.fieldErrors, targets);
+        setSubmitError([error.message, hint, 'This group was not applied. Correct the draft and retry.'].filter(Boolean).join(' '));
+      } else {
+        setSubmitError('The save is unconfirmed. Check the previous save before making changes.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1070,15 +1170,17 @@ const AuthorizedAddDataWizard: React.FC = () => {
       autoTestedRef.current = false;
       return;
     }
-    if (autoTestedRef.current || testing || testResult || !fields.length || !connDetail || (protocol === 'sql_database' && !preview)) return;
+    if (readOnlyPost || autoTestedRef.current || testing || testResult || !fields.length || !connDetail || (protocol === 'sql_database' && !preview)) return;
     autoTestedRef.current = true;
     void handleRunTest();
     // handleRunTest reads the current state; re-running it on every field edit is not wanted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentStep, connDetail, preview]);
 
-  const testPassed = Boolean(testResult?.passed);
-  const canStart = jobReady && fields.length > 0 && (testPassed || (protocol !== 'sql_database' && acceptUntested)) && !submitting && step3Valid() === null;
+  const testPassed = protocol === 'sql_database'
+    ? sqlMappingVerified(testResult, testedSqlKey, sqlMappingKey)
+    : Boolean(testResult?.passed);
+  const canStart = jobReady && aliasesReviewed && unitsReviewed && fields.length > 0 && (testPassed || (protocol !== 'sql_database' && !readOnlyPost && acceptUntested)) && !submitting && step3Valid() === null;
 
   // ---------------------------------------------------------------- Render
   const stepTitle = ['Choose target resource', 'Select data source', 'Source address', 'Map fields', 'Review & start'][currentStep - 1];
@@ -1122,11 +1224,17 @@ const AuthorizedAddDataWizard: React.FC = () => {
             {currentStep}. {stepTitle}
           </h1>
         </div>
-        <Button variant="outline" size="sm" onClick={handleCancel}>
+        <Button variant="outline" size="sm" onClick={handleCancel} disabled={submitting}>
           Cancel
         </Button>
       </div>
 
+      {pendingStartId && !submitting && (
+        <div role="status" className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          <p>{receiptMessage || 'The previous save has no confirmed response. Check it before editing this draft. A confirmed save opens Signals.'}</p>
+          <button type="button" onClick={() => void checkSave()} className="font-semibold underline">Check previous save</button>
+        </div>
+      )}
       <ol className="grid grid-cols-5 gap-1 sm:gap-2" aria-label="Wizard steps">
         {['Target', 'Source', 'Address', 'Fields', 'Review'].map((title, index) => {
           const num = index + 1;
@@ -1306,7 +1414,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                   <input type="radio" name="wiz-job" checked={jobChoice === item.id} onChange={() => chooseJob(item.id)} />
                   <span className="font-semibold text-[#111B37]">{item.name}</span>
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">{item.mode}</span>
-                  <span className="text-slate-600">{item.interval_ms == null ? '—' : `${item.interval_ms} ms`} · {item.field_count} fields</span>
+                  <span className="text-slate-600">{item.interval_ms == null ? '—' : `${item.interval_ms} ms`} · {fieldSummary(item)}</span>
                   <span className={`ml-auto rounded px-1.5 py-0.5 ${item.enabled ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-700'}`}>{item.enabled ? 'Enabled' : 'Paused'}</span>
                 </label>)}
                 <label className={`flex cursor-pointer items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-semibold text-[#134074] ${jobChoice === 'new' ? 'border-blue-400 bg-blue-50' : 'border-slate-300 hover:bg-slate-50'}`}>
@@ -1382,6 +1490,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                 <div className="flex items-center gap-2"><input aria-label="Parameter name" className="rounded border border-slate-300 px-2 py-1" placeholder="machine_id" value={paramName} onChange={(e) => setParamName(e.target.value)} /><Button size="sm" variant="outline" disabled={!/^[A-Za-z_][A-Za-z0-9_]*$/.test(paramName.trim()) || Object.prototype.hasOwnProperty.call(sqlParams, paramName.trim()) || Object.keys(sqlParams).length >= 64} onClick={addParam}>Add parameter</Button></div>
               </div>
               {connectorType?.capabilities.can_query_preview && <Button size="sm" variant="outline" disabled={!sqlConfig || !validTimeout || sqlPreviewBusy} onClick={() => void previewQuery()}>{sqlPreviewBusy ? 'Running on collector…' : 'Run Query Preview'}</Button>}
+              <p className="text-[#657794]">Preview shows available columns. In Review, the collector reads a fresh row and checks each field type, nullable setting and timestamp before collection starts.</p>
               {sqlPreviewError && <p role="alert" className="text-red-700">{sqlPreviewError}</p>}
               {preview && <>
                 <p role="status" className={preview.rows.length > 1 || preview.truncated ? 'text-red-700' : 'text-[#657794]'}>{preview.rows.length} row(s){preview.truncated ? ' (preview capped)' : ''}. {preview.rows.length > 1 || preview.truncated ? 'Snapshot requires at most one row.' : preview.rows.length ? 'Snapshot cardinality is valid.' : 'No observation will be emitted for an empty result.'}</p>
@@ -1436,6 +1545,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                   </div>
                 </div>
               )}
+              {discoverWarning && <p role="status" className="text-[11px] text-amber-800 break-all">{discoverWarning}</p>}
               {discoverError && <p className="text-[11px] text-red-600">{discoverError}</p>}
               {discovered && discovered.length > 0 && (
                 <div>
@@ -1468,7 +1578,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
           {protocol === 'http' && (
             <div className="space-y-3 text-[12px]">
               <div>
-                <label className={labelCls} htmlFor="wiz-path">Request path*</label>
+                <label className={labelCls} htmlFor="wiz-path">{httpMethod} request path*</label>
                 <div className="flex items-center gap-1">
                   <span className="font-mono text-[11px] text-[#657794] truncate max-w-[260px]">{String(connDetail?.config_json?.base_url || '')}</span>
                   <input id="wiz-path" value={httpPath} onChange={(e) => { setHttpPath(e.target.value.trim()); invalidateTest(); }} placeholder="/api/v1/…" className={`${inputCls} font-mono`} />
@@ -1579,6 +1689,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
           {collectorStarting && (capturing || browsing || testing) && (
             <p role="status" className="text-[12px] text-[#134074] bg-[#EEF5FF] border border-[#D2E3FA] rounded-lg px-3 py-2">{COLLECTOR_STARTING_MESSAGE}</p>
           )}
+          {captureWarning && <p role="status" className="text-[12px] text-amber-800 break-all">{captureWarning}</p>}
           {captureError && <p role="alert" className="text-[12px] text-red-600">{captureError}</p>}
 
           {isJson && samples.length > 0 && (
@@ -1658,20 +1769,51 @@ const AuthorizedAddDataWizard: React.FC = () => {
               <div className="space-y-2 text-[12px]">
                 <div className="flex items-center justify-between">
                   <span className={labelCls}>Browse the server</span>
-                  <Button size="sm" variant="outline" disabled={browsing} onClick={() => void browse('i=85', 'Objects', false)}>
+                  <Button size="sm" variant="outline" disabled={browsing} onClick={() => void browse(objectsPath)}>
                     {browsing ? 'Browsing…' : 'Browse Objects'}
                   </Button>
                 </div>
+                {!browseStack.length && previousFolder && (
+                  <button type="button" disabled={browsing} className="text-blue-700 underline break-all" onClick={() => void browse(previousFolder)}>
+                    Reopen last folder · {previousFolder.map(({ label }) => label).join(' / ')}
+                  </button>
+                )}
+                {visitedFolders.length > 0 && (
+                  <div className="space-y-1">
+                    <label className={labelCls} htmlFor="wiz-browse-id">Find NodeId or name in browsed folders</label>
+                    <input id="wiz-browse-id" type="search" value={browseSearch} onChange={(e) => setBrowseSearch(e.target.value)}
+                      placeholder="ns=2;s=… or machine name" className={inputCls} aria-describedby="wiz-browse-scope" />
+                    <p id="wiz-browse-scope" className="text-[11px] text-slate-600">Searches the last 40 folders visited here. Open a folder to include its children.</p>
+                    {browseSearch.trim() && (
+                      <>
+                        <p role="status">{browseMatches.length} matches in visited folders{browseMatches.length > 50 ? '. Showing the first 50. Refine your search.' : '.'}</p>
+                        <ul className="max-h-44 overflow-y-auto">
+                          {browseMatches.slice(0, 50).map(({ node, path }, index) => (
+                            <li key={index}>
+                              <button type="button" className="w-full text-left text-blue-700 hover:underline break-all py-1"
+                                disabled={browsing} onClick={() => void browse(node.has_children
+                                  ? [...path, { nodeId: node.node_id, label: node.display_name || node.browse_name || node.node_id }]
+                                  : path)}>
+                                {node.has_children ? 'Open' : 'Show folder for'} {browseNodeLabel(node)}
+                                <span className="block text-[11px] text-slate-600">{path.map(({ label }) => label).join(' / ')}</span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                  </div>
+                )}
                 {browseStack.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 text-[11px]">
                     {browseStack.map((crumb, index) => (
-                      <button key={`${crumb.nodeId}-${index}`} type="button" onClick={() => { setBrowseStack(browseStack.slice(0, index)); void browse(crumb.nodeId, crumb.label, true); }} className="text-blue-600 hover:underline font-mono">
+                      <button key={`${crumb.nodeId}-${index}`} type="button" aria-label={`Browse ${crumb.label} (${crumb.nodeId})`} disabled={browsing} onClick={() => void browse(browseStack.slice(0, index + 1))} className="text-blue-600 hover:underline font-mono">
                         {crumb.label} /
                       </button>
                     ))}
                   </div>
                 )}
-                {browseError && <p className="text-[11px] text-red-600">{browseError}</p>}
+                {browseError && <p role="alert" className="text-[11px] text-red-600">{browseError}</p>}
                 {browseNodes && browseNodes.some((node) => node.node_class.toLowerCase().includes('variable')) && (() => {
                   const variables = browseNodes.filter((node) => node.node_class.toLowerCase().includes('variable'));
                   const pending = variables.filter((node) => !fields.some((row) => row.nodeId === node.node_id) && node.node_id !== opcTimestampNodeId);
@@ -1737,7 +1879,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             {node.has_children && (
-                              <button type="button" onClick={() => void browse(node.node_id, node.browse_name || node.node_id, true)} className="text-[11px] text-blue-600 hover:underline">
+                              <button type="button" disabled={browsing} aria-label={`Open ${browseNodeLabel(node)}`} onClick={() => void browse([...browseStack, { nodeId: node.node_id, label: node.display_name || node.browse_name || node.node_id }])} className="text-[11px] text-blue-600 hover:underline">
                                 Open
                               </button>
                             )}
@@ -1745,7 +1887,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                               <button
                                 type="button"
                                 aria-pressed={added}
-                                aria-label={`${added ? 'Remove' : 'Add'} variable ${node.display_name || node.browse_name}`}
+                                aria-label={`${added ? 'Remove' : 'Add'} variable ${browseNodeLabel(node)}`}
                                 onClick={() => {
                                   // Toggle, like the JSON tree: a second click removes the field again.
                                   if (added) setFields((prev) => prev.filter((row) => row.nodeId !== node.node_id));
@@ -1863,6 +2005,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
             {rowsError && <p role="alert" className="text-[12px] text-red-600">{rowsError}</p>}
           </div>
 
+          {mappingNotes}
           {(structured || protocol === 'opcua' || protocol === 'modbus') && (testing || testResult) && (
             <TestResultPanel running={testing} result={testResult} successLabel="Values read by the collector are shown in the table" />
           )}
@@ -2003,7 +2146,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                 {testing ? 'Running test…' : 'Run test'}
               </Button>
             </div>
-            <TestResultPanel running={testing} runningLabel="The collector is reading the source…" result={testResult} successLabel={protocol === 'sql_database' ? 'SQL Snapshot query preview passed' : 'All fields were read from the source'} />
+            <TestResultPanel running={testing} runningLabel="The collector is reading the source…" result={testResult} successLabel={protocol === 'sql_database' ? 'SQL Snapshot row and mapped field conversions passed' : 'All fields were read from the source'} />
             {fields.length > 0 && (
               <div className="border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full min-w-[480px] text-left text-[11px]">
@@ -2020,7 +2163,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                     {fields.map((row) => (
                       <tr key={row.id}>
                         <td className="py-1.5 px-3 font-semibold text-[#111B37]">{row.key}</td>
-                        <td className="py-1.5 px-3 text-[#657794] break-all">{buildAddressSummary(row, protocol)}</td>
+                        <td className="py-1.5 px-3 text-[#657794] break-all">{buildAddressSummary(row, protocol, httpMethod)}</td>
                         <td className="py-1.5 px-3">{row.dataType}</td>
                         <td className="py-1.5 px-3 break-all">{row.unit.trim() || '—'}</td>
                         <td className={`py-1.5 px-3 break-all ${liveValues[row.id] !== undefined ? 'text-emerald-700' : 'text-slate-400'}`}>{testing ? 'Reading…' : !testResult ? 'Not tested' : liveValues[row.id] ?? 'Not returned'}</td>
@@ -2030,7 +2173,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                 </table>
               </div>
             )}
-            {protocol !== 'sql_database' && testResult && !testPassed && (
+            {protocol !== 'sql_database' && !readOnlyPost && testResult && !testPassed && (
               <label className="flex items-start gap-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
                 <input type="checkbox" checked={acceptUntested} onChange={(e) => setAcceptUntested(e.target.checked)} className="mt-0.5" />
                 <span>Start collecting anyway. Signals will show Bad or No data until the source can be read; check the error above first.</span>
@@ -2038,17 +2181,9 @@ const AuthorizedAddDataWizard: React.FC = () => {
             )}
           </div>
 
+          {mappingNotes}
+          <p className="text-[12px] text-slate-600">The job settings and all fields for {1 + rewriteRows.length} resource(s) are saved together. If a resource fails validation, the previous job stays unchanged.</p>
           {submitError && <p role="alert" className="text-[12px] text-red-600">{submitError}</p>}
-          {outcomes && (
-            <ul className="text-[12px] space-y-1">
-              {outcomes.map((o) => (
-                <li key={o.resourceId} className={o.ok ? 'text-emerald-700' : 'text-red-700'}>
-                  {o.ok ? '✓' : '✗'} {o.name}: {o.message}
-                </li>
-              ))}
-            </ul>
-          )}
-
           <div className="flex flex-wrap justify-between gap-2 pt-3 border-t border-slate-100">
             <Button variant="outline" size="sm" onClick={() => setCurrentStep(4)}>
               <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to fields
@@ -2060,8 +2195,11 @@ const AuthorizedAddDataWizard: React.FC = () => {
                     ? `Fix the interval in step 3: ${intervalError}`
                     : testing
                     ? 'Waiting for the test result…'
+                    : !aliasesReviewed || !unitsReviewed
+                      ? 'Review the highlighted units and shared addresses.'
                     : !testResult
                       ? 'Run the test first.'
+                      : readOnlyPost ? 'Verify all POST paths are read-only and rerun the test.'
                       : protocol === 'sql_database' ? 'Fix the SQL query or field mapping before starting.' : 'The test failed: fix the fields, or tick "Start collecting anyway".'}
                 </span>
               )}
@@ -2117,6 +2255,30 @@ const AuthorizedAddDataWizard: React.FC = () => {
           }
         }}
       />
+
+      <ConfirmDialog
+        isOpen={Boolean(postAction)}
+        title="Are all POST paths read-only?"
+        message={postAction === 'start'
+          ? 'The collector will repeat these POST requests with the configured body at each interval. Confirm that every path, including paths on similar resources, only reads data.'
+          : 'Confirm that all paths below read data with the configured body and cannot issue commands or change device settings. This approval applies to one request per path.'}
+        confirmText={postAction === 'start' ? 'Confirm read-only collection' : 'Confirm read-only POST'}
+        variant="warning"
+        onConfirm={() => {
+          setPostAction(null);
+          if (postAction === 'capture') return handleCapture(true);
+          if (postAction === 'test') return handleRunTest(true);
+          if (postAction === 'start') return handleStartCollecting(true);
+        }}
+        onCancel={() => setPostAction(null)}
+      >
+        <ul className="max-h-48 overflow-auto text-xs font-mono">
+          {[...new Set(postAction === 'capture' ? [httpPath] : [
+            ...fields.map((f) => f.path || '/'),
+            ...(postAction === 'start' ? rewriteRows.flatMap(({ addresses }) => addresses.map((a) => String(a.path || '/'))) : []),
+          ])].map((path, index) => <li className="break-all" key={index}>POST {String(connDetail?.config_json?.base_url || '')}{path.split(/[?#]/)[0]}</li>)}
+        </ul>
+      </ConfirmDialog>
 
       <ConfirmDialog
         isOpen={clearFieldsOpen}
@@ -2188,13 +2350,13 @@ const HttpBudgetNote: React.FC<{ budget: ReturnType<typeof rateBudget> & { exist
   </div>
 );
 
-function buildAddressSummary(row: FieldRow, protocol: ProtocolType): string {
+function buildAddressSummary(row: FieldRow, protocol: ProtocolType, httpMethod: 'GET' | 'POST'): string {
   if (isNewProtocol(protocol)) return describeAddress(row, protocol);
   switch (protocol) {
     case 'mqtt':
       return `${row.topic} ${row.jsonpath}`;
     case 'http':
-      return `GET ${row.path} ${row.jsonpath}`;
+      return `${httpMethod} ${row.path} ${row.jsonpath}`;
     case 'websocket':
       return row.jsonpath || '';
     case 'opcua':

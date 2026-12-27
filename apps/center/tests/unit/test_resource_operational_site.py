@@ -10,8 +10,8 @@ from factorix.platform.errors import AppError
 
 def stub_resource_creation(monkeypatch, kind, parent=None, duplicate=False):
     parent = parent or {
-        "id": uuid4(), "name": "Cement", "code": "cement",
-        "type_key": "enterprise", "path_code": "cement",
+        "id": uuid4(), "name": "Enterprise", "code": "enterprise",
+        "type_key": "enterprise", "path_code": "enterprise",
     }
     site_id = uuid4()
     monkeypatch.setattr(resources, "_type_by_key", AsyncMock(return_value={"id": uuid4(), "key": kind}))
@@ -45,15 +45,15 @@ async def test_create_resource_and_operational_site_use_the_same_transaction(mon
     tenant, actor = uuid4(), uuid4()
     session = AsyncMock()
     body = resources.ResourceIn(
-        type_key=kind, parent_id=str(parent_id), name="Binh Duong", code="BD",
+        type_key=kind, parent_id=str(parent_id), name="Operations", code="SEG",
         create_site_timezone="Asia/Ho_Chi_Minh",
     )
     await resources.create_resource(session, tenant, actor, body, "correlation")
 
     assert create_site.await_args.args[:3] == (session, tenant, actor)
     site_body = create_site.await_args.args[3]
-    assert site_body.name == "Binh Duong"
-    assert site_body.code == "BD"
+    assert site_body.name == "Operations"
+    assert site_body.code == "SEG"
     assert site_body.timezone == "Asia/Ho_Chi_Minh"
     assert create_site.await_args.kwargs == {"first_only": first_only}
     assert execute.await_count == 1
@@ -62,7 +62,7 @@ async def test_create_resource_and_operational_site_use_the_same_transaction(mon
     assert "INSERT INTO resources" in sql
     assert params["site_id"] == site_id
     assert params["parent_id"] == parent_id
-    assert params["path_code"] == "cement/BD"
+    assert params["path_code"] == "enterprise/SEG"
     session.commit.assert_not_awaited()
 
 
@@ -72,7 +72,7 @@ async def test_duplicate_resource_does_not_create_an_operational_site(monkeypatc
     with pytest.raises(AppError) as error:
         await resources.create_resource(
             None, uuid4(), uuid4(), resources.ResourceIn(
-                type_key="area", code="BD", name="Binh Duong",
+                type_key="area", code="SEG", name="Operations",
                 parent_id=str(parent_id), create_site_timezone="UTC"),
             "test",
         )
@@ -88,7 +88,7 @@ async def test_disallow_ambiguous_or_unrelated_site_creation(monkeypatch, kind, 
     with pytest.raises(AppError) as error:
         await resources.create_resource(
             None, uuid4(), uuid4(), resources.ResourceIn(
-                type_key=kind, code="BD", name="Binh Duong", parent_id=str(parent_id),
+                type_key=kind, code="SEG", name="Operations", parent_id=str(parent_id),
                 create_site_timezone="UTC", site_id=str(uuid4()) if explicit_site else None),
             "test",
         )
@@ -111,7 +111,7 @@ async def test_first_site_rechecks_tenant_inventory_under_lock(monkeypatch):
     monkeypatch.setattr(resources, "execute", execute)
     with pytest.raises(AppError) as error:
         await resources.create_site(
-            None, tenant, actor, resources.SiteIn(code="BD", name="Binh Duong", timezone="UTC"),
+            None, tenant, actor, resources.SiteIn(code="SEG", name="Operations", timezone="UTC"),
             "test", first_only=True,
         )
     assert error.value.code == "SITE_EXISTS"
@@ -131,7 +131,7 @@ async def test_invalid_timezone_is_rejected_before_any_site_write(monkeypatch):
     with pytest.raises(AppError) as error:
         await resources.create_site(
             None, uuid4(), uuid4(),
-            resources.SiteIn(code="BD", name="Binh Duong", timezone="invalid/timezone"),
+            resources.SiteIn(code="SEG", name="Operations", timezone="invalid/timezone"),
             "test",
         )
     assert error.value.code == "TIMEZONE"

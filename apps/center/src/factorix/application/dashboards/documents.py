@@ -301,6 +301,21 @@ class Binding(_Strict):
     offset: float = 0.0
 
 
+class MarkerPosition(_Strict):
+    """Local coordinates measured right and down from the panel's top-left corner."""
+
+    x: float = Field(ge=0, le=8192)
+    y: float = Field(ge=0, le=8192)
+    space: Literal["normalized", "pixels"] = "normalized"
+
+
+class PositionedBinding(Binding):
+    position: MarkerPosition | None = None
+
+
+_POSITION_TYPES = {"spatial_heatmap", "geomap", "node_graph"}
+
+
 class Widget(_Strict):
     id: Annotated[str, _pattern(WIDGET_ID_RE, "widget id")]
     type: str = Field(min_length=1, max_length=40)
@@ -587,7 +602,8 @@ def _validate_binding(wt: R.WidgetType, raw: Any, index: int, widget_id: str, pr
         return None
     bid = raw.get("id") if isinstance(raw.get("id"), str) else None
     try:
-        b = Binding.model_validate(raw)
+        binding_cls = PositionedBinding if wt.type in _POSITION_TYPES else Binding
+        b = binding_cls.model_validate(raw)
     except ValidationError as exc:
         issues.extend(_pydantic_issues(exc, path, widget_id=widget_id, binding_id=bid))
         return None
@@ -618,6 +634,17 @@ def _validate_binding(wt: R.WidgetType, raw: Any, index: int, widget_id: str, pr
     out: dict[str, Any] = {"id": b.id}
     if wt.roles is not None:
         out["role"] = b.role
+    if isinstance(b, PositionedBinding) and b.position is not None:
+        pos = b.position
+        if pos.space == "pixels" and wt.type != "spatial_heatmap":
+            issues.append(issue("error", "INVALID_GEOMETRY", "Only Spatial overlay accepts pixel positions.",
+                                widget_id=widget_id, binding_id=b.id, path=f"{path}.position.space"))
+            return None
+        if pos.space == "normalized" and max(pos.x, pos.y) > 100:
+            issues.append(issue("error", "INVALID_GEOMETRY", "Use local X and Y from 0 to 100 percent.",
+                                widget_id=widget_id, binding_id=b.id, path=f"{path}.position"))
+            return None
+        out["position"] = pos.model_dump()
     out.update(source=source, label=b.label, color=b.color, unit=b.unit, scale=b.scale, offset=b.offset)
     return out
 
@@ -681,7 +708,7 @@ def _validate_widget(raw: Any, index: int, variable_ids: set[str], issues: list[
             issues.append(issue("error", "ROLE_LIMIT", f"Role '{role.id}' of widget '{w.id}' accepts at most {role.max} binding(s).",
                                 widget_id=w.id, path=f"{prefix}.bindings"))
             ok = False
-    options, problems = R.normalize_options(wt, w.options, variable_ids=variable_ids)
+    options, problems = R.normalize_options(wt, w.options, variable_ids=variable_ids, has_bindings=bool(bindings))
     for severity, code, key, message in problems:
         opt_path = f"{prefix}.options.{key}" if key else f"{prefix}.options"
         issues.append(issue(severity, code, message, widget_id=w.id, path=opt_path))
@@ -711,6 +738,14 @@ def _validate_widget(raw: Any, index: int, variable_ids: set[str], issues: list[
     if prop_bindings:
         out_w["property_bindings"] = prop_bindings
     return out_w
+
+
+def _missing_native_port(target: dict[str, Any], port: Any) -> bool:
+    """Legacy center anchors and bbox anchors do not use a manifest port."""
+    if target.get("kind") != "symbol" or not isinstance(port, str) or not port or port.startswith(BBOX_PORT_PREFIX):
+        return False
+    symbol = SY.symbol_type((target.get("symbol_ref") or {}).get("id"))
+    return symbol is not None and all(declared["id"] != port for declared in symbol.ports)
 
 
 def _validate_connector_endpoint(raw: Any, label: str, prefix: str, oid: str, issues: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1090,6 +1125,10 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
                         issues.append(issue("warning", "DANGLING_CONNECTOR", f"Connector '{o['id']}' endpoint '{ep_name}' references missing object '{ref_id}'.", widget_id=o["id"], path=f"objects[{i}].{ep_name}"))
                         continue
                     port_id = ep.get("port_id")
+                    if _missing_native_port(by_oid[ref_id], port_id):
+                        issues.append(issue("warning", "DANGLING_CONNECTOR",
+                                            f"Port '{port_id}' does not exist on '{ref_id}'. Reconnect the {ep_name} end before publishing.",
+                                            widget_id=o["id"], path=f"objects[{i}].{ep_name}.port_id"))
                     if not (isinstance(port_id, str) and port_id.startswith(BBOX_PORT_PREFIX)):
                         continue
                     target = by_oid[ref_id]
@@ -1167,5 +1206,9 @@ def completeness_issues(document: dict[str, Any]) -> list[dict[str, Any]]:
                 ref_id = ep.get("object_id")
                 if ref_id is not None and ref_id not in by_oid:
                     issues.append(issue("error", "DANGLING_CONNECTOR", f"Connector '{o['id']}' has unresolved '{ep_name}' endpoint '{ref_id}'.",
+                                        widget_id=o["id"]))
+                elif ref_id is not None and _missing_native_port(by_oid[ref_id], ep.get("port_id")):
+                    issues.append(issue("error", "DANGLING_CONNECTOR",
+                                        f"Reconnect '{ep_name}' on '{ref_id}'. Port '{ep['port_id']}' is unavailable.",
                                         widget_id=o["id"]))
     return issues

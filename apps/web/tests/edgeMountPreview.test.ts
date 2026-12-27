@@ -26,25 +26,25 @@ const ARCHIVED_ORIGIN = '550e8400-e29b-41d4-a716-446655440003';
 const ARCHIVED_CENTER = '550e8400-e29b-41d4-a716-446655440013';
 
 const resources: EdgeMirrorResource[] = [
-  { center_id: ROOT_CENTER, origin_id: ROOT_ORIGIN, mapped_parent_id: null, type_key: 'site', code: 'BD', name: 'Bình Dương', status: 'ACTIVE', revision: 4 },
-  { center_id: CHILD_CENTER, origin_id: CHILD_ORIGIN, mapped_parent_id: ROOT_CENTER, type_key: 'line', code: 'BD-L1', name: 'Line 1', status: 'ACTIVE', revision: 2 },
-  { center_id: ARCHIVED_CENTER, origin_id: ARCHIVED_ORIGIN, mapped_parent_id: null, type_key: 'line', code: 'BD-OLD', name: 'Archived line', status: 'ARCHIVED', revision: 1 },
+  { center_id: ROOT_CENTER, origin_id: ROOT_ORIGIN, mapped_parent_id: null, type_key: 'site', code: 'BASE', name: 'Cơ sở mẫu', status: 'ACTIVE', revision: 4 },
+  { center_id: CHILD_CENTER, origin_id: CHILD_ORIGIN, mapped_parent_id: ROOT_CENTER, type_key: 'line', code: 'BASE-L1', name: 'Primary line', status: 'ACTIVE', revision: 2 },
+  { center_id: ARCHIVED_CENTER, origin_id: ARCHIVED_ORIGIN, mapped_parent_id: null, type_key: 'line', code: 'BASE-OLD', name: 'Archived line', status: 'ARCHIVED', revision: 1 },
 ];
 const centerResources: ResourceNode[] = [
-  { id: PARENT, name: 'Bình Dương Center', code: 'CEN-BD', type: 'site', status: 'running' },
-  { id: MIRRORED_PARENT, name: 'Mirrored Edge Plant', code: 'MIR-01', type: 'plant', status: 'running', mirrored: true, readOnly: true },
+  { id: PARENT, name: 'Cơ sở mẫu Center', code: 'CEN-BASE', type: 'site', status: 'running' },
+  { id: MIRRORED_PARENT, name: 'Mirrored Edge Plant', code: 'MIR-ROOT', type: 'plant', status: 'running', mirrored: true, readOnly: true },
 ];
 const mount = (over: Partial<EdgeMountItem> = {}): EdgeMountItem => ({
   id: 'mount-1',
-  fleet_installation_id: 'edge-1',
+  fleet_installation_id: 'edge-peer',
   origin_installation_id: 'origin-install-1',
-  edge_label: 'Edge 1',
+  edge_label: 'Edge Peer',
   link_status: 'ONLINE',
   origin_root_id: ROOT_ORIGIN,
-  origin_root_name: 'Bình Dương',
+  origin_root_name: 'Cơ sở mẫu',
   center_parent_id: PARENT,
-  center_parent_name: 'Bình Dương Center',
-  alias: 'Bình Dương mirror',
+  center_parent_name: 'Cơ sở mẫu Center',
+  alias: 'Cơ sở mẫu mirror',
   status: 'ACTIVE',
   version: 4,
   updated_at: '2026-12-18T00:00:00Z',
@@ -52,7 +52,7 @@ const mount = (over: Partial<EdgeMountItem> = {}): EdgeMountItem => ({
 });
 const preview = (over: Partial<MountPreviewResponse> = {}): MountPreviewResponse => ({
   preview: true,
-  fleet_installation_id: 'edge-1',
+  fleet_installation_id: 'edge-peer',
   origin_installation_id: 'origin-install-1',
   origin_root_id: ROOT_ORIGIN,
   origin_root_center_id: ROOT_CENTER,
@@ -62,8 +62,8 @@ const preview = (over: Partial<MountPreviewResponse> = {}): MountPreviewResponse
   origin_resource_count: 2,
   projected_resource_count: 2,
   resources: [
-    { id: ROOT_CENTER, origin_id: ROOT_ORIGIN, parent_id: PARENT, type_key: 'site', code: 'BD', name: 'Bình Dương', status: 'ACTIVE', path_code: 'ENTERPRISE/BD', is_mount_root: true },
-    { id: CHILD_CENTER, origin_id: CHILD_ORIGIN, parent_id: ROOT_CENTER, type_key: 'line', code: 'BD-L1', name: 'Line 1', status: 'ACTIVE', path_code: 'ENTERPRISE/BD/BD-L1' },
+    { id: ROOT_CENTER, origin_id: ROOT_ORIGIN, parent_id: PARENT, type_key: 'site', code: 'BASE', name: 'Cơ sở mẫu', status: 'ACTIVE', path_code: 'ENTERPRISE/BASE', is_mount_root: true },
+    { id: CHILD_CENTER, origin_id: CHILD_ORIGIN, parent_id: ROOT_CENTER, type_key: 'line', code: 'BASE-L1', name: 'Primary line', status: 'ACTIVE', path_code: 'ENTERPRISE/BASE/BASE-L1' },
   ],
   ...over,
 });
@@ -71,7 +71,7 @@ const preview = (over: Partial<MountPreviewResponse> = {}): MountPreviewResponse
 test('mapped roots use exact IDs; draft keeps prior mount and default parent only without a mount', () => {
   assert.deepEqual(mappedRootOptions(resources).map((r) => [r.originId, r.centerId]), [[ROOT_ORIGIN, ROOT_CENTER], [CHILD_ORIGIN, CHILD_CENTER]]);
   assert.equal(findMappedRoot(ROOT_CENTER, resources)?.originId, ROOT_ORIGIN);
-  assert.equal(findMappedRoot('Bình Dương', resources), undefined);
+  assert.equal(findMappedRoot('Cơ sở mẫu', resources), undefined);
   assert.equal(findMappedRoot(ARCHIVED_CENTER, resources), undefined);
   assert.equal(savedRootLabel(null, resources), 'Whole Edge catalog');
   assert.equal(savedRootLabel('unknown-root-id', resources), 'unknown-root-id');
@@ -93,10 +93,10 @@ test('preview request uses exact mapped root and page snapshot revision', () => 
 });
 
 test('attach payload sends preview canonical IDs, snapshot revision, and existing mount expected_version', () => {
-  assert.deepEqual(buildAttachPayload(preview(), '  Bình Dương mirror  ', 4), {
+  assert.deepEqual(buildAttachPayload(preview(), '  Cơ sở mẫu mirror  ', 4), {
     center_parent_id: PARENT,
     origin_root_id: ROOT_ORIGIN,
-    alias: 'Bình Dương mirror',
+    alias: 'Cơ sở mẫu mirror',
     expected_version: 4,
     expected_catalog_revision: 7,
     expected_scope_revision: 3,

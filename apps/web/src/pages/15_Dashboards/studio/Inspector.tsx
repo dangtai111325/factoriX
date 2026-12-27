@@ -50,6 +50,7 @@ export const Inspector: React.FC<{
   defs: Map<string, WidgetTypeDef>;
   bp: Breakpoint;
   tab: InspectorTab;
+  focusBindingId?: string;
   setTab: (t: InspectorTab) => void;
   update: (patch: (w: DashboardWidget) => DashboardWidget, coalesce?: string) => void;
   catalog: CatalogState;
@@ -59,11 +60,12 @@ export const Inspector: React.FC<{
   panelOnly?: boolean;
   onDuplicate?: () => void;
   onDelete?: () => void;
-}> = ({ widget, def, doc, defs, bp, tab, setTab, update, catalog, theme, dashboardId, onAddSource, onDuplicate, onDelete, panelOnly }) => {
+}> = ({ widget, def, doc, defs, bp, tab, focusBindingId, setTab, update, catalog, theme, dashboardId, onAddSource, onDuplicate, onDelete, panelOnly }) => {
   const merged = useMemo(() => mergeOptions(def, widget.options), [def, widget.options]);
   const tabs = inspectorTabs(def).filter((t) => !panelOnly || t !== 'layout');
   const current = tabs.includes(tab) ? tab : tabs[0];
-  const ctx: OptionContext = { theme, variables: doc.variables, resources: catalog.catalog?.resources || [], dashboardId };
+  const ctx: OptionContext = { theme, variables: doc.variables, resources: catalog.catalog?.resources || [], dashboardId,
+    regionKind: merged.region_kind === 'polygon' ? 'polygon' : 'rectangle' };
 
   const setOption = (key: string, value: unknown) =>
     update((w) => {
@@ -150,6 +152,7 @@ export const Inspector: React.FC<{
         {current === 'data' && def && def.data.max_bindings > 0 && (
           <>
             <BindingsEditor
+              focusBindingId={focusBindingId}
               widget={widget}
               def={def}
               variables={doc.variables}

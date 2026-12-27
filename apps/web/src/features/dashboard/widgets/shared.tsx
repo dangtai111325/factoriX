@@ -9,6 +9,7 @@ import { serverNowMs } from '../../../lib/serverClock';
  * - Sizing: `fontScale()` combines the dashboard `font_scale` with the body box so text shrinks in small boxes.
  */
 import '../dashboard.css';
+import { DashboardLabel } from '../components/DashboardLabel';
 import React, { useEffect, useState } from 'react';
 import type { DataState, Mapping, SeriesData, ThemeTokens, Threshold } from '../types';
 import { formatAge, isNumber, STATE_LABEL, stateColor } from '../format';
@@ -289,32 +290,22 @@ export function BodyMessage({
   );
 }
 
-/** One discreet line under charts (fidelity, truncation, notes). Full text in the tooltip. */
-export function Footnote({ theme, items, fontSize = 10.5, height }: { theme: ThemeTokens; items: string[]; fontSize?: number; height: number }) {
+/** Keep notes readable without allowing long series names to widen the chart. */
+export function Footnote({ theme, items, fontSize = 11, height }: { theme: ThemeTokens; items: string[]; fontSize?: number; height: number }) {
   const list = items.filter(Boolean);
   if (!list.length) return null;
-  const text = list.join(' · ');
+  const headline = list.length === 1 ? '1 note' : `${list.length} notes`;
   return (
-    <div
-      title={list.join('\n')}
-      style={{
-        height,
-        lineHeight: `${height}px`,
-        fontSize,
-        color: theme.text_muted,
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        flex: '0 0 auto',
-        padding: '0 2px',
-      }}
-    >
-      {text}
-    </div>
+    <DashboardLabel label={headline} heading="Chart notes" details={list} tooltip={list.join('\n')}
+      className="flex min-w-0 max-w-full w-full items-center gap-1.5 text-left"
+      style={{ height, fontSize, color: theme.text_muted, flex: '0 0 auto', padding: '0 2px' }}>
+      <span className="shrink-0 font-semibold underline decoration-dotted">{headline}</span>
+      <span className="truncate">{list.join(' · ')}</span>
+    </DashboardLabel>
   );
 }
 
-export const FOOTNOTE_H = 16;
+export const FOOTNOTE_H = 24;
 
 /** Placeholder shown while a lazily-loaded chart module arrives. */
 export function ChartPlaceholder({ theme, size }: { theme: ThemeTokens; size: { width: number; height: number } }) {

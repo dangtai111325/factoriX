@@ -15,6 +15,7 @@ from pathlib import Path
 
 import asyncpg
 
+from factorix.platform import telemetry_profile as profile
 from factorix.platform.broker import BrokerConfig, RabbitMQPublisher
 from factorix.platform.settings import BrokerSettings
 from factorix_core.secret_files import (
@@ -96,6 +97,27 @@ async def _run_until_stopped(runtime: AcquisitionRuntime) -> None:
                 pass
 
 
+def _build_publisher(
+    broker: RabbitMQPublisher, spool: AcquisitionSpool, cfg: BrokerConfig,
+) -> ObservationPublisher:
+    publisher = ObservationPublisher(
+        broker,
+        spool,
+        max_attempts=_env_int("FACTORIX_SPOOL_MAX_ATTEMPTS", profile.SPOOL_MAX_ATTEMPTS),
+        max_pending=_env_int("FACTORIX_SPOOL_MAX_PENDING", profile.SPOOL_MAX_PENDING),
+        max_spool_bytes=_env_int("FACTORIX_SPOOL_MAX_BYTES", profile.SPOOL_MAX_BYTES),
+    )
+    profile.log_profile(
+        logger, "acquisition",
+        envelope_batch_obs=cfg.batch_max_obs if cfg.envelope_mode == "batch" else 1,
+        envelope_batch_bytes=cfg.batch_max_bytes, max_inflight=cfg.max_inflight_publishes,
+        ram_observations=publisher.max_memory_queue, spool_rows=publisher.max_pending,
+        spool_bytes=publisher.max_spool_bytes, replay_max_obs_s=publisher.replay_max_obs_s,
+        replay_initial_obs_s=publisher.replay.controller.rate,
+    )
+    return publisher
+
+
 async def build_and_run() -> None:
     dsn, data_key, amqp_url = resolve_runtime_secrets()
 
@@ -113,7 +135,9 @@ async def build_and_run() -> None:
     lock_key = _env_int("FACTORIX_ACQUISITION_LOCK_KEY", DEFAULT_LOCK_KEY)
 
     asyncpg_dsn = to_asyncpg_dsn(dsn)
-    pool = await asyncpg.create_pool(asyncpg_dsn, min_size=2, max_size=8)
+    # Lazy pool: a cold start with PostgreSQL down must still run the
+    # bounded leader probes. No OT job starts before the lock is acquired.
+    pool = await asyncpg.create_pool(asyncpg_dsn, min_size=0, max_size=8, timeout=5.0)
 
     # R2-E C9 / CT-08: the same RabbitMQ settings section as ingestion (same FACTORIX_RABBITMQ_* names and
     # defaults); the publisher does not declare the topology (ingestion owns it), it checks it passively.
@@ -125,13 +149,7 @@ async def build_and_run() -> None:
         logger.warning("Initial RabbitMQ connection unavailable (%r); will retry and buffer in spool", exc)
 
     spool = AcquisitionSpool(spool_path)
-    publisher = ObservationPublisher(
-        broker,
-        spool,
-        max_attempts=_env_int("FACTORIX_SPOOL_MAX_ATTEMPTS", 10),
-        max_pending=_env_int("FACTORIX_SPOOL_MAX_PENDING", 1_000_000),
-        max_spool_bytes=_env_int("FACTORIX_SPOOL_MAX_BYTES", 512 * 1024 * 1024),
-    )
+    publisher = _build_publisher(broker, spool, broker_cfg)
     secrets = PgSecretStore(data_key, pool)
     config_provider = ConfigProvider(pool, secrets, LkgSnapshotStore(lkg_path))
     control_plane = PgControlPlane(pool, instance_id=instance_id)

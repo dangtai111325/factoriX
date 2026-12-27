@@ -303,8 +303,15 @@ export interface EdgeSyncPolicyResponse {
 
 export interface SyncProgressResponse {
   role: 'EDGE' | 'CENTER';
+  view?: 'active' | 'ledger';
+  sampled_at?: string;
   stream_counts: Array<{
     origin_installation_id?: string;
+    peer_installation_id?: string;
+    stream_generation?: string;
+    source_epoch?: number;
+    oldest_at?: string;
+    latest_application?: string | null;
     stream_kind: string;
     state: string;
     cnt: number;
@@ -317,6 +324,10 @@ export interface SyncProgressResponse {
     contiguous_applied: number;
     next_send_seq: number;
     updated_at: string;
+    first_applied_after_break?: number | null;
+    applied_after_break?: number;
+    received_after_break?: number;
+    live_transport?: string | null;
   }>;
 }
 
@@ -334,7 +345,18 @@ export interface BackfillJobItem {
   created_at: string;
 }
 
+export interface ReplicationGapPage {
+  items: ReplicationGapItem[];
+  // An older API only returned items. Don't mistake the first page for a total.
+  scope?: 'LOCAL';
+  as_of?: string;
+  total?: number;
+  unresolved?: number;
+  next_cursor?: string | null;
+}
+
 export interface ReplicationGapItem {
+  source_label?: string | null;
   id: string;
   origin_installation_id: string;
   mapped_source_id: string | null;
@@ -350,7 +372,16 @@ export interface ReplicationGapItem {
   created_at: string;
 }
 
+export interface QuarantinePage {
+  items: QuarantineItem[];
+  scope?: 'LOCAL';
+  as_of?: string;
+  next_cursor?: string | null;
+}
+
 export interface QuarantineItem {
+  source_epoch?: number;
+  stream_generation?: string;
   id: string;
   origin_installation_id?: string;
   stream_kind: string;

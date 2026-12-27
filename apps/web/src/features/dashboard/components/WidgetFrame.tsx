@@ -6,6 +6,8 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CircleAlert, Database, Info, RotateCcw } from 'lucide-react';
+import { bindingHint, missingReadings } from '../studioGuidance';
+import { DashboardLabel } from './DashboardLabel';
 import { STATE_LABEL, stateColor } from '../format';
 import { resolveFrameOverrides } from '../properties';
 import { sourceErrorDetail, sourceErrorSummary } from '../diagnostics';
@@ -195,7 +197,9 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
     [theme, accent, textColor],
   );
   const showQuality = options.show_quality !== false;
-  const badge = showQuality && data.status === 'ready' ? worstState(data) : null;
+  const lost = !!runtime?.store?.contactLost;
+  const missing = def && missingReadings(def, data, lost);
+  const badge = (showQuality || lost) && data.status === 'ready' ? worstState(data) : null;
   const mirrorSeries = data.series.filter((s) => s.readOnly || s.provenance || s.resolved?.read_only || s.resolved?.provenance);
   const mirrorOrigins = Array.from(new Set(mirrorSeries.map((s) => s.provenance?.origin_label || s.latest?.provenance?.origin_label || (s.resolved?.resource as { origin_label?: string | null } | null | undefined)?.origin_label || '').filter(Boolean)));
   // Relative windows follow the clock; data changes re-render, so live charts move with their data.
@@ -218,8 +222,8 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
         <BodyNotice
           theme={theme}
           icon={<Database className="w-5 h-5" />}
-          title="Choose data in the inspector"
-          text={def.data.roles?.length ? `Bind ${def.data.roles.map((r) => r.label).join(', ')}.` : 'Pick a signal or a Data Model field for this widget.'}
+          title="Choose a source in Data"
+          text={bindingHint(def)}
           action={
             onChooseData ? (
               <button
@@ -236,6 +240,8 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
       ) : (
         <BodyNotice theme={theme} icon={<Database className="w-5 h-5" />} title="No data source" text="This widget is not connected to data." />
       );
+  } else if (missing) {
+    body = <BodyNotice theme={theme} icon={<Database className="w-5 h-5" />} {...missing} />;
   } else if (data.status === 'loading' && !hasAnyData) {
     body = <BodySkeleton theme={theme} />;
   } else if (data.status === 'error') {
@@ -281,6 +287,14 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
       ) : null;
   }
 
+  const mirrorNote = `Read-only Edge mirror${mirrorOrigins.length ? ` from ${mirrorOrigins.join(', ')}` : ''}. Values are mirrored snapshots and cannot be edited at Center.`;
+  const additionalDetails = [
+    ...(description ? [description] : []),
+    ...(badge?.details || []),
+    ...(mirrorSeries.length ? [mirrorNote] : []),
+    ...data.warnings,
+    ...(data.notes || []),
+  ];
   const headerWanted = showTitle || mode === 'edit' || Boolean(badge) || mirrorSeries.length > 0 || data.warnings.length > 0;
   // In view mode the header row exists for the title / state badge / notes; the actions menu alone floats
   // in the corner (so "Show title" off really gives the space back to the body).
@@ -315,15 +329,26 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
         >
           <div className={`min-w-0 flex-1 flex items-center gap-1 ${align === 'center' ? 'justify-center' : ''}`}>
             {showTitle ? (
-              <h3 className="truncate font-semibold leading-tight" style={{ fontSize: '1em' }} title={effectiveTitle}>
-                {effectiveTitle}
+              <h3 className="min-w-0 truncate font-semibold leading-tight" style={{ fontSize: '1em' }} title={effectiveTitle}>
+                {mode === 'view' ? (
+                  <DashboardLabel label={effectiveTitle} heading="Panel details" details={additionalDetails}
+                    className="max-w-full min-h-6 flex items-center gap-1 text-left">
+                    <span className="truncate">{effectiveTitle}</span>
+                    {description && <Info className="w-3.5 h-3.5 shrink-0" style={{ color: theme.text_muted }} aria-hidden="true" />}
+                  </DashboardLabel>
+                ) : effectiveTitle}
               </h3>
             ) : mode === 'edit' ? (
               <span className="truncate text-[11px] italic" style={{ color: theme.text_muted }}>
                 {def?.label || widget.type}
               </span>
             ) : null}
-            {description && (
+            {description && mode === 'view' && !showTitle && (
+              <DashboardLabel label={description} heading="Panel description" className="flex h-6 w-6 shrink-0 items-center justify-center">
+                <Info className="w-3.5 h-3.5" style={{ color: theme.text_muted }} aria-hidden="true" />
+              </DashboardLabel>
+            )}
+            {description && mode === 'edit' && (
               <span className="dash-no-drag inline-flex shrink-0" title={description} aria-label={description} tabIndex={0}>
                 <Info className="w-3.5 h-3.5" style={{ color: theme.text_muted }} aria-hidden="true" />
               </span>
@@ -341,20 +366,29 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
             </span>
           )}
           {mirrorSeries.length > 0 && (
-            <span
-              className="dash-no-drag shrink-0 inline-flex items-center rounded-full px-1.5 py-[1px] text-[10px] font-semibold border whitespace-nowrap"
-              style={{ borderColor: theme.border, color: theme.text_muted }}
-              title={`Read-only Edge mirror${mirrorOrigins.length ? ` from ${mirrorOrigins.join(', ')}` : ''}: values are mirrored snapshots, not editable at Center.`}
-              role="status"
-            >
-              Read-only mirror{mirrorOrigins.length === 1 ? ` · ${mirrorOrigins[0]}` : ''}
+            <span className="min-w-0 max-w-[40%]" role="status">
+              {mode === 'view' ? (
+                <DashboardLabel label={mirrorNote} heading="Edge mirror" className="max-w-full min-h-6 flex items-center">
+                  <span className="truncate rounded-full px-1.5 py-[1px] text-[10px] font-semibold border"
+                    style={{ borderColor: theme.border, color: theme.text_muted }}>
+                    {frameSize.width < 380 ? 'Mirror' : 'Read-only mirror'}
+                    {frameSize.width >= 380 && mirrorOrigins.length === 1 ? ` · ${mirrorOrigins[0]}` : ''}
+                  </span>
+                </DashboardLabel>
+              ) : (
+                <span className="block truncate text-[10px] font-semibold" title={mirrorNote} style={{ color: theme.text_muted }}>Read-only mirror</span>
+              )}
             </span>
           )}
-          {data.warnings.length > 0 && data.status !== 'error' && (
+          {data.warnings.length > 0 && data.status !== 'error' && (mode === 'view' ? (
+            <DashboardLabel label={data.warnings.join('\n')} heading="Panel notes" className="flex h-6 w-6 shrink-0 items-center justify-center">
+              <AlertTriangle className="w-3.5 h-3.5" style={{ color: theme.warning }} aria-hidden="true" />
+            </DashboardLabel>
+          ) : (
             <span className="dash-no-drag shrink-0 inline-flex" title={data.warnings.join('\n')} aria-label={`${data.warnings.length} note${data.warnings.length === 1 ? '' : 's'}: ${data.warnings.join('; ')}`} tabIndex={0}>
               <AlertTriangle className="w-3.5 h-3.5" style={{ color: theme.warning }} aria-hidden="true" />
             </span>
-          )}
+          ))}
           {controls}
         </div>
       )}
@@ -368,7 +402,7 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
 };
 
 const BodyNotice: React.FC<{ theme: ThemeTokens; icon: React.ReactNode; title: string; text?: string; action?: React.ReactNode }> = ({ theme, icon, title, text, action }) => (
-  <div className="h-full w-full flex flex-col items-center justify-center gap-1 text-center px-2 overflow-hidden">
+  <div className="h-full w-full flex flex-col items-center gap-1 text-center px-2 overflow-auto" style={{ justifyContent: 'safe center' }}>
     <span style={{ color: theme.text_muted }} aria-hidden="true">
       {icon}
     </span>

@@ -11,7 +11,7 @@ export function assetView(resources: ResourceNode[], focusId?: string, revealId?
 }
 
 /** Resolve the authorized signal by local catalog ID, never by its reused display name. */
-export function signalOwner(resources: ResourceNode[], signals: SignalItem[], pointId: string) {
+export function signalOwner(resources: ResourceNode[], signals: Pick<SignalItem, 'id' | 'resourceId'>[], pointId: string) {
   if (!pointId) return undefined;
   const owner = signals.find(signal => signal.id === pointId)?.resourceId;
   return owner && resources.some(resource => resource.id === owner) ? owner : undefined;

@@ -1579,7 +1579,7 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
     models = {
         str(r["id"]): {
             "name": r["display_name"], "kind": r.get("kind"), "version": int(r.get("version") or 1),
-            "leaves": {leaf["path"]: leaf for leaf in SB.model_leaf_fields(r.get("spec_json"))},
+            "leaves": {leaf["path"]: leaf for leaf in SB.model_leaf_fields(r.get("spec_json"), include_generated=True)},
             "spec_json": r.get("spec_json"), "resource_id": r.get("resource_id"),
         }
         for r in rows

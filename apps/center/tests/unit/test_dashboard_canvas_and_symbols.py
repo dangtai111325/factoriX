@@ -16,10 +16,9 @@ from factorix.application.dashboards.documents import completeness_issues, valid
 
 
 def test_all_symbol_manifests_valid_safe_and_complete() -> None:
-    assert len(SY.SYMBOL_TYPES) >= 82
-    cement = [m for m in SY.SYMBOL_TYPES.values() if m.source.startswith("Edge 02 / ")]
-    assert len(cement) == 13
-    assert all("xi măng" in m.tags and len(m.ports) >= 2 for m in cement)
+    assert len(SY.SYMBOL_TYPES) >= 96
+    solids = [m for m in SY.SYMBOL_TYPES.values() if "bulk solids" in m.tags]
+    assert solids and all(m.ports for m in solids)
     cats = {m.category for m in SY.SYMBOL_TYPES.values()}
     assert len(cats) == 11
     for sid, m in SY.SYMBOL_TYPES.items():
@@ -27,7 +26,8 @@ def test_all_symbol_manifests_valid_safe_and_complete() -> None:
         assert d["id"] == sid and d["version"] == 1
         assert len(d["view_box"]) == 4 and d["view_box"][2] > 0 and d["view_box"][3] > 0
         assert d["default_size"]["w"] > 0 and d["default_size"]["h"] > 0
-        assert d["license"] == ("User-supplied" if m in cement else "FactoriX-MIT-Native")
+        assert d["license"] == "FactoriX-MIT-Native"
+        assert d["source"] == "FactoriX"
         assert d["port_space"] == "view_box_v1"
         x, y, w, h = d["view_box"]
         for port in d["ports"]:
@@ -384,3 +384,39 @@ def test_live_data_action_is_only_valid_on_symbol_kinds() -> None:
     shape, shape_issues = validate_structure(canvas_doc({"id": "o_rect3", "kind": "shape", "shape_kind": "rect",
                                                          "action": {"kind": "page", "page": "signals"}}))
     assert shape_issues == [] and shape["objects"][0]["action"]["kind"] == "page"
+
+
+def test_process_symbols_and_differential_pressure_taps() -> None:
+    devices = [
+        "orifice_plate", "transmitter_dp", "loop_controller", "valve_globe", "valve_motorized",
+        "valve_three_way", "valve_safety_relief", "valve_reducing", "steam_trap", "level_switch",
+        "sample_point", "sight_glass", "rupture_disc", "strainer_y",
+    ]
+    objects = []
+    for i, device in enumerate(devices):
+        symbol = SY.SYMBOL_TYPES[device]
+        assert symbol.source == "FactoriX" and symbol.ports
+        w, h = symbol.default_size
+        objects.append({
+            "id": f"obj_{i}", "kind": "symbol", "symbol_ref": {"id": device, "version": 1},
+            "geometry": {"x": 160 * (i % 7), "y": 150 * (i // 7), "w": w, "h": h, "rotation": 0, "z_index": i},
+            "bindings": [],
+        })
+    for i, (start, end) in enumerate((("upstream", "high"), ("downstream", "low"))):
+        objects.append({
+            "id": f"tap_{i}", "kind": "connector", "route": "orthogonal",
+            "from": {"object_id": "obj_0", "port_id": start}, "to": {"object_id": "obj_1", "port_id": end},
+        })
+    doc = {"schema_version": 2, "settings": {"layout_mode": "canvas", "canvas": {
+        "width": 1600, "height": 900, "scale_mode": "fit", "grid_size": 10, "snap": True,
+    }}, "widgets": [], "objects": objects}
+    norm, issues = validate_structure(doc)
+    assert issues == [] and norm is not None
+    assert completeness_issues(norm) == []
+    objects[-1]["to"]["port_id"] = "wrong_side"
+    draft, warnings = validate_structure(doc)
+    assert draft and [(i["severity"], i["code"]) for i in warnings] == [("warning", "DANGLING_CONNECTOR")]
+    assert [(i["severity"], i["code"]) for i in completeness_issues(draft)] == [("error", "DANGLING_CONNECTOR")]
+    del objects[-1]["to"]["port_id"]
+    draft, warnings = validate_structure(doc)
+    assert draft and not warnings and not completeness_issues(draft)

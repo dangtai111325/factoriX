@@ -19,7 +19,7 @@ async def test_source_page_search_revalidation_and_inspection():
             for sql in (
                 "INSERT INTO tenants(id,code,display_name,created_at) VALUES(:tenant,CAST(CAST(:tenant AS uuid) AS text),'Demo',now())",
                 "INSERT INTO resource_types(id,tenant_id,key,name,category) VALUES(:type,:tenant,'machine','Machine','ASSET')",
-                "INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at) VALUES(:asset,:tenant,:type,'zone','Đông Bắc',now(),now())",
+                "INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at) VALUES(:asset,:tenant,:type,'zone','Đầu vào',now(),now())",
                 """INSERT INTO signal_definitions(id,tenant_id,resource_id,key,display_name,data_type,category,status,version,created_at,updated_at)
                    VALUES(:sid,:tenant,:asset,'temp','Nhiệt độ','float64','COLLECTED','ACTIVE',1,now(),now()),
                          (:other,:tenant,:asset,'pow','Power','float64','COLLECTED','ACTIVE',1,now(),now())""",
@@ -27,9 +27,9 @@ async def test_source_page_search_revalidation_and_inspection():
                 await session.execute(text(sql), args)
 
             async def page(**kw):
-                return await source_page(session, args["tenant"], args["node"], node_label="Edge 01", **kw)
+                return await source_page(session, args["tenant"], args["node"], node_label="Node Alpha", **kw)
 
-            matches = await page(q="dong nhiet do Edge 01")
+            matches = await page(q="dau nhiet do Node Alpha")
             assert [row["point_id"] for row in matches["items"]] == [args["sid"]]
             first = await page(limit=1)
             second = await page(after=first["next_cursor"], limit=1)
@@ -40,10 +40,10 @@ async def test_source_page_search_revalidation_and_inspection():
                 args["tenant"],
                 args["node"],
                 args["sid"],
-                node_label="Edge 01",
+                node_label="Node Alpha",
                 permissions={METADATA_READ},
             )
-            assert evidence["source"]["asset_path"] == ["Đông Bắc"]
+            assert evidence["source"]["asset_path"] == ["Đầu vào"]
             assert set(evidence) == {"source", "latest", "calculation"}
 
             from fastapi import FastAPI
@@ -56,7 +56,7 @@ async def test_source_page_search_revalidation_and_inspection():
                 session,
                 args["tenant"],
                 args["node"],
-                "Edge 01",
+                "Node Alpha",
                 {METADATA_READ},
             )
             async with AsyncClient(transport=ASGITransport(app=app), base_url="https://testserver") as client:
@@ -80,7 +80,7 @@ async def test_source_page_search_revalidation_and_inspection():
                     args["tenant"],
                     args["node"],
                     args["sid"],
-                    node_label="Edge 01",
+                    node_label="Node Alpha",
                     permissions={METADATA_READ},
                 )
     finally:
@@ -88,10 +88,11 @@ async def test_source_page_search_revalidation_and_inspection():
 
 
 @pytest.mark.asyncio
-async def test_two_edges_each_450_sources_with_colliding_original_ids():
+@pytest.mark.parametrize("origins, source_count", [(2, 450), (3, 37)])
+async def test_independent_origins_with_colliding_source_ids(origins, source_count):
     engine = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
     tenant, center = uuid4(), uuid4()
-    original = [uuid4() for _ in range(450)]
+    original = [uuid4() for _ in range(source_count)]
     try:
         async with AsyncSession(engine) as session:
             await session.execute(
@@ -99,14 +100,14 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
                 {"id": tenant, "code": tenant.hex[:12]},
             )
             edge_ids = []
-            for number in (1, 2):
+            for number in range(origins):
                 data = {k: uuid4() for k in ("origin", "otid", "fleet", "trust", "credential", "asset", "mapped", "im")}
                 data.update(
                     tenant=tenant,
-                    label="Edge 0" + str(number),
+                    label=f"Node group{number}",
                     ids=original,
                     points=[uuid4() for _ in original],
-                    machine="Máy nghiền KF-301" if number == 1 else "Máy nghiền KF 301",
+                    machine="Thiết bị EQ-7" if number % 2 else "Thiết bị EQ 7",
                 )
                 edge_ids.append(data["origin"])
                 for sql in (
@@ -121,7 +122,7 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
                     """INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
                        VALUES(:im,:tenant,:origin,:otid,'resource',:asset,:mapped)""",
                     """INSERT INTO replica_resources(center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
-                       VALUES(:mapped,:tenant,:origin,:asset,'machine','KF-301',:machine)""",
+                       VALUES(:mapped,:tenant,:origin,:asset,'machine','EQ-7',:machine)""",
                     """INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
                        SELECT gen_random_uuid(),:tenant,:origin,:otid,'signal',source,point
                        FROM unnest(CAST(:ids AS uuid[]),CAST(:points AS uuid[])) x(source,point)""",
@@ -144,17 +145,17 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
                     after = page["next_cursor"]
                     if not after:
                         return points
-                    assert len(points) <= 900
+                    assert len(points) <= origins * source_count
 
-            rows = await scan(q="may nghien nhiet do")
-            assert len(rows) == len({r["point_id"] for r in rows}) == 900
-            assert len({r["source_id"] for r in rows}) == 450
+            rows = await scan(q="thiet bi nhiet do")
+            assert len(rows) == len({r["point_id"] for r in rows}) == origins * source_count
+            assert len({r["source_id"] for r in rows}) == source_count
             for origin in edge_ids:
-                assert len(await scan(origin=origin, q="KF-301")) == 450
-            for name in ("KF-301", "KF 301", "KF_301"):
-                assert len(await scan(q=name)) == 900
-                scoped = await scan(q="Edge 02 " + name)
-                assert len(scoped) == 450
+                assert len(await scan(origin=origin, q="EQ-7")) == source_count
+            for name in ("EQ-7", "EQ 7", "EQ_7"):
+                assert len(await scan(q=name)) == origins * source_count
+                scoped = await scan(q="Node group1 " + name)
+                assert len(scoped) == source_count
                 assert {row["origin_id"] for row in scoped} == {edge_ids[1]}
             await session.execute(
                 text(
@@ -163,6 +164,6 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
                 {"tenant": tenant, "origin": edge_ids[1]},
             )
             assert not await scan(origin=edge_ids[1])
-            assert len(await scan()) == 450
+            assert len(await scan()) == (origins - 1) * source_count
     finally:
         await engine.dispose()

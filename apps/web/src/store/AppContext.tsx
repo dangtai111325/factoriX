@@ -1,5 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api/client'
+import { plantTree, scopeToPlant, SITE_TYPE_KEYS } from './plantTree'
+export { scopeToPlant } from './plantTree'
+import { LatestReads } from './latestReads'
+import { confirmResourceCreation } from '../utils/resourceHierarchy'
 import { useInstallation } from '../features/installation'
 import {
   ActivityEvent,
@@ -20,6 +24,7 @@ import {
   HealthMsg,
   LatestMsg,
   getPushedSignalIds,
+  getStreamStatus,
   onStreamResync,
   onPushCoverageChange,
   subscribeHealth,
@@ -45,7 +50,6 @@ const EMPTY_PLANT: PlantScope = {
 /** Resource type keys that act as a site scope (``plant`` only exists on older installations). */
 const ALL_FACTORIES: PlantScope = { id: '', name: 'All factories', code: '—', zone: '', status: 'operational', assetsCount: 0 }
 
-const SITE_TYPE_KEYS = new Set(['site', 'plant'])
 /** Page size of the list endpoints (``/signals`` caps one page at 1000). */
 const RESOURCE_PAGE_SIZE = 200
 const CONNECTION_PAGE_SIZE = 500
@@ -53,8 +57,6 @@ const SIGNAL_PAGE_SIZE = 500
 /** Parallel requests used when a signals page comes back full (legacy endpoint without cursor). */
 const SIGNAL_BACKFILL_CONCURRENCY = 8
 
-/** Server cap for one `/observations/latest` request; smaller chunks stay well below proxy URL limits. */
-const LATEST_CHUNK = 100
 /** Metadata (lists) refresh period while the push stream is open / closed. */
 const META_REFRESH_OPEN_MS = 30000
 const META_REFRESH_CLOSED_MS = 10000
@@ -81,6 +83,7 @@ export interface AcquisitionDraft {
   intervalMs: number
   resourceId: string
   fields: AcquisitionField[]
+  opcAllowInsecure?: boolean
   mqttQos?: number
   mqttClientId?: string
   mqttVersion?: string
@@ -121,6 +124,8 @@ interface AppContextType {
   connections: ConnectionItem[]
   edges: EdgeItem[]
   signals: SignalItem[]
+  /** Same authorization and scope as signals. Updated by catalog changes only. */
+  signalTopology: Pick<SignalItem, 'id' | 'resourceId' | 'readOnly' | 'originInstallationId'>[]
   /** Quality/freshness only, across all authorized signals already loaded by this provider. */
   installationSignalStates: EdgeSignalState[]
   layoutNodes: LayoutMachineNode[]
@@ -145,8 +150,7 @@ interface AppContextType {
   setSearchQuery: (query: string) => void
   collectorLabel: string
   resetToReference: () => void
-  addResource: (resource: Partial<ResourceNode>, siteOptions?: { site_id?: string; create_site_timezone?: string }) => Promise<{ edgeCreated?: boolean; edgeId?: string; edgeName?: string }>
-  moveResource: (resourceId: string, newParentId: string) => Promise<{ success: boolean; error?: string }>
+  addResource: (resource: Partial<ResourceNode>, siteOptions?: { site_id?: string; create_site_timezone?: string }) => Promise<{ id: string; reloadFailed: boolean }>
   archiveResource: (resourceId: string) => Promise<{ success: boolean; error?: string }>
   updateLayoutNode: (id: string, updates: Partial<LayoutMachineNode>) => void
   /** Real connectivity test (REACH + AUTH) run by the Edge collector. */
@@ -186,52 +190,6 @@ function signalType(value: string): SignalItem['dataType'] {
   if (name.includes('int')) return 'integer'
   if (name.includes('string')) return 'string'
   return 'analog'
-}
-
-function descendants(all: ResourceNode[], rootId: string): Set<string> {
-  const children = new Map<string, string[]>()
-  all.forEach((item) => {
-    if (!item.parentId) return
-    const list = children.get(item.parentId) || []
-    list.push(item.id)
-    children.set(item.parentId, list)
-  })
-  const keep = new Set<string>()
-  const walk = (id: string) => {
-    keep.add(id)
-    ;(children.get(id) || []).forEach(walk)
-  }
-  walk(rootId)
-  return keep
-}
-
-export function scopeToPlant(all: ResourceNode[], plantId: string): ResourceNode[] {
-  if (!plantId) return all
-  const byId = new Map(all.map((item) => [item.id, item]))
-  const keep = descendants(all, plantId)
-  let cursor = byId.get(plantId)
-  while (cursor?.parentId) {
-    keep.add(cursor.parentId)
-    cursor = byId.get(cursor.parentId)
-  }
-  return all.filter((item) => {
-    if (keep.has(item.id)) return true
-    const site = nearestSiteOf(all, item.id, byId)
-    return !site || site.id === plantId
-  })
-}
-
-/** Nearest ancestor (or the resource itself) that scopes a site: no ``plant`` type is required. */
-function nearestSiteOf(all: ResourceNode[], id: string, byId = new Map(all.map((item) => [item.id, item]))): ResourceNode | undefined {
-  if (!id) return undefined
-  let cursor = byId.get(id)
-  const seen = new Set<string>()
-  while (cursor && !seen.has(cursor.id)) {
-    if (SITE_TYPE_KEYS.has(cursor.type)) return cursor
-    seen.add(cursor.id)
-    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
-  }
-  return undefined
 }
 
 type ListPage = { items?: Array<Record<string, unknown>>; next_cursor?: string | null }
@@ -571,6 +529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [clockTick, setClockTick] = useState(0)
   const flushTimer = useRef<number | null>(null)
   const signalIdsRef = useRef<string[]>([])
+  const [latestReads] = useState(() => new LatestReads())
   const metaSeqRef = useRef(0)
   const metaAppliedRef = useRef(0)
   // Latest selected resource, read by the metadata load without re-creating it on every selection.
@@ -595,17 +554,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [])
 
   /** Merge one live state; older epoch or older acquisition never overwrites newer state. */
-  const applyLive = useCallback((signalId: string, next: LiveState, changedDuringRead = false): boolean => {
+  const applyLive = useCallback((signalId: string, next: LiveState, changedDuringRead = false): boolean | null => {
     const current = liveRef.current.get(signalId)
     let unchanged = false
     if (current) {
       const curEpoch = current.dataEpoch ?? 1
       const nextEpoch = next.dataEpoch ?? curEpoch
-      if (next.dataEpoch !== undefined && nextEpoch < curEpoch) return false
+      if (next.dataEpoch !== undefined && nextEpoch < curEpoch) return null
       const curTs = timeOf(current.lastAcquiredAt || current.receivedTime)
       const nextTs = timeOf(next.lastAcquiredAt || next.receivedTime)
-      if (nextEpoch === curEpoch && curTs && nextTs && nextTs < curTs) return false
-      if (changedDuringRead && nextEpoch === curEpoch && (!curTs || nextTs <= curTs)) return false
+      if (nextEpoch === curEpoch && curTs && nextTs && nextTs < curTs) return null
+      if (changedDuringRead && nextEpoch === curEpoch && (!curTs || nextTs <= curTs)) return null
       unchanged =
         nextEpoch === curEpoch &&
         curTs === nextTs &&
@@ -626,36 +585,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const serverTs = timeOf(next.evaluatedAt)
       if (serverTs > 0) serverOffsetMsRef.current = serverTs - Date.now()
     }
-    if (unchanged) return false
+    if (current && unchanged) {
+      // An identical reading may still have a newer confirmed server verdict.
+      // Do not manufacture a value change or regress the verification clock.
+      if (timeOf(next.evaluatedAt || '') > timeOf(current.evaluatedAt || '')) {
+        liveRef.current.set(signalId, { ...current, evaluatedAt: next.evaluatedAt })
+      }
+      return false
+    }
     liveRef.current.set(signalId, next)
     return true
   }, [])
 
   const fetchLatest = useCallback(async (ids: string[]) => {
-    const unique = Array.from(new Set(ids.filter(Boolean)))
-    if (!unique.length) return
-    const before = new Map(unique.map((id) => [id, liveRef.current.get(id)]))
-    const chunks: string[][] = []
-    for (let i = 0; i < unique.length; i += LATEST_CHUNK) chunks.push(unique.slice(i, i + LATEST_CHUNK))
-    const pages = await Promise.all(
-      chunks.map((chunk) =>
-        api<{ items: Array<Record<string, unknown>> }>(`/api/v1/observations/latest?signal_ids=${chunk.join(',')}`).catch((error) => {
-          console.warn('Latest values request failed', error)
-          return { items: [] as Array<Record<string, unknown>> }
-        }),
-      ),
+    if (!ids.length) return
+    await latestReads.read(ids,
+      (chunk) => api<{ items: Array<Record<string, unknown>> }>(`/api/v1/observations/latest?signal_ids=${chunk.join(',')}`),
+      (id, row, pushed) => row ? applyLive(id, liveFromRow(row), pushed) === true : liveRef.current.delete(id),
+      scheduleLiveFlush,
     )
-    let changed = false
-    for (const page of pages) {
-      for (const row of page.items || []) {
-        const id = text(row.signal_id)
-        if (!before.has(id)) continue
-        if (applyLive(id, liveFromRow(row), before.get(id) !== liveRef.current.get(id))) changed = true
-      }
-    }
-    if (changed) scheduleLiveFlush()
     setLatestValuesLoaded(true)
-  }, [applyLive, scheduleLiveFlush])
+    setLiveTick((tick) => tick + 1)
+  }, [applyLive, latestReads, scheduleLiveFlush])
 
   const resources = useMemo(
     () => scopeToPlant(allResources, currentPlant.id),
@@ -723,6 +674,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sourceTime: live?.sourceTime || '',
         }
       }
+      const readIssue = latestReads.reason(meta.id, now)
+      if (readIssue) {
+        return {
+          ...meta,
+          quality: live ? 'STALE' : 'NO_CONNECTION',
+          reasonCode: readIssue,
+          qualityReason: readIssue,
+          value: live?.value == null ? null : (live.value as SignalItem['value']),
+          currentValue: live?.value == null ? '—' : (live.value as SignalItem['currentValue']),
+          lastUpdated: live?.receivedTime || '',
+          receivedTime: live?.receivedTime || '',
+          sourceTime: live?.sourceTime || '',
+        }
+      }
       if (!live) return meta
       const value = live.value as SignalItem['value']
       // The server is the single evaluator of freshness (FRESH / DELAYED / STALE): it pushes every
@@ -735,6 +700,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const approxNow = now + serverOffsetMsRef.current
       const evaluatedTs = timeOf(live.evaluatedAt || '') || timeOf(acquiredTime)
       const pushedLive = pushedIds.has(meta.id)
+        && latestReads.recentPush(meta.id, now, staleAfter + CLIENT_SAFETY_MARGIN_MS)
       const verdictExpired = !pushedLive && evaluatedTs > 0 && approxNow - evaluatedTs > staleAfter + CLIENT_SAFETY_MARGIN_MS
       const becameStale = live.quality === 'GOOD' && verdictExpired
       const quality = becameStale ? 'STALE' : live.quality
@@ -764,8 +730,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deliveryLagMs: freshness === 'DELAYED' ? live.deliveryLagMs : undefined,
       }
     })
-  }, [signalMeta, liveTick, clockTick, connectivityLost, connections, pushedIds])
+  }, [signalMeta, liveTick, clockTick, connectivityLost, connections, pushedIds, latestReads])
 
+  const signalTopology = useMemo(() => signalMeta
+    .filter((item) => !currentPlant.id || resourceIds.has(item.resourceId))
+    .map(({ id, resourceId, readOnly, originInstallationId }) => ({ id, resourceId, readOnly, originInstallationId })),
+    [signalMeta, currentPlant.id, resourceIds],
+  )
   const scopedSignals = useMemo(
     () => signals.filter((item) => !currentPlant.id || resourceIds.has(item.resourceId)),
     [signals, currentPlant.id, resourceIds],
@@ -776,7 +747,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [signals],
   )
 
-  const loadMetadata = useCallback(async () => {
+  const loadMetadata = useCallback(async (periodic: boolean) => {
     // U2: ordering guard. A refresh that started earlier but resolves later must not put old lists back.
     const seq = ++metaSeqRef.current
     type Page = { items: Array<Record<string, unknown>> }
@@ -894,14 +865,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     })
     // Site scopes: any resource typed site (or legacy plant). The current site stays selected; for a
     // fresh load it comes from the nearest site ancestor of the selected resource.
+    const tree = plantTree(mappedResources)
+    const counts = tree.descendantCounts()
     const siteRows = mappedResources.filter((item) => SITE_TYPE_KEYS.has(item.type))
     const nextPlants = siteRows.map((item) => ({
       id: item.id,
       name: item.name,
       code: item.code,
-      zone: mappedResources.find((parent) => parent.id === item.parentId)?.name || 'Enterprise',
+      zone: tree.byId.get(item.parentId || '')?.name || 'Enterprise',
       status: 'operational' as const,
-      assetsCount: descendants(mappedResources, item.id).size,
+      assetsCount: counts.get(item.id) || 1,
     }))
     const center = isCenter || mappedResources.some(item => item.mirrored)
     const all = { ...ALL_FACTORIES, assetsCount: mappedResources.length }
@@ -911,7 +884,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (center) return all
       const kept = nextPlants.find((item) => item.id === current.id)
       if (kept) return kept
-      const ancestor = nearestSiteOf(mappedResources, selectedId)
+      const ancestor = tree.nearest(selectedId)
       const scoped = ancestor ? nextPlants.find((item) => item.id === ancestor.id) : undefined
       return scoped || nextPlants[0] || EMPTY_PLANT
     })
@@ -923,6 +896,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const metas = signalRows.map((row, index) => mapSignal(row, connectionName, index))
     const ids = metas.map((item) => item.id).filter(Boolean)
     signalIdsRef.current = ids
+    latestReads.reconcile(ids)
     // Forget live values of signals that no longer exist; keep everything else untouched.
     const keep = new Set(ids)
     for (const id of Array.from(liveRef.current.keys())) {
@@ -998,13 +972,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastError: text(row.last_error),
         })),
     )
-    // Reconcile latest values for ALL signals (chunked), merged by received_time.
-    void fetchLatest(ids)
-  }, [fetchLatest, isCenter])
+    // Only the background timer may reuse recent successful checks.
+    void fetchLatest(periodic ? latestReads.periodicIds(ids, getPushedSignalIds()) : ids)
+  }, [fetchLatest, isCenter, latestReads])
 
-  const refresh = useCallback(async () => {
+  const reload = useCallback(async (periodic: boolean) => {
     try {
-      await loadMetadata()
+      await loadMetadata(periodic)
       loadedOnceRef.current = true
       setLoadState('ready')
       setLoadError(null)
@@ -1015,6 +989,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw error
     }
   }, [loadMetadata])
+  const refresh = useCallback(() => reload(false), [reload])
 
   // A catalog change (another tab, another admin, an Edge catalog push) reloads the lists too.
   useCatalogSync(['resources', 'signals', 'connections', 'data_models'], () => {
@@ -1050,7 +1025,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const tick = async () => {
       timer = null
       try {
-        await refresh()
+        await reload(true)
       } catch (error) {
         console.warn('Metadata refresh failed', error)
       }
@@ -1063,7 +1038,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       offRestored()
       if (timer !== null) window.clearTimeout(timer)
     }
-  }, [isStreaming, refresh, streamStatus])
+  }, [isStreaming, reload, streamStatus])
 
   // Push: subscribe to latest values of every known signal.
   const signalIdsKey = useMemo(() => signalMeta.map((item) => item.id).sort().join(','), [signalMeta])
@@ -1098,10 +1073,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         freshness: msg.freshness ? text(msg.freshness) : undefined,
         deliveryLagMs: optNumber(msg.delivery_lag_ms),
       }
-      if (applyLive(id, next)) scheduleLiveFlush()
+      const changed = applyLive(id, next)
+      if (changed !== null && (latestReads.pushed(id) || changed)) scheduleLiveFlush()
     }
     return subscribeSignals(ids, onLatest)
-  }, [applyLive, isStreaming, scheduleLiveFlush, signalIdsKey])
+  }, [applyLive, isStreaming, latestReads, scheduleLiveFlush, signalIdsKey])
 
   // Push: connection / edge health.
   useEffect(() => {
@@ -1164,7 +1140,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const ids = signalIdsRef.current
       const pushed = getPushedSignalIds()
-      const pending = ids.filter((id) => !pushed.has(id))
+      const pending = ids.filter((id) => !pushed.has(id) || latestReads.reason(id))
       if (!pending.length) {
         schedule(POLL_PARTIAL_MS)
         return
@@ -1178,8 +1154,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       schedule(connectivityDelay(pushed.size ? POLL_PARTIAL_MS : POLL_STREAM_DOWN_MS))
     }
     schedule(POLL_STREAM_DOWN_MS)
+    let wasOpen = getStreamStatus() === 'open'
     const offCoverage = onPushCoverageChange(() => {
-      if (!inFlight && timer === null) schedule(0)
+      const open = getStreamStatus() === 'open'
+      if (wasOpen && !open) {
+        latestReads.disconnected()
+        scheduleLiveFlush()
+        // Queue behind any in-flight work in the shared bounded reader.
+        void fetchLatest(signalIdsRef.current)
+      } else if (!inFlight && timer === null) schedule(0)
+      wasOpen = open
     })
     const offRestored = onConnectivityRestored(() => {
       if (!inFlight) schedule(0)
@@ -1194,7 +1178,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       offResync()
       if (timer !== null) window.clearTimeout(timer)
     }
-  }, [fetchLatest, isStreaming])
+  }, [fetchLatest, isStreaming, latestReads, scheduleLiveFlush])
 
   const addResource = async (resource: Partial<ResourceNode>, siteOptions?: { site_id?: string; create_site_timezone?: string }) => {
     const typeKey = (resource.type || 'machine').toLowerCase()
@@ -1217,10 +1201,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         properties: resource.attributes || {},
       }),
     })
-    // Site creation does not auto-create fake edge (Review 4 S5.1)
-    if (SITE_TYPE_KEYS.has(typeKey) || typeKey === 'enterprise') {
-      await refresh() // sites and plant-typed scopes also change the scope lists
-    } else {
+    // Site and plant scopes need the scope lists refreshed. A read failure must not invite a duplicate POST.
+    const scopeChanged = SITE_TYPE_KEYS.has(typeKey) || typeKey === 'enterprise'
+    const result = await confirmResourceCreation(created, scopeChanged ? refresh : undefined)
+    if (!scopeChanged || result.reloadFailed) {
       // R4-HS-01: "Creating…" waited for the full metadata reload (resources, signals, models,
       // audit, …), seconds on a busy appliance. Show the new resource at once; reload behind it.
       const node: ResourceNode = {
@@ -1233,7 +1217,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         attributes: { siteId: text(created.site_id || siteId), version: text(created.version || 1) },
       }
       setAllResources((prev) => (prev.some((item) => item.id === node.id) ? prev : [...prev, node]))
-      void refresh().catch((error) => console.warn('Refresh after creating a resource failed', error))
+      if (!scopeChanged) void refresh().catch((error) => console.warn('Refresh after creating a resource failed', error))
     }
     setSelectedResourceId(created.id)
     if (!isCenter && SITE_TYPE_KEYS.has(typeKey)) {
@@ -1246,26 +1230,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         assetsCount: 1,
       })
     }
-    return {}
-  }
-
-  const moveResource = async (resourceId: string, newParentId: string) => {
-    const current = allResources.find((item) => item.id === resourceId)
-    if (!current) return { success: false, error: 'Resource was not found.' }
-    if (resourceId === newParentId) return { success: false, error: 'A resource cannot contain itself.' }
-    try {
-      await api(`/api/v1/resources/${resourceId}/move`, {
-        method: 'POST',
-        body: JSON.stringify({
-          version: Number(current.attributes?.version || 1),
-          parent_id: newParentId,
-        }),
-      })
-      await refresh()
-      return { success: true }
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : 'Move failed' }
-    }
+    return result
   }
 
   const archiveResource = async (resourceId: string) => {
@@ -1291,8 +1256,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { host: draft.host, port, unit_id: Number(draft.extra || 1), timeout_ms: 3000, retries: 1, interval_ms }
     }
     if (draft.protocol === 'opcua') {
-      const endpoint = draft.host.startsWith('opc.tcp://') ? draft.host : `opc.tcp://${draft.host}:${port}`
-      return { endpoint, security_mode: 'None', security_policy: 'None', anonymous: true, interval_ms }
+      if (!draft.opcAllowInsecure) throw new Error('Configure OPC UA certificates or confirm the isolated demo profile in Connections.')
+      const endpoint = draft.host.startsWith('opc.tcp://') ? draft.host : 'opc.tcp://' + draft.host + ':' + port
+      return { endpoint, security_mode: 'None', security_policy: 'None', allow_insecure: true, anonymous: true, interval_ms }
     }
     if (draft.protocol === 'mqtt') {
       const topic = draft.extra.trim()
@@ -1423,6 +1389,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     connections: scopedConnections,
     edges,
     signals: scopedSignals,
+    signalTopology,
     installationSignalStates,
     layoutNodes,
     dataModels,
@@ -1446,7 +1413,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     collectorLabel,
     resetToReference: () => undefined,
     addResource,
-    moveResource,
     archiveResource,
     updateLayoutNode,
     testConnection,

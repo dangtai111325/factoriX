@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
 import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
 
 const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
 const b = { label: 'Plant', origin_installation_id: '22222222-bbbb' } as FleetEdgeItem;
+
+test('Gap counts describe the local page and do not report an old API page cap as the total', () => {
+  assert.equal(gapCount({ items: new Array(28), total: 428, unresolved: 427 }, 400), '401–428 of 428 groups · 427 unresolved');
+  assert.equal(gapCount({ items: new Array(200) }, 0), '200 shown · total unavailable');
+  assert.equal(gapCount({ items: [], total: 0, unresolved: 0 }, 0), '0 of 0 groups · 0 unresolved');
+  const status = { role: 'EDGE', installation_id: 'edge-x', display_name: 'Operations' } as SyncStatusResponse;
+  assert.equal(gapOrigin(status, 'edge-x'), 'Operations');
+  assert.equal(gapOrigin(status, 'other'), 'other');
+});
 
 test('initial origin stays pinned through reorder, removal requires a new explicit choice', () => {
   const initial = pinOrigin(null, [a, b]);

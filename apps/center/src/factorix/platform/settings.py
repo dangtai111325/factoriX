@@ -10,6 +10,8 @@ from typing import Any, ClassVar, Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from factorix.platform import telemetry_profile as profile
+
 from factorix_core.secret_files import resolve_database_url, resolve_secret
 
 _PLACEHOLDERS = {"", "change-me", "changeme", "password", "postgres", "secret"}
@@ -89,7 +91,7 @@ class BrokerSettings(_SecretFileSettings):
     rabbitmq_publisher_max_inflight: int = Field(default=64, ge=1, le=2048)
     rabbitmq_confirm_timeout_s: float = Field(default=10.0, ge=0.5, le=120.0)
     rabbitmq_freshness_window_s: float = Field(default=12.0, gt=0.0, le=3600.0)
-    ingestion_consumer_concurrency: int = Field(default=128, ge=1, le=2048)
+    ingestion_consumer_concurrency: int = Field(default=profile.INGESTION_CONSUMER_CONCURRENCY, ge=1, le=2048)
     ingestion_live_consumer_concurrency: int = Field(default=256, ge=1, le=2048)
     publish_envelope: Literal["batch", "single"] = "batch"
     publish_batch_max_obs: int = Field(default=500, ge=1)
@@ -163,8 +165,10 @@ class Settings(BrokerSettings):
     storage_export_dir: str = ""
 
     # Ingestion & local acquisition (§3, §4, §7)
-    ingestion_batch_size: int = Field(default=256, ge=1, le=4096)
-    ingestion_flush_ms: int = Field(default=100, ge=10, le=5000)
+    # Keep the legacy observation override readable from the environment and .env.
+    ingestion_batch_obs: str | None = None
+    ingestion_batch_size: int = Field(default=profile.INGESTION_BATCH_SIZE, ge=1, le=4096)
+    ingestion_flush_ms: int = Field(default=profile.INGESTION_FLUSH_MS, ge=10, le=5000)
     ingestion_shadow_pg: bool = False
     # Read the legacy PostgreSQL ``observations`` table as a history fallback (R2-E C3). Unset = only in
     # Edge mode (which still writes it); the appliance (acquisition mode) no longer writes that table.

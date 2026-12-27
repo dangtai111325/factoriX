@@ -1,4 +1,5 @@
 import React from 'react';
+import { commissioningNextStep } from './commissioningHelp';
 import { AlertCircle, CheckCircle2, Loader2, MinusCircle, XCircle } from 'lucide-react';
 import { COLLECTOR_STARTING_MESSAGE, CommissionResult, useCollectorStarting } from '../../lib/commissioning';
 
@@ -59,6 +60,7 @@ export const TestResultPanel: React.FC<TestResultPanelProps> = ({ running, runni
   }
   if (!result) return null;
   const ok = result.passed;
+  const nextStep = commissioningNextStep(result);
   return (
     <div
       role="status"
@@ -82,11 +84,24 @@ export const TestResultPanel: React.FC<TestResultPanelProps> = ({ running, runni
                 !['NOT_APPLICABLE', 'SKIPPED'].includes(stage.status.toUpperCase()) && (
                 <span className="font-mono text-[#64748B]">{stage.duration_ms} ms</span>
               )}
+              <div className="min-w-0">
               {stage.detail && <span className={`break-all ${stage.status.toUpperCase() === 'SKIPPED' ? 'text-[#657794] italic' : 'text-[#475569]'}`}>{stage.detail}</span>}
+              {!!stage.http_paths?.length && (
+                <details className="mt-1" open={!ok}>
+                  <summary className="cursor-pointer">Requests ({stage.http_paths.length} of {stage.http_path_count ?? stage.http_paths.length})</summary>
+                  <ul className="mt-1 space-y-1 max-h-44 overflow-y-auto">
+                    {stage.http_paths.map((path, i) => (
+                      <li key={i} className="break-all"><code>{path.request}</code> · {stageStatusLabel(path.status)}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              </div>
             </li>
           ))}
         </ul>
       )}
+      {nextStep && <p className="pl-6">{nextStep}</p>}
     </div>
   );
 };

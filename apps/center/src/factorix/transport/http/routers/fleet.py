@@ -23,7 +23,7 @@ from factorix.application.fleet import (
     start_lan_pair,
     test_fleet_edge_from_center,
 )
-from factorix.application.installation import require_capability
+from factorix.transport.http.guards import require_capability
 from factorix.application.replication import (
     attach_or_move_mount,
     detach_mount,

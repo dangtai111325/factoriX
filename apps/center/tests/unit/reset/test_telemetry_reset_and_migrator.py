@@ -875,3 +875,38 @@ async def test_migrator_checkpoint_resume_from_paused_retryable() -> None:
     assert resumed.observations_migrated == 4
     assert resumed.observations_chunks == 2
     assert session.operations[resumed.operation_id]["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize(("field", "value", "code"), [
+    ("body_text", '{"v":7,', "SNAPSHOT_BODY_INVALID"),
+    ("body_text", json.dumps({"private_text": "🔬" * 12_000}, ensure_ascii=False), "SNAPSHOT_BODY_TOO_LARGE"),
+    ("errors_json", "not a list", "SNAPSHOT_ERRORS_INVALID"),
+    ("errors_json", '{"private_text":1}', "SNAPSHOT_ERRORS_INVALID"),
+    ("errors_json", [{"private_text": "x" * 7_800}], "SNAPSHOT_ERRORS_TOO_LARGE"),
+])
+async def test_snapshot_migration_pauses_before_lossy_chunk_then_resumes(field, value, code) -> None:
+    session = FakeResetAndMigrationSession()
+    td = _fake_tdengine()
+    migrator = TelemetryMigrator(td, chunk_size=2)
+    rows = [dict(id=i, tenant_id=TENANT_ID, group_id=GROUP_1, sampled_at=T0 + timedelta(seconds=i, microseconds=123),
+                 body_text='{"v":7}', errors_json="[]", error_count=0) for i in range(1, 5)]
+    correct = rows[-1][field]
+    rows[-1][field] = value
+    session.pg_model_snapshots = rows
+    options = dict(actor_id=ACTOR_ID, idempotency_key="snapshot-preservation", verify=False)
+    with pytest.raises(TDEngineError) as exc:
+        await migrator.migrate_tenant(session, TENANT_ID, **options)
+    assert exc.value.code == code and "private_text" not in str(exc.value)
+    assert td.write_batch.await_count == 1  # Not even the valid first row of chunk two was sent.
+    op, = session.operations.values()
+    saved = json.loads(op["step_state_json"])
+    assert op["status"] == "PAUSED_RETRYABLE"
+    assert op["error_code"] == code and "private_text" not in op["error_message"]
+    assert saved["last_snapshot_cursor"]["id"] == 2
+    assert saved["model_snapshots_migrated"] == 2
+    assert len(session.pg_model_snapshots) == 4 and session.pg_model_snapshots[-1][field] == value
+    rows[-1][field] = correct  # Operator resolves the cause before explicitly resuming.
+    resumed = await migrator.migrate_tenant(session, TENANT_ID, **options)
+    assert resumed.status == "SUCCEEDED" and resumed.model_snapshots_migrated == 4
+    assert td.write_batch.await_count == 2
+    assert [item.values[0] for item in td.write_batch.call_args.args[1]] == [r["sampled_at"] for r in rows[2:]]

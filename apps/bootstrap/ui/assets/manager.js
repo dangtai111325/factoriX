@@ -62,6 +62,7 @@ const STATE_COPY = {
 export function createManager({ rail, stage, initialInstance = null, onNewInstall }) {
   const state = {
     instances: [],
+    unavailable: [],
     loading: true,
     error: null,
     selected: initialInstance || '',
@@ -99,6 +100,7 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
     try {
       const result = await query('instances', {});
       state.instances = list(result.instances);
+      state.unavailable = list(result.unavailable);
       state.error = null;
       if (!state.instances.some((item) => instanceId(item) === state.selected)) {
         state.selected = state.instances.length ? instanceId(state.instances[0]) : '';
@@ -411,6 +413,7 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
         ['State', STATE_COPY[name] || name],
         ['Address', url || '—', { mono: true }],
         text(instance.version, '') ? ['Release', text(instance.version), { mono: true }] : null,
+        instance.agent_maintenance ? ['Agent maintenance', text(instance.agent_maintenance)] : null,
         instance.update_phase ? ['Software update', text(instance.update_phase).replaceAll('_', ' ')] : null,
         instance.update_time ? ['Last update activity', timestamp(instance.update_time)] : null,
         text(instance.project, '') ? ['Project', text(instance.project), { mono: true }] : null,
@@ -803,6 +806,18 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
     }
 
     const instance = current();
+    const problem = state.unavailable.length ? banner('bad', [
+      el('strong', { text: 'Installation metadata unavailable. ' }),
+      'Keep the affected directories and volumes. Restore the matching installation record and journal from a verified backup, then refresh. Affected IDs: ',
+      el('span', { class: 'mono', text: state.unavailable.join(', ') }),
+    ]) : null;
+    if (!instance && problem) {
+      mount(stage, el('section', { class: 'sheet' }, [
+        head('Installations need recovery'), problem,
+        el('button', { class: 'btn', type: 'button', text: 'Refresh', on: { click: () => refresh() } }),
+      ]));
+      return;
+    }
     if (!instance) {
       mount(
         stage,
@@ -826,6 +841,7 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
     }
 
     const body = el('div', { class: 'sheet-body' });
+    if (problem) body.append(problem);
     if (state.lastRun) {
       body.append(
         banner(

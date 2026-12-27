@@ -85,22 +85,22 @@ const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 /** Generic examples per resource type (never customer data, never industry-specific). */
 const EXAMPLES: Record<string, { name: string; code: string }> = {
-  enterprise: { name: 'e.g. Acme Operations', code: 'e.g. ENT-01' },
-  site: { name: 'e.g. North site', code: 'e.g. SITE-01' },
-  plant: { name: 'e.g. Plant 1', code: 'e.g. PLANT-01' },
-  area: { name: 'e.g. Zone A', code: 'e.g. AREA-01' },
-  zone: { name: 'e.g. Zone A', code: 'e.g. ZONE-01' },
-  line: { name: 'e.g. Line 1', code: 'e.g. LINE-01' },
-  workshop: { name: 'e.g. Workshop 1', code: 'e.g. WS-01' },
-  cell: { name: 'e.g. Cell 1', code: 'e.g. CELL-01' },
-  utility_system: { name: 'e.g. Compressed air', code: 'e.g. UTIL-01' },
-  machine: { name: 'e.g. Asset-01', code: 'e.g. AST-01' },
-  sensor: { name: 'e.g. Temperature sensor 1', code: 'e.g. SENS-01' },
+  enterprise: { name: 'e.g. Operations group', code: 'e.g. ORG-MAIN' },
+  site: { name: 'e.g. Main site', code: 'e.g. SITE-MAIN' },
+  plant: { name: 'e.g. Production plant', code: 'e.g. PLANT-MAIN' },
+  area: { name: 'e.g. Processing area', code: 'e.g. AREA-PROCESS' },
+  zone: { name: 'e.g. Work zone', code: 'e.g. ZONE-WORK' },
+  line: { name: 'e.g. Assembly line', code: 'e.g. LINE-MAIN' },
+  workshop: { name: 'e.g. Service workshop', code: 'e.g. WS-SERVICE' },
+  cell: { name: 'e.g. Test cell', code: 'e.g. CELL-TEST' },
+  utility_system: { name: 'e.g. Utilities', code: 'e.g. UTIL-MAIN' },
+  machine: { name: 'e.g. Main unit', code: 'e.g. UNIT-MAIN' },
+  sensor: { name: 'e.g. Temperature sensor', code: 'e.g. SENS-TEMP' },
 };
 
 /** Name and code placeholders for a resource type. */
 export function resourceExamples(type: string): { name: string; code: string } {
-  return EXAMPLES[type.toLowerCase()] || { name: 'e.g. Asset-01', code: 'e.g. AST-01' };
+  return EXAMPLES[type.toLowerCase()] || { name: 'e.g. Main unit', code: 'e.g. UNIT-MAIN' };
 }
 
 /** Neutral focus style: the brand red is reserved for errors and primary actions. */
@@ -695,7 +695,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                           if (newTypeError) setNewTypeError('');
                         }}
                         maxLength={80}
-                        placeholder="e.g. Storage tank"
+                        placeholder="e.g. Process unit"
                         aria-label="Name of the new resource type"
                         className="h-8 px-2 bg-white border border-slate-200 rounded-md text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
                       />
@@ -708,7 +708,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                           if (newTypeError) setNewTypeError('');
                         }}
                         maxLength={48}
-                        placeholder="storage_tank"
+                        placeholder="process_unit"
                         aria-label="Key of the new resource type"
                         className="h-8 px-2 bg-white border border-slate-200 rounded-md font-mono text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
                       />

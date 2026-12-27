@@ -3,6 +3,8 @@
  * "Add to selected widget"), Variables (resource variables) and Settings (theme, defaults, grid).
  */
 import React, { useMemo, useState } from 'react';
+import { EmptySymbols } from './StudioPrompts';
+import { bindingHint, nextRole, roleRemaining, sourceRequirement, widgetMatches } from '../../../features/dashboard/studioGuidance';
 import { filterSymbols, industryKeywords, type ShelfFilter, type SymbolShelf } from '../../../features/dashboard/symbolLibrary';
 import { Star, Eye, EyeOff, Lock, Pencil, Plus, Shapes, Trash2, Unlock, Upload } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
@@ -48,22 +50,34 @@ export const WidgetsPanel: React.FC<{
   onAdd: (def: WidgetTypeDef) => void;
 }> = ({ defs, disabled, limit, onAdd }) => {
   const [q, setQ] = useState('');
-  const needle = q.trim().toLowerCase();
+  const needle = q.trim();
+  const [category, setCategory] = useState('');
   const groups = useMemo(() => {
     const out = new Map<string, WidgetTypeDef[]>();
     for (const d of defs) {
-      if (needle && !`${d.label} ${d.description} ${d.type} ${CATEGORY_LABEL[d.category] || d.category}`.toLowerCase().includes(needle)) continue;
+      if (category && category !== d.category) continue;
+      if (needle && !widgetMatches(d, needle, CATEGORY_LABEL[d.category] || d.category)) continue;
       const arr = out.get(d.category) || [];
       arr.push(d);
       out.set(d.category, arr);
     }
     const order = [...CATEGORY_ORDER, ...Array.from(out.keys()).filter((k) => !CATEGORY_ORDER.includes(k as WidgetTypeDef['category']))];
     return order.filter((k) => out.has(k)).map((k) => [k, out.get(k)!] as const);
-  }, [defs, needle]);
+  }, [defs, needle, category]);
   return (
     <div className="flex flex-col min-h-0 h-full">
       <div className="p-2.5 border-b border-[#E3EAF3] space-y-1.5">
-        <SearchInput value={q} onChange={setQ} placeholder="Search widgets" ariaLabel="Search widgets" />
+        <SearchInput value={q} onChange={setQ} placeholder="Try trend, FFT or áp suất" ariaLabel="Search widgets" />
+        <div className="flex items-center gap-2 text-[11px] text-slate-700">
+          <select aria-label="Widget category" value={category} onChange={e => setCategory(e.target.value)}
+            className="min-w-0 flex-1 rounded border border-slate-300 bg-white h-8 px-1">
+            <option value="">All categories</option>
+            {CATEGORY_ORDER.filter(key => defs.some(d => d.category === key)).map(key =>
+              <option key={key} value={key}>{CATEGORY_LABEL[key]}</option>)}
+          </select>
+          <span role="status">{groups.reduce((n, [, list]) => n + list.length, 0)} of {defs.length}</span>
+          {(needle || category) && <button type="button" className="underline" onClick={() => { setQ(''); setCategory(''); }}>Reset</button>}
+        </div>
         <p className="text-[10px] text-[#94A3B8]">{disabled ? `The limit of ${limit} widgets is reached. Delete one to add another.` : 'Click to add at the bottom, or drag onto the canvas.'}</p>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
@@ -92,14 +106,15 @@ export const WidgetsPanel: React.FC<{
                   </span>
                   <span className="min-w-0">
                     <span className="block text-[12px] font-semibold text-[#111B37] truncate">{d.label}</span>
-                    <span className="block text-[10px] text-[#657794] line-clamp-2 leading-snug">{d.description}</span>
+                    <span className="block text-[11px] text-[#526580] line-clamp-2 leading-snug">{d.description}</span>
+                    {!!d.data.max_bindings && <span className="block mt-1 text-[10px] font-medium text-blue-800">{sourceRequirement(d)}</span>}
                   </span>
                 </button>
               ))}
             </div>
           </section>
         ))}
-        {groups.length === 0 && <p className="px-2 py-6 text-center text-[12px] text-[#657794]">No widget matches “{q}”.</p>}
+        {groups.length === 0 && <p className="px-2 py-6 text-center text-[12px] text-[#657794]">No matching widgets. Reset the filters or try a task such as “trend”.</p>}
       </div>
     </div>
   );
@@ -128,7 +143,8 @@ export const DataPanel: React.FC<{
     [selected],
   );
   const roles = selectedDef?.data.roles;
-  const canBind = !!selected && max > 0 && !full;
+  const preferredRole = selected ? nextRole(roles ?? null, selected.bindings) : undefined;
+  const canBind = !!selected && max > 0 && !full && (!roles?.length || !!preferredRole);
   return (
     <div className="flex flex-col min-h-0 h-full">
       <div className="px-2.5 py-2 border-b border-[#E3EAF3] text-[11px] text-[#657794]">
@@ -141,6 +157,8 @@ export const DataPanel: React.FC<{
         ) : (
           <>
             Adding to <strong className="text-[#111B37]">{selected.title || selectedDef?.label}</strong> ({selected.bindings.length}/{max})
+            {!selected.bindings.length && selectedDef && <p className="mt-1">{bindingHint(selectedDef)}</p>}
+            <p className="mt-1 text-slate-700">Select to preview. Double-click or press Enter to add{preferredRole ? ' as ' + roles?.find(r => r.id === preferredRole)?.label : ''}.</p>
           </>
         )}
       </div>
@@ -151,16 +169,16 @@ export const DataPanel: React.FC<{
         usage={usage}
         batch={canBind && !roles?.length ? batch : undefined}
         selectedToken={navigation.selection[navigation.tab]}
-        onSelect={(item) => navigation.setSelection((prev) => ({ ...prev, [navigation.tab]: item?.token ?? null }))}
-        onPick={(item) => canBind && onAdd(item, roles?.length ? firstOpenRole(selected!, selectedDef!) : undefined)}
+        onSelect={(item) => navigation.setSelection((prev) => ({ ...prev, [item ? (item.kind === 'model_field' ? 'model' : 'signal') : navigation.tab]: item?.token ?? null }))}
+        onPick={(item) => canBind && onAdd(item, preferredRole)}
         usedTokens={used}
         actions={(item) =>
           !selected || max === 0 ? (
             <span className="text-[11px] text-[#657794]">Select a widget that shows data.</span>
           ) : roles?.length ? (
             roles.map((r) => (
-              <Button key={r.id} size="sm" variant={r.id === firstOpenRole(selected, selectedDef!) ? 'primary' : 'outline'} disabled={full} onClick={() => onAdd(item, r.id)}>
-                Add as {r.label}
+              <Button key={r.id} size="sm" variant={r.id === preferredRole ? 'primary' : 'outline'} disabled={full || !roleRemaining(r, selected.bindings)} onClick={() => onAdd(item, r.id)}>
+                {roleRemaining(r, selected.bindings) ? 'Add as ' + r.label : r.label + ' assigned'}
               </Button>
             ))
           ) : (
@@ -173,14 +191,6 @@ export const DataPanel: React.FC<{
     </div>
   );
 };
-
-function firstOpenRole(w: DashboardWidget, def: WidgetTypeDef): string | undefined {
-  const roles = def.data.roles || [];
-  const open = roles.find((r) => r.required && !w.bindings.some((b) => b.role === r.id)) || roles.find((r) => !w.bindings.some((b) => b.role === r.id));
-  return (open || roles[roles.length - 1])?.id;
-}
-
-// ------------------------------------------------------------------ variables
 
 export const VariablesPanel: React.FC<{
   doc: DashboardDocument;
@@ -209,7 +219,7 @@ export const VariablesPanel: React.FC<{
           Add variable
         </Button>
         <p className="text-[10px] text-[#94A3B8] leading-snug">
-          A variable lets viewers pick a resource (e.g. a resource) in the header. Bind a widget source to it with “Bind to variable” in the Data tab.
+          A variable lets viewers switch between machines in the header, for example Pump 1 and Pump 2. Bind a widget source to it with “Bind to variable” in the Data tab.
         </p>
       </div>
       <ul className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
@@ -497,7 +507,7 @@ export const SymbolsPanel: React.FC<{
   onImportClick?: () => void;
   customLimitReached?: boolean;
 }> = ({ shelf, onFavorite, onAddSymbol, customSymbols, onAddCustomSymbol, onImportClick, customLimitReached }) => {
-  const { catalog, loading } = useSymbolTypes();
+  const { catalog, loading, error, retry } = useSymbolTypes();
   const [q, setQ] = useState('');
   const [industry, setIndustry] = useState('');
   const [filter, setFilter] = useState<ShelfFilter>('all');
@@ -583,11 +593,16 @@ export const SymbolsPanel: React.FC<{
             )}
           </section>
         )}
-        {!loading && !groups.length && (
-          <p className="p-2 text-xs text-[#465977]">
-            {filter === 'favorites' && !shelf.favorites.length ? 'Star a symbol to save it here.' :
-             filter === 'recent' && !shelf.recent.length ? 'Add a symbol to see it here.' : 'No matching library symbols.'}
-          </p>
+        {!loading && !!error && <div role="alert" className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+          The symbol library could not load. Your draft is unchanged.
+          <button type="button" className="ml-1 font-semibold underline" onClick={retry}>Retry</button>
+        </div>}
+        {!loading && !error && !groups.length && !(onImportClick && !industry && filter === 'all' && customMatches.length > 0) && (
+          <EmptySymbols
+            hint={filter === 'favorites' && !shelf.favorites.length ? 'Star a symbol to save it here.' :
+              filter === 'recent' && !shelf.recent.length ? 'Add a symbol to see it here.' : 'No matching library symbols.'}
+            choose={term => { setQ(term); setIndustry(''); setFilter('all'); }}
+          />
         )}
         {groups.map(([cat, list]) => (
           <section key={cat}>

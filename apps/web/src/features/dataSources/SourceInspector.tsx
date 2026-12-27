@@ -5,6 +5,8 @@ import { X, ClipboardList, Calculator, History, Network } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useCatalogSync } from '../../lib/catalogSync';
+import { CalculationEvidence, CalculationVerdict } from './CalculationEvidence';
 import { RecentHistory } from './RecentHistory';
 import { api } from '../../api/client';
 import { sourcePath, type Evidence } from './api';
@@ -26,22 +28,26 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
     return () => dialog.close();
   }, []);
   const [tab,setTab] = useState<typeof tabs[number]>(initialTab);
-  const [record,setRecord] = useState<{id:string; value?:Evidence; error?:string}>();
+  const [generation, setGeneration] = useState(0);
+  const refresh = () => setGeneration(n => n + 1);
+  useCatalogSync(['resources', 'signals', 'data_models', 'edge'], refresh);
+  const [record,setRecord] = useState<{id:string; generation:number; value?:Evidence; error?:string}>();
+  useEffect(() => { setTab(initialTab); }, [pointId, initialTab]);
   useEffect(() => {
     const abort = new AbortController();
-    setTab(initialTab);
     api<Evidence>('/api/v1/data-sources/'+encodeURIComponent(pointId)+'/inspect',{signal:abort.signal})
-      .then(value => { if (!abort.signal.aborted) setRecord({id:pointId,value}); })
-      .catch(e => { if (!abort.signal.aborted) setRecord({id:pointId,error:e.message}); });
+      .then(value => { if (!abort.signal.aborted) setRecord({id:pointId,generation,value}); })
+      .catch(e => { if (!abort.signal.aborted) setRecord({id:pointId,generation,error:e.message}); });
     return () => abort.abort();
-  },[pointId,initialTab]);
-  const active = record?.id === pointId ? record : undefined;
+  },[pointId,generation]);
+  const active = record?.id === pointId && record.generation === generation ? record : undefined;
   const e=active?.value, s=e?.source, latest=e?.latest;
   return createPortal(
     <dialog ref={inspector} aria-label="Data Inspector" onCancel={event => { event.preventDefault(); onClose(); }}
       className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-full overflow-y-auto border-l border-fx-border bg-white px-5 pb-5 text-[13px] text-fx-body shadow-xl backdrop:bg-slate-900/20 sm:max-w-lg">
       <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-fx-border bg-white py-4">
         <h2 className="min-w-0 break-words text-lg font-semibold text-fx-ink">{s?.label || 'Data Inspector'}</h2>
+        <Button type="button" size="sm" variant="ghost" className="ml-auto" disabled={!active} onClick={refresh}>Refresh</Button>
         <Button type="button" size="sm" variant="secondary" icon={<X size={14}/>} onClick={onClose}>Close</Button>
       </header>
     {active?.error && <InlineNotice className="my-3">{active.error}</InlineNotice>}
@@ -54,6 +60,7 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
         return <Button key={t} type="button" size="sm" variant={t===tab?'secondary':'ghost'} aria-pressed={t===tab}
           icon={<Icon size={14}/>} onClick={()=>setTab(t)} className={t===tab?'!border-fx-primary !bg-fx-primary-tint !text-fx-ink':''}>{t}</Button>;
       })}</nav>
+      {tab==='Overview' && e.calculation && <CalculationVerdict item={e.calculation} />}
       {tab==='Overview' && <><dl>{detail('Value',latest?.value_json)}{detail('Unit',s.unit)}{detail('Quality',latest?.quality)}
         {detail('Freshness',latest?.freshness)}{detail('Source time',latest?.source_time)}</dl>
       <details className="mt-3"><summary className="cursor-pointer font-semibold text-fx-ink">Source details</summary><dl>{detail('Origin',s.origin_label)}{s.replica && detail('Origin link',s.link_status)}{detail('Protocol',s.protocol)}{detail('Asset',s.asset_path.join(' › '))}
@@ -62,14 +69,8 @@ export function SourceInspector({pointId,onClose,initialTab='Overview'}:{pointId
       <details className="mt-3"><summary className="cursor-pointer font-semibold text-fx-ink">Diagnostics</summary><dl>{detail('Reason',latest?.reason_code)}{detail('Delivery lag (ms)',latest?.delivery_lag_ms)}{detail('Connection health',latest?.connection_health)}{detail('Received',latest?.received_time)}
         {detail('Last acquired',latest?.last_acquired_at)}{detail('Last changed',latest?.last_value_changed_at)}
         {detail('Expected interval (ms)',latest?.expected_interval_ms)}</dl></details></>}
-      {tab==='Calculation' && (e.calculation ? <><dl>{detail('Mode',e.calculation.strict_mode || e.calculation.mode)}
-        {detail('Expression',e.calculation.expression)}{e.calculation.substituted && detail('At evaluation',e.calculation.substituted)}{detail('Evaluation',e.calculation.evaluation_id)}
-        {detail('Evaluated at',e.calculation.evaluated_at)}</dl><p className="py-2 text-[13px]">
-        {e.calculation.evidence==='COMMITTED_INPUTS'?'Values captured in the same committed evaluation.':e.calculation.evidence==='OUTPUT_ONLY'?'The evaluation retained its output. Individual input samples were not retained.':e.calculation.evidence==='UNVERIFIED_REPLICA'?'The replica has no evaluation verified for the current field revision.':
-          'No committed evaluation for this field revision.'}</p>
-        {e.calculation.inputs && <><p>Coverage {e.calculation.coverage}</p><ul>{e.calculation.inputs.map(i=><li className="border-b py-2" key={i.role+i.point_id}>
-          <strong>{i.origin_label} · {i.label}</strong><p>{i.valid?String(i.value)+' '+(i.unit || ''):'Unavailable'} · {i.quality || 'Unknown quality'}</p>
-          <small>{i.reason || i.source_time || 'Source time unavailable'}</small></li>)}</ul></>}</> : <p className="py-2">Calculation evidence is unavailable for this source.</p>)}
+      {tab==='Calculation' && (e.calculation ? <CalculationEvidence item={e.calculation} latest={e.latest} />
+        : <p className="py-2">Calculation evidence is unavailable for this source.</p>)}
       {tab==='History' && <><dl>{detail('Modes',s.capabilities.history_modes.join(', ') || 'Unavailable')}
         {detail('Fidelity',s.capabilities.fidelity)}</dl>{s.capabilities.notes.map(n=><p key={n}>{n}</p>)}
         {s.capabilities.historical && <RecentHistory source={s}/>}

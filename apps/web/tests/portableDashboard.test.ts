@@ -4,11 +4,11 @@ import type { DashboardExport, DashboardImportResult, SourceCatalog, SourceItem 
 import { importContents, importWarnings, mappedDraft, parsePortable, portableDashboard, proposals } from '../src/features/dashboard/portableDashboard';
 
 const signal = (id: string, origin?: string): SourceItem => ({
-  kind: 'signal', token: id, resource_id: 'asset', key: 'feed', value_type: 'float64',
+  kind: 'signal', token: id, resource_id: 'asset', key: 'mass', value_type: 'float64',
   source: { kind: 'signal', signal_id: id }, unit: 'kg', origin_installation_id: origin,
 } as SourceItem);
 const catalog = (...items: SourceItem[]): SourceCatalog => ({
-  items, models: [], resources: [{ id: 'asset', code: 'KF-301', path: 'Changed parent' }],
+  items, models: [], resources: [{ id: 'asset', code: 'UNIT-SOURCE', path: 'Changed parent' }],
 } as SourceCatalog);
 const source = signal('original');
 const data = { format: 'factorix.dashboard', document: {
@@ -49,22 +49,22 @@ test('no guessing across ambiguity, missing grants, origin, asset and unit chang
 });
 
 test('prefix replacement is literal, scoped and opt-in, with no fallback across type or unit', () => {
-  const original = { ...bundle, roles: [{ ...bundle.roles[0], key: 's7_feed' }] };
+  const original = { ...bundle, roles: [{ ...bundle.roles[0], key: 's7_mass' }] };
   const local = catalog(signal('local'));
   const rule = { from: 's7_', to: '' };
   assert.equal(proposals(original, local, 'local')[0].status, 'Unresolved');
   assert.equal(proposals(original, local, 'local', rule)[0].item?.token, 'local');
-  for (const change of [{ value_type: 'int64' }, { unit: null }, { key: 's7_feed' }]) {
+  for (const change of [{ value_type: 'int64' }, { unit: null }, { key: 's7_mass' }]) {
     const incompatible = catalog({ ...signal('other'), ...change });
     assert.equal(proposals(original, incompatible, 'local', rule)[0].status, 'Unresolved');
   }
   assert.equal(proposals(original, local, 'local', { from: 's._', to: '' })[0].status, 'Unresolved');
-  assert.equal(original.roles[0].key, 's7_feed');
+  assert.equal(original.roles[0].key, 's7_mass');
 });
 
 test('comma-separated prefixes use longest match once and disclose incompatible units without binding', () => {
-  const model = { ...bundle, roles: [{ ...bundle.roles[0], key: 'mc_raw_feed' }] };
-  const rule = { from: 'mc_, s7_, mc_raw_', to: '' };
+  const model = { ...bundle, roles: [{ ...bundle.roles[0], key: 'src_raw_mass' }] };
+  const rule = { from: 'src_, s7_, src_raw_', to: '' };
   const local = signal('local');
   assert.equal(proposals(model, catalog(local), 'local', rule)[0].status, 'Matched');
   const [different] = proposals(model, catalog({ ...local, unit: 'V' }), 'local', rule);
@@ -85,6 +85,6 @@ test('canvas import counts objects and groups unresolved role uses by owner and 
   const rows = proposals(bundle, catalog({ ...signal('new'), unit: null }), 'local');
   assert.deepEqual(importWarnings(result, rows), [
     { message: 'Review link', count: 1 },
-    { message: 'KF-301 / feed · input_2 · Unit mismatch (source kg, target unset)', count: 2 },
+    { message: 'UNIT-SOURCE / mass · input_2 · Unit mismatch (source kg, target unset)', count: 2 },
   ]);
 });

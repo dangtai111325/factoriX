@@ -1,3 +1,5 @@
+import { EdgeDiagnostics, EdgeReadings, deliveryLabel, displayState, edgeName, isRevoked } from './edgePresentation';
+import { MirrorSignals } from './MirrorSignals';
 import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
@@ -11,7 +13,7 @@ import {
   ShieldOff,
   Unlink,
 } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -37,11 +39,15 @@ const detailTabs = ['overview', 'resources', 'data', 'dashboards', 'storage'] as
 type DetailTab = typeof detailTabs[number];
 
 export const EdgeDetailPage: React.FC = () => {
-  const { manageFleet } = useReplicationAccess();
   const { edgeId } = useParams<{ edgeId: string }>();
+  return <EdgeInstance key={edgeId} edgeId={edgeId} />;
+};
+
+function EdgeInstance({ edgeId }: { edgeId?: string }) {
+  const { manageFleet } = useReplicationAccess();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { resources: centerResources } = useApp();
+  const { resources: centerResources, installationSignalStates, latestValuesLoaded } = useApp();
 
   const tab = detailTabs.find(item => item === searchParams.get('tab')) ?? 'overview';
   const [edge, setEdge] = useState<FleetEdgeItem | null>(null);
@@ -52,16 +58,18 @@ export const EdgeDetailPage: React.FC = () => {
 
   const [mountOpen, setMountOpen] = useState(false);
   const [revokeOpen, setRevokeOpen] = useState(false);
+  const [confirmAction, confirm] = useState<'detach' | 'rotate' | null>(null);
 
   const read = useCallback(async () => {
     if (!edgeId) throw new Error('Select an Edge to load its details.');
     const [detail, mir] = await Promise.all([getFleetEdgeDetail(edgeId), getFleetEdgeMirrors(edgeId)]);
     return () => {
       setEdge(detail);
-      setMirrors(mir);
+      setMirrors(isRevoked(detail) || mir.link_status === 'REVOKED'
+        || mir.origin_installation_id !== detail.origin_installation_id ? null : mir);
     };
   }, [edgeId]);
-  const { load, loading, refreshStatus } = useStatusRefresh(read, busy || mountOpen || revokeOpen);
+  const { load, loading, refreshStatus } = useStatusRefresh(read, busy || mountOpen || revokeOpen || !!confirmAction);
 
   const setTab = (next: DetailTab) => setSearchParams({ tab: next });
 
@@ -101,7 +109,10 @@ export const EdgeDetailPage: React.FC = () => {
     if (!edgeId) return;
     setBusy(true);
     try {
+      setError(null);
+      setNotice(null);
       const res = await rotateFleetEdgeCredential(edgeId);
+      confirm(null);
       notifyCatalogChanged('edge');
       setNotice(`Rotated credential to key version ${String(res.key_version)}.`);
     } catch (err) {
@@ -115,7 +126,10 @@ export const EdgeDetailPage: React.FC = () => {
     if (!edgeId) return;
     setBusy(true);
     try {
+      setError(null);
+      setNotice(null);
       const updated = await revokeFleetEdge(edgeId);
+      setMirrors(null);
       setEdge(updated);
       notifyCatalogChanged('edge');
       setRevokeOpen(false);
@@ -131,7 +145,10 @@ export const EdgeDetailPage: React.FC = () => {
     if (!edgeId) return;
     setBusy(true);
     try {
+      setError(null);
+      setNotice(null);
       await detachMount(edgeId);
+      confirm(null);
       notifyCatalogChanged('edge');
       setNotice('Edge detached from Center hierarchy (mapped replicas preserved).');
       await load();
@@ -217,22 +234,18 @@ export const EdgeDetailPage: React.FC = () => {
             <ArrowLeft className="w-3.5 h-3.5" /> Edge Instances
           </button>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="fx-page-title">{edge?.label || 'Edge Detail'}</h1>
-            {edge && <Badge variant={edge.link_status === 'ONLINE' ? 'good' : 'error'}>{edge.link_status}</Badge>}
-            {edge && <Badge variant="neutral">{edge.sync_state}</Badge>}
+            <h1 className="fx-page-title">{edgeName(edge)}</h1>
+            <Badge variant={edge.link_status === 'ONLINE' ? 'good' : 'error'}>Link · {displayState(edge.link_status)}</Badge>
+            <Badge variant="neutral">Delivery · {deliveryLabel(edge)}</Badge>
+            <span className="text-[12px] text-fx-muted">Software · {edge.software_version || 'Not reported'}</span>
           </div>
-          {edge && (
-            <p className="text-[12px] text-[#657794] font-mono mt-0.5">
-              Origin ID: {edge.origin_installation_id} · {edge.peer_endpoint}
-            </p>
-          )}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={busy}>
+          <Button variant="secondary" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={busy || loading}>
             Refresh
           </Button>
           {manageFleet && (<>
-            <Button variant="secondary" size="sm" onClick={() => void handleTest()} disabled={busy}>
+            <Button variant="secondary" size="sm" onClick={() => void handleTest()} disabled={busy || loading || isRevoked(edge)}>
               Test Connection
             </Button>
             <Button
@@ -240,20 +253,21 @@ export const EdgeDetailPage: React.FC = () => {
               size="sm"
               icon={edge?.desired_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
               onClick={() => void handlePauseResume()}
-              disabled={busy || edge?.enrollment_state === 'REVOKED'}
+              disabled={busy || loading || isRevoked(edge)}
             >
               {edge?.desired_paused ? 'Resume' : 'Pause'}
             </Button>
-            <Button variant="secondary" size="sm" icon={<RotateCw className="w-3.5 h-3.5" />} onClick={() => void handleRotate()} disabled={busy || edge?.enrollment_state === 'REVOKED'}>
+            <Button variant="secondary" size="sm" icon={<RotateCw className="w-3.5 h-3.5" />} onClick={() => { setError(null); confirm('rotate'); }} disabled={busy || loading || isRevoked(edge)}>
               Rotate Key
             </Button>
-            <Button variant="secondary" size="sm" icon={<ShieldOff className="w-3.5 h-3.5 text-red-600" />} onClick={() => setRevokeOpen(true)} disabled={busy || edge?.enrollment_state === 'REVOKED'}>
+            <Button variant="secondary" size="sm" icon={<ShieldOff className="w-3.5 h-3.5 text-red-600" />} onClick={() => { setError(null); setRevokeOpen(true); }} disabled={busy || loading || isRevoked(edge)}>
               Revoke
             </Button>
           </>)}
         </div>
       </div>
 
+      <EdgeReadings edge={edge} states={installationSignalStates} ready={latestValuesLoaded} />
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
       {refreshStatus}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
@@ -279,17 +293,19 @@ export const EdgeDetailPage: React.FC = () => {
       {tab === 'overview' && edge && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Card className="min-w-0 p-5 space-y-2 text-[13px] [overflow-wrap:anywhere]">
-            <h2 className="text-[15px] font-bold text-[#111B37]">Identity &amp; TLS Trust</h2>
-            <div><strong>Label:</strong> {edge.label}</div>
-            <div><strong>Endpoint:</strong> <span className="font-mono">{edge.peer_endpoint}</span></div>
-            <div><strong>Software Version:</strong> {edge.software_version}</div>
-            <div><strong>Protocol:</strong> v{edge.protocol_min}–v{edge.protocol_max}</div>
-            <div><strong>TLS SHA-256:</strong> <code className="block text-[12px] font-mono break-all mt-1">{edge.tls_fingerprint}</code></div>
+            <h2 className="text-[15px] font-bold text-[#111B37]">Where to look next</h2>
+            <p><strong>Connection</strong> · A heartbeat confirms reachability. Check OT connections and the Data tab for signals.</p>
+            <p><strong>History</strong> · A live sample or an empty queue cannot confirm which records were written.
+              Check the source and time range in <Link className="underline" to="/historian/historian">Historian</Link>.</p>
+            <p><strong>Delivery</strong> · Review pending records and gaps in <Link className="underline" to="/edge/sync?tab=progress">Synchronization</Link>.</p>
+            {manageFleet && edge.mount_status === 'ACTIVE' && !edge.mount_alias &&
+              <p>Set a short plant name in Resources → Move / Edit Mount.</p>}
+            <EdgeDiagnostics edge={edge} />
           </Card>
           <Card className="min-w-0 p-5 space-y-2 text-[13px] [overflow-wrap:anywhere]">
-            <h2 className="text-[15px] font-bold text-[#111B37]">7-Axis Fleet &amp; Sync Health</h2>
-            <div><strong>Link Health:</strong> {edge.link_status}</div>
-            <div><strong>Runtime Health:</strong> {edge.runtime_health} · Acquisition {axisHealth('runtime_health', 'acquisition_ok')} · Ingestion {axisHealth('runtime_health', 'ingestion_ok')}</div>
+            <h2 className="text-[15px] font-bold text-[#111B37]">Collection and delivery · Last Edge report</h2>
+            <div><strong>Link:</strong> {displayState(edge.link_status)}</div>
+            <div><strong>Runtime Health:</strong> {displayState(edge.runtime_health)} · Acquisition {axisHealth('runtime_health', 'acquisition_ok')} · Ingestion {axisHealth('runtime_health', 'ingestion_ok')}</div>
             <div><strong>OT Connections:</strong> {axisValue('ot_connection_health', 'healthy', health.healthy_connections)} / {axisValue('ot_connection_health', 'total', health.local_connections)} healthy</div>
             <div><strong>Storage Health:</strong> PostgreSQL {axisHealth('storage_health', 'postgres_ok')} · TDengine {axisHealth('storage_health', 'tdengine_ok')}</div>
             <div><strong>Sync Progress:</strong> {syncProgressText}</div>
@@ -298,8 +314,8 @@ export const EdgeDetailPage: React.FC = () => {
             <div><strong>Data Freshness (Edge report):</strong> {axisValue('data_freshness', 'good_signals')} fresh good · {axisValue('data_freshness', 'delayed_signals')} delayed · {axisValue('data_freshness', 'stale_or_bad_signals')} stale / bad · {axisValue('data_freshness', 'no_data_signals')} no data</div>
             <div><strong>Source Quality:</strong> {axisValue('data_freshness', 'source_good_signals')} Good before transport freshness checks</div>
             <div><strong>Oldest Pending:</strong> {oldestPending !== null ? `${oldestPending.toFixed(1)} s` : '—'}</div>
-            <div><strong>Pause State:</strong> {pauseReasons.join(' · ') || (health.effective_paused ? 'Paused' : 'Active')}</div>
-            <div><strong>Mount Status:</strong> {edge.mount_status} {edge.mount_alias ? `(${edge.mount_alias})` : ''}</div>
+            <div><strong>Pause State:</strong> {pauseReasons.join(' · ') || (health.effective_paused === true ? 'Paused' : health.effective_paused === false ? 'Active' : 'Unknown')}</div>
+            <div><strong>Mount Status:</strong> {displayState(edge.mount_status)} {edge.mount_alias ? `(${edge.mount_alias})` : ''}</div>
             <div><strong>Last Seen:</strong> {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleString() : 'Never'}</div>
             <div><strong>Last Catalog Sync:</strong> {mirrors?.last_catalog_sync_at ? new Date(mirrors.last_catalog_sync_at).toLocaleString() : 'Pending'}</div>
           </Card>
@@ -316,7 +332,7 @@ export const EdgeDetailPage: React.FC = () => {
             {manageFleet && (
               <div className="flex flex-wrap gap-2">
                 {edge?.mount_status === 'ACTIVE' && (
-                  <Button variant="secondary" size="sm" icon={<Unlink className="w-3.5 h-3.5" />} onClick={() => void handleDetach()} disabled={busy}>
+                  <Button variant="secondary" size="sm" icon={<Unlink className="w-3.5 h-3.5" />} onClick={() => { setError(null); confirm('detach'); }} disabled={busy || loading || isRevoked(edge)}>
                     Detach mount
                   </Button>
                 )}
@@ -324,7 +340,7 @@ export const EdgeDetailPage: React.FC = () => {
                   variant="primary"
                   size="sm"
                   onClick={() => setMountOpen(true)}
-                  disabled={!edge || edge.enrollment_state === 'REVOKED'}
+                  disabled={busy || loading || isRevoked(edge)}
                 >
                   {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Asset Hierarchy'}
                 </Button>
@@ -374,31 +390,7 @@ export const EdgeDetailPage: React.FC = () => {
             </div>
           </Card>
 
-          <Card className="p-5 space-y-3">
-            <h2 className="text-[15px] font-bold text-[#111B37]">Mirrored Signals ({mirrors?.signals.length ?? 0})</h2>
-            <div className="overflow-x-auto max-h-96">
-              <table className="w-full text-left text-[12px]">
-                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[#657794] uppercase">
-                  <tr>
-                    <th className="px-3 py-2">Display name</th>
-                    <th className="px-3 py-2">Key</th>
-                    <th className="px-3 py-2">Type</th>
-                    <th className="px-3 py-2">Unit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF2F7]">
-                  {(mirrors?.signals || []).map((s) => (
-                    <tr key={s.center_id}>
-                      <td className="px-3 py-2 font-medium text-[#111B37]">{s.display_name}</td>
-                      <td className="px-3 py-2 font-mono">{s.key}</td>
-                      <td className="px-3 py-2">{s.data_type}</td>
-                      <td className="px-3 py-2">{s.unit || '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+          {mirrors && <MirrorSignals key={edge.id} mirror={mirrors} origin={edge.mount_alias || edge.label} />}
         </div>
       )}
 
@@ -463,15 +455,26 @@ export const EdgeDetailPage: React.FC = () => {
         />
       )}
 
+      {manageFleet && confirmAction && (
+        <ConfirmDialog isOpen error={error} variant="warning"
+          title={(confirmAction === 'rotate' ? 'Rotate key for ' : 'Detach ') + edgeName(edge) + '?'}
+          message={confirmAction === 'rotate'
+            ? 'This replaces the credential used to synchronize with this Edge. Check its connection after rotation.'
+            : 'This removes the Edge from the Center asset hierarchy. Existing replicas are retained.'}
+          confirmLabel={confirmAction === 'rotate' ? 'Rotate key' : 'Detach mount'}
+          onConfirm={confirmAction === 'rotate' ? handleRotate : handleDetach}
+          onCancel={() => { setError(null); confirm(null); }} />
+      )}
       {manageFleet && revokeOpen && edge && (
         <ConfirmDialog
           isOpen={revokeOpen}
-          title={`Revoke "${edge.label}"?`}
+          title={`Revoke "${edgeName(edge)}"?`}
           message="Revoking invalidates every credential for this Edge immediately. Historical replicated data and mappings stay intact."
           confirmLabel="Revoke trust"
           variant="danger"
-          onConfirm={() => void handleRevoke()}
-          onCancel={() => setRevokeOpen(false)}
+          error={error}
+          onConfirm={handleRevoke}
+          onCancel={() => { setError(null); setRevokeOpen(false); }}
         />
       )}
     </div>

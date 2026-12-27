@@ -1,4 +1,4 @@
-// Pure helpers for the strict two-Edge summary creation controls in the Data Model wizard.
+// Pure helpers for the strict multi-Edge summary creation controls in the Data Model wizard.
 // The strict config stores stable installation/signal UUIDs and exact units; output fields follow
 // the keys produced by the strict model evaluator (per-factory fields use the user-supplied keys).
 import type { EdgeMirrorTabsResponse, FleetEdgeItem } from '../../../features/edge/types';
@@ -7,7 +7,7 @@ import { signalRef } from '../rules';
 import type { CatalogIndex } from '../rules';
 import { newField, newRule } from '../spec';
 import type { BodyNode, ContainerNode, FieldNode, StrictFactorySpec, StrictSpec, ValueType } from '../types';
-import { isContainer } from '../types';
+import { isContainer, STRICT_MAX_ORIGINS, STRICT_MIN_ORIGINS } from '../types';
 
 export const STRICT_FACTORY_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -125,11 +125,10 @@ export function draftFromStrict(strict?: StrictSpec): StrictDraft {
       productionUnit: '',
       powerUnit: '',
       specificEnergyUnit: '',
-      factories: [emptyFactoryDraft(), emptyFactoryDraft()],
+      factories: Array.from({ length: STRICT_MIN_ORIGINS }, emptyFactoryDraft),
     };
   }
-  const factories = [0, 1].map((index) => {
-    const f = strict.factories[index];
+  const factories = strict.factories.map((f) => {
     if (!f) return emptyFactoryDraft();
     return {
       key: f.key,
@@ -220,6 +219,16 @@ export function findMirrorSignal(mirror: StrictMirrorSnapshot | undefined, signa
   return mirror.signals.find((s) => s.id === id);
 }
 
+export function addStrictOrigin(draft: StrictDraft): StrictDraft {
+  if (draft.factories.length >= STRICT_MAX_ORIGINS) return draft;
+  return { ...draft, factories: [...draft.factories, emptyFactoryDraft()] };
+}
+
+export function removeStrictOrigin(draft: StrictDraft, index: number): StrictDraft {
+  if (draft.factories.length <= STRICT_MIN_ORIGINS || !draft.factories[index]) return draft;
+  return { ...draft, factories: draft.factories.filter((_, i) => i !== index) };
+}
+
 /** Sanitize a factory label into the backend's strict factory key alphabet; empty when nothing remains. */
 export function sanitizeStrictFactoryKey(label: string): string {
   const cleaned = String(label || '')
@@ -230,9 +239,9 @@ export function sanitizeStrictFactoryKey(label: string): string {
   return STRICT_FACTORY_KEY_RE.test(cleaned) ? cleaned : '';
 }
 
-/** Editable default factory key derived from the selected Edge label, unique against the other factory. */
+/** Editable default factory key derived from the selected Edge label, unique across the selected origins. */
 export function suggestedFactoryKey(label: string, existingKeys: string[], index: number): string {
-  const base = sanitizeStrictFactoryKey(label) || `factory_${index + 1}`;
+  const base = sanitizeStrictFactoryKey(label) || `source_${index + 1}`;
   const taken = new Set(existingKeys.filter(Boolean));
   let candidate = base;
   let n = 2;
@@ -277,7 +286,7 @@ export function withStrictSignal(draft: StrictDraft, index: number, role: Strict
 /**
  * Output field keys produced by the strict runtime (models_engine.evaluate_strict_model):
  * `${factory_key}_production_rate` and `${factory_key}_power`; factory keys are used verbatim
- * (no implicit `factory_` prefix — ``factory_01`` is just the fixture's chosen key).
+ * without adding any implicit prefix.
  */
 export function strictOutputKeys(spec: StrictSpec): string[] {
   const keys: string[] = [];
@@ -299,7 +308,7 @@ function strictSignalRef(signalId: string, index: CatalogIndex | null): string {
  * supplies the authoritative values every second, including nulls with reason and coverage).
  */
 export function strictOutputFieldSpecs(spec: StrictSpec, index: CatalogIndex | null): StrictOutputFieldSpec[] {
-  if (!spec || spec.factories.length !== 2) return [];
+  if (!spec || spec.factories.length < STRICT_MIN_ORIGINS || spec.factories.length > STRICT_MAX_ORIGINS) return [];
   const refs = spec.factories.map((f) => ({
     rate: strictSignalRef(f.production_rate_signal_id, index),
     power: strictSignalRef(f.power_signal_id, index),
@@ -321,20 +330,22 @@ export function strictOutputFieldSpecs(spec: StrictSpec, index: CatalogIndex | n
       },
     );
   });
-  const r1 = refs[0].rate;
-  const r2 = refs[1].rate;
-  const p1 = refs[0].power;
-  const p2 = refs[1].power;
-  const missing = `isnull(${r1}) or isnull(${r2}) or isnull(${p1}) or isnull(${p2})`;
-  const validCount = `if(isnull(${r1}) or isnull(${p1}), 0, 1) + if(isnull(${r2}) or isnull(${p2}), 0, 1)`;
+  // Preserve original expression text for existing drafts. Grouping all
+  // rates before powers also keeps the order of the timestamp inputs stable.
+  const rates = refs.map(r => r.rate);
+  const powers = refs.map(r => r.power);
+  const all = [...rates, ...powers];
+  const sum = (items: string[]) => items.map(item => `(${item})`).join(' + ');
+  const missing = all.map(item => `isnull(${item})`).join(' or ');
+  const validCount = refs.map(({ rate, power }) => `if(isnull(${rate}) or isnull(${power}), 0, 1)`).join(' + ');
   specs.push(
-    { key: 'total_production_rate', mode: 'calculated', valueType: 'float', exprText: `(${r1}) + (${r2})` },
-    { key: 'total_power', mode: 'calculated', valueType: 'float', exprText: `(${p1}) + (${p2})` },
+    { key: 'total_production_rate', mode: 'calculated', valueType: 'float', exprText: sum(rates) },
+    { key: 'total_power', mode: 'calculated', valueType: 'float', exprText: sum(powers) },
     {
       key: 'specific_energy_rate',
       mode: 'calculated',
       valueType: 'float',
-      exprText: `((${p1}) + (${p2})) / ((${r1}) + (${r2}))`,
+      exprText: `(${sum(powers)}) / (${sum(rates)})`,
     },
     { key: 'status', mode: 'calculated', valueType: 'string', exprText: `if(${missing}, 'INCOMPLETE', 'VALID')` },
     { key: 'reason', mode: 'calculated', valueType: 'string', exprText: `if(${missing}, 'STRICT_INCOMPLETE', null)` },
@@ -344,13 +355,13 @@ export function strictOutputFieldSpecs(spec: StrictSpec, index: CatalogIndex | n
       key: 'source_timestamp',
       mode: 'calculated',
       valueType: 'timestamp',
-      exprText: `latest_ts(${r1}, ${r2}, ${p1}, ${p2})`,
+      exprText: `latest_ts(${all.join(', ')})`,
     },
     {
       key: 'coverage',
       mode: 'calculated',
       valueType: 'string',
-      exprText: `concat(str(${validCount}), '/2')`,
+      exprText: `concat(str(${validCount}), '/${refs.length}')`,
     },
     { key: 'inputs', mode: 'calculated', valueType: 'json', exprText: 'null' },
   );
@@ -454,8 +465,10 @@ export function evaluateStrictDraft(draft: StrictDraft, ctx: StrictValidationCon
     specificEnergyUnit.length <= 32;
 
   const factories = Array.isArray(draft.factories) ? draft.factories : [];
-  if (factories.length !== 2) {
-    issues.push({ code: 'STRICT_TWO_FACTORIES', role: 'global', message: 'Strict mode requires exactly two factory sources.' });
+  if (factories.length < STRICT_MIN_ORIGINS) {
+    issues.push({ code: 'STRICT_TWO_FACTORIES', role: 'global', message: 'Select at least two distinct Edge origins.' });
+  } else if (factories.length > STRICT_MAX_ORIGINS) {
+    issues.push({ code: 'STRICT_ORIGIN_LIMIT', role: 'global', message: `Choose at most ${STRICT_MAX_ORIGINS} Edge origins.` });
   }
   if (ctx.originsLoading) pending = true;
   if (ctx.originsError) {
@@ -477,30 +490,30 @@ export function evaluateStrictDraft(draft: StrictDraft, ctx: StrictValidationCon
   const seenSignals = new Set<string>();
   const shapeFactories: StrictFactorySpec[] = [];
 
-  for (let i = 0; i < Math.min(2, factories.length); i += 1) {
+  for (let i = 0; i < Math.min(STRICT_MAX_ORIGINS, factories.length); i += 1) {
     const f = factories[i] || emptyFactoryDraft();
     const key = typeof f.key === 'string' ? f.key : '';
     let keyOk = true;
     if (!key.trim()) {
-      issues.push({ code: 'STRICT_KEY_REQUIRED', factoryIndex: i, role: 'key', message: 'Factory key is required.' });
+      issues.push({ code: 'STRICT_KEY_REQUIRED', factoryIndex: i, role: 'key', message: 'An output prefix is required.' });
       keyOk = false;
     } else if (!STRICT_FACTORY_KEY_RE.test(key)) {
       issues.push({
         code: 'STRICT_KEY_INVALID',
         factoryIndex: i,
         role: 'key',
-        message: 'Factory key must be 1–64 letters, digits, underscore, dot or dash.',
+        message: 'Output prefix must be 1–64 letters, digits, underscore, dot or dash.',
       });
       keyOk = false;
     } else if (seenKeys.has(key)) {
-      issues.push({ code: 'STRICT_KEY_DUPLICATE', factoryIndex: i, role: 'key', message: 'Factory keys must be different.' });
+      issues.push({ code: 'STRICT_KEY_DUPLICATE', factoryIndex: i, role: 'key', message: 'Output prefixes must be different.' });
       keyOk = false;
     } else if (fixedKeys.has(`${key}_production_rate`) || fixedKeys.has(`${key}_power`)) {
       issues.push({
         code: 'STRICT_KEY_OUTPUT_CONFLICT',
         factoryIndex: i,
         role: 'key',
-        message: 'This factory key collides with a generated summary output field. Choose another key.',
+        message: 'This prefix collides with a generated summary output field. Choose another key.',
       });
       keyOk = false;
     } else {
@@ -526,7 +539,7 @@ export function evaluateStrictDraft(draft: StrictDraft, ctx: StrictValidationCon
         code: 'STRICT_ORIGIN_DUPLICATE',
         factoryIndex: i,
         role: 'origin',
-        message: 'Choose two different Edge origins.',
+        message: 'Choose a different Edge origin for each source.',
       });
       originOk = false;
     } else {
@@ -559,7 +572,7 @@ export function evaluateStrictDraft(draft: StrictDraft, ctx: StrictValidationCon
           code: 'STRICT_SIGNAL_DUPLICATE',
           factoryIndex: i,
           role,
-          message: 'Each of the four bound signals must be different.',
+          message: 'Use a different signal for every input.',
         });
         return null;
       }
@@ -647,7 +660,7 @@ export function evaluateStrictDraft(draft: StrictDraft, ctx: StrictValidationCon
   }
 
   let spec: StrictSpec | undefined;
-  if (unitsOk && factories.length === 2 && shapeFactories.length === 2) {
+  if (unitsOk && factories.length >= STRICT_MIN_ORIGINS && factories.length <= STRICT_MAX_ORIGINS && shapeFactories.length === factories.length) {
     spec = {
       mode: 'multi_edge_summary',
       production_unit: productionUnit,

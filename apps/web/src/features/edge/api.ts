@@ -16,8 +16,8 @@ import type {
   PairingStatusResponse,
   PolicyMode,
   ProbeEdgeResponse,
-  QuarantineItem,
-  ReplicationGapItem,
+  QuarantinePage,
+  ReplicationGapPage,
   SyncPolicyRule,
   SyncProgressResponse,
   SyncStatusResponse,
@@ -88,7 +88,7 @@ export function listFleetEdges(params?: {
   sync_state?: string;
   limit?: number;
   offset?: number;
-}): Promise<FleetEdgeListResponse> {
+}, signal?: AbortSignal): Promise<FleetEdgeListResponse> {
   const qs = new URLSearchParams();
   if (params?.q) qs.set('q', params.q);
   if (params?.link_status && params.link_status !== 'ALL') qs.set('link_status', params.link_status);
@@ -96,7 +96,7 @@ export function listFleetEdges(params?: {
   if (params?.limit) qs.set('limit', String(params.limit));
   if (params?.offset) qs.set('offset', String(params.offset));
   const qstr = qs.toString();
-  return api<FleetEdgeListResponse>(`/api/v1/fleet/edges${qstr ? `?${qstr}` : ''}`);
+  return api<FleetEdgeListResponse>(`/api/v1/fleet/edges${qstr ? `?${qstr}` : ''}`, { signal });
 }
 
 export function probeEdge(host: string, port: number): Promise<ProbeEdgeResponse> {
@@ -133,8 +133,8 @@ export function getFleetEdgeDetail(edgeId: string): Promise<FleetEdgeItem> {
   return api<FleetEdgeItem>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}`);
 }
 
-export function getFleetEdgeMirrors(edgeId: string): Promise<EdgeMirrorTabsResponse> {
-  return api<EdgeMirrorTabsResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/mirrors`);
+export function getFleetEdgeMirrors(edgeId: string, signal?: AbortSignal): Promise<EdgeMirrorTabsResponse> {
+  return api<EdgeMirrorTabsResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/mirrors`, { signal });
 }
 
 export function patchFleetEdge(
@@ -233,8 +233,8 @@ export function saveEdgePolicy(
   });
 }
 
-export function getSyncProgress(): Promise<SyncProgressResponse> {
-  return api<SyncProgressResponse>('/api/v1/sync/progress');
+export function getSyncProgress(view?: 'active' | 'ledger'): Promise<SyncProgressResponse> {
+  return api<SyncProgressResponse>('/api/v1/sync/progress' + (view ? '?view=' + view : ''));
 }
 
 export function listBackfillJobs(): Promise<{ items: BackfillJobItem[] }> {
@@ -276,12 +276,15 @@ export function cancelBackfillJob(jobId: string): Promise<BackfillJobItem> {
   });
 }
 
-export function listGaps(): Promise<{ items: ReplicationGapItem[] }> {
-  return api<{ items: ReplicationGapItem[] }>('/api/v1/sync/gaps');
+export function listGaps(cursor?: string): Promise<ReplicationGapPage> {
+  const query = cursor ? '?' + new URLSearchParams({ cursor }).toString() : '';
+  return api<ReplicationGapPage>('/api/v1/sync/gaps' + query);
 }
 
-export function listQuarantine(): Promise<{ items: QuarantineItem[] }> {
-  return api<{ items: QuarantineItem[] }>('/api/v1/sync/quarantine');
+export function listQuarantine(cursor?: string): Promise<QuarantinePage> {
+  const query = new URLSearchParams({ limit: '200' });
+  if (cursor) query.set('cursor', cursor);
+  return api<QuarantinePage>('/api/v1/sync/quarantine?' + query.toString());
 }
 
 export function retryQuarantineItem(itemId: string): Promise<{ id: string; state: string }> {

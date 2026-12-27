@@ -525,6 +525,16 @@ export const ConnectionsPage: React.FC = () => {
             result={testResults[panelConn.id] || null}
             successLabel="The collector reached the endpoint"
           />
+          {access.canConfigure && !panelConn.readOnly && !testing[panelConn.id] && testResults[panelConn.id] && (
+            <div className="flex flex-wrap gap-3 text-xs font-semibold text-blue-700">
+              <button type="button" className="underline" onClick={() => openEdit(panelConn)}>Edit connection</button>
+              {testResults[panelConn.id].passed && (
+                <button type="button" className="underline" onClick={() => navigate(`/collector/add-data?connectionId=${encodeURIComponent(panelConn.id)}`)}>
+                  Add Data and verify a field
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 

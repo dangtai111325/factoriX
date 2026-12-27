@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import fetch_all, iso_ms, utcnow
+from factorix.modules.model_field_units import LOCAL_FIELD_UNIT
 from factorix.modules.storage_objects import friendly_system_display_name, is_system_stable
 
 MAX_PAGE_SIZE = 500
@@ -43,6 +44,26 @@ def _tag_map(raw: Any) -> dict[str, Any]:
     return dict(tags) if isinstance(tags, dict) else {}
 
 
+# Use only the exact, active model identity behind the binding. Replica units
+# must come from the shared catalog and never from an unrelated local model.
+_MODEL_UNITS = """
+        LEFT JOIN output_groups g ON g.tenant_id=b.tenant_id AND g.id=b.model_id
+        LEFT JOIN integration_model_fields i ON i.tenant_id=g.tenant_id AND i.model_id=g.id AND NOT i.replica
+          AND g.status='ACTIVE' AND b.source_kind='model_field'
+          AND COALESCE(b.policy_config_json->>'source_origin','LOCAL')='LOCAL'
+          AND b.canonical_source_id=concat('mod:',g.id::text,chr(58),b.model_field_path)
+          AND i.active AND i.schema_revision=g.version AND i.field_path=b.model_field_path
+        LEFT JOIN integration_model_fields mi ON mi.tenant_id=rm.tenant_id AND mi.model_id=rm.center_id
+          AND mi.active AND mi.replica AND mi.schema_revision=rm.revision AND mi.field_path=b.model_field_path
+          AND rm.accessible AND rm.status IN ('RUNNING','PAUSED','ACTIVE')
+          AND b.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
+"""
+_BOUND_UNIT = (
+    "CASE WHEN b.source_kind='signal' THEN COALESCE(s.unit, rs.unit) "
+    "WHEN b.source_kind='model_field' THEN COALESCE(" + LOCAL_FIELD_UNIT + ", mi.unit) END"
+)
+
+
 async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
     rows = await fetch_all(
         session,
@@ -53,19 +74,18 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
                b.status AS binding_status, b.source_data_type,
                b.policy_config_json, o.recording_json, s.raw_inherit, s.raw_policy_changed_at,
                o.physical_db, o.physical_name, o.parent_name, o.display_name, o.status AS object_status, o.tags_json,
-               COALESCE(m.display_name, rm.name) AS model_name,
-               COALESCE(m.resource_id, rm.mapped_resource_id) AS model_resource_id,
-               COALESCE(m.spec_json, rm.safe_spec_json) AS spec_json,
+               COALESCE(g.display_name, rm.name) AS model_name,
+               COALESCE(g.resource_id, rm.mapped_resource_id) AS model_resource_id,
+               COALESCE(g.spec_json, rm.safe_spec_json) AS spec_json,
                COALESCE(s.key, rs.key) AS signal_key,
                COALESCE(s.resource_id, rs.mapped_resource_id) AS signal_resource_id,
-               COALESCE(s.unit, rs.unit) AS unit,
+               """ + _BOUND_UNIT + """ AS unit,
                rm.center_id AS replica_model_id, rs.center_id AS replica_signal_id,
                COALESCE(rm.origin_installation_id, rs.origin_installation_id) AS origin_installation_id,
                COALESCE(fim.label, fis.label) AS origin_label
         FROM storage_bindings b
         JOIN storage_objects o ON o.tenant_id = b.tenant_id AND o.object_type = 'subtable'
          AND o.physical_db = b.physical_db AND o.physical_name = b.physical_subtable AND o.status <> 'PURGED'
-        LEFT JOIN output_groups m ON m.id=b.model_id AND m.tenant_id=b.tenant_id
         LEFT JOIN signal_definitions s ON s.id=b.signal_id AND s.tenant_id=b.tenant_id
         LEFT JOIN replica_models rm ON rm.tenant_id=b.tenant_id AND b.model_id IS NULL
           AND b.policy_config_json->>'source_origin'='REPLICA'
@@ -73,6 +93,7 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
         LEFT JOIN replica_signals rs ON rs.tenant_id=b.tenant_id AND b.signal_id IS NULL
           AND b.policy_config_json->>'source_origin'='REPLICA'
           AND b.canonical_source_id=concat('sig:',rs.center_id::text)
+        """ + _MODEL_UNITS + """
         LEFT JOIN fleet_installations fim ON fim.tenant_id = b.tenant_id
          AND fim.origin_installation_id = rm.origin_installation_id
         LEFT JOIN fleet_installations fis ON fis.tenant_id = b.tenant_id
@@ -96,7 +117,7 @@ async def subtable_column_units(
     """
     sql = """
         SELECT b.target_column,
-               CASE WHEN b.source_kind='signal' THEN COALESCE(s.unit, rs.unit) ELSE NULL END AS unit
+               """ + _BOUND_UNIT + """ AS unit
         FROM storage_bindings b
         JOIN storage_objects o ON o.tenant_id=b.tenant_id AND o.id=b.subtable_id
           AND o.object_type='subtable' AND o.physical_db=b.physical_db
@@ -109,6 +130,10 @@ async def subtable_column_units(
           AND b.policy_config_json->>'source_origin'='REPLICA'
           AND b.policy_config_json->>'origin_installation_id'=rs.origin_installation_id::text
           AND rs.accessible AND rs.status='ACTIVE'
+        LEFT JOIN replica_models rm ON rm.tenant_id=b.tenant_id AND b.model_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('mod:',rm.center_id::text,chr(58),b.model_field_path)
+        """ + _MODEL_UNITS + """
         WHERE b.tenant_id=:tid AND b.physical_db=:db AND b.physical_subtable=:sub
           AND b.status IN ('ACTIVE','PAUSED')
           AND (CAST(:column AS text) IS NULL OR b.target_column=:column)

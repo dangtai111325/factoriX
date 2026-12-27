@@ -216,8 +216,8 @@ export const RuleEditorDialog: React.FC<Props> = ({ open, keyed, itemLabel, init
       setCheck({
         pending: false,
         errors,
-        value: field ? field.value : undefined,
-        valueError: field?.error || runtime?.message || null,
+        value: field?.literal ?? field?.value,
+        valueError: field?.error || runtime?.message || field?.typeIssue || null,
         ran: v.status === 'fulfilled' || p.status === 'fulfilled',
         failure,
       });

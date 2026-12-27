@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliveryOutcome, matchingOutputSource, outputEndpointValid, outputPolicy, outputScope } from '../src/features/integrations/outputsApi';
+import { type Output, liveDeliveryLabel, deliveryPath, groupDestinations, deliveryOutcome, matchingOutputSource, outputEndpointValid, outputPolicy, outputScope } from '../src/features/integrations/outputsApi';
 import { integrationRouteCapability, integrationTabsFor } from '../src/features/integrations/navigation';
 
 test('output endpoints require TLS and forbid credentials, query and fragment', () => {
@@ -57,4 +57,32 @@ test('deep-linked outputs require one eligible exact point and never fall back t
     [{ ...item, grant: { ...grant, source_kind: 'signal' } }]]) {
     assert.equal(matchingOutputSource(point, items), null);
   }
+});
+
+test('delivery trace applies to the whole query and preserves the opaque cursor', () => {
+  const url = new URL(deliveryPath('target', { status: 'FAILED', trace_id: 'event' }, 'a+b&c'), 'https://local.invalid');
+  assert.equal(url.pathname, '/api/v1/integrations/outputs/target/deliveries');
+  assert.deepEqual(Object.fromEntries(url.searchParams), { limit: '50', status: 'FAILED', trace_id: 'event', cursor: 'a+b&c' });
+  assert.equal(deliveryPath('target', {}), '/api/v1/integrations/outputs/target/deliveries?limit=50');
+});
+
+test('revoked outputs keep their history but are separated from current destinations', () => {
+  const items = ['REVOKED', 'ACTIVE', 'PAUSED', 'DRAFT'].map(state => ({ state }) as Output);
+  const groups = groupDestinations(items);
+  assert.deepEqual(groups.map(group => group.items.map(i => i.state)), [['ACTIVE', 'PAUSED', 'DRAFT'], ['REVOKED']]);
+  assert.deepEqual(groupDestinations([]), []);
+});
+
+test('a successful test, replay or aggregate is never described as live acceptance', () => {
+  const now = '2026-12-27T00:00:00Z', later = '2026-12-27T00:01:00Z';
+  const output = { last_success_at: now, kind: 'webhook' } as Output;
+  assert.equal(liveDeliveryLabel(output).state, 'UNKNOWN');
+  const measured = { ...output, last_live_success_at: null, last_live_failure_at: null };
+  assert.equal(liveDeliveryLabel(measured).state, 'UNKNOWN');
+  assert.equal(liveDeliveryLabel({ ...measured, live_pending: 2 }).state, 'QUEUED');
+  assert.equal(liveDeliveryLabel({ ...measured, last_live_failure_at: later }).state, 'FAILED');
+  const recovered = { ...measured, last_live_failure_at: now, last_live_success_at: later };
+  assert.equal(liveDeliveryLabel(recovered).label, 'HTTP accepted');
+  assert.equal(liveDeliveryLabel({ ...recovered, kind: 'mqtt', qos: 0 }).label, 'Best effort');
+  assert.equal(liveDeliveryLabel({ ...recovered, kind: 'mqtt', qos: 1 }).label, 'Broker acknowledged');
 });

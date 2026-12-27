@@ -103,7 +103,7 @@ async def test_published_standalone_model_transfers_only_exact_field_and_current
                 VALUES(:outbound,:edge_tenant,'EDGE_TO_CENTER',:center,:tenant,'CENTER','Center','https://fixture.invalid',
                        'fixture',:credential,'ACTIVE')""",credential=uuid4())
             spec={"version":2,"root":{"type":"object","children":[{"key":key,"type":"field","id":key,
-                  "value_type":"number","mode":"rule","expr":"1"} for key in ("public","private")]}}
+                  "value_type":"number","mode":"rule","expr":"1","unit":"Wh/unit"} for key in ("public","private")]}}
             await sql("""INSERT INTO output_groups(id,tenant_id,key,display_name,topic_template,projection_policy_json,
                 version,status,kind,emit_policy_json,created_at,updated_at,spec_json,sample_ms,state,description)
                 VALUES(:model,:edge_tenant,'m','Shared Model','','{}',1,'ACTIVE','STATE','{}',now(),now(),
@@ -120,6 +120,7 @@ async def test_published_standalone_model_transfers_only_exact_field_and_current
             source={"origin_id":str(p["model"]),"status":"ACTIVE","revision":1,"fields":[{"path":"public"},{"path":"private"}]}
             await mark_model_fields(session,p["edge_tenant"],p["edge"],p["outbound"],rev,[source],[],[])
             assert str(fid)==source["fields"][0]["field_id"] and "external_export" not in source["fields"][1]
+            assert source["fields"][0]["unit"] == "Wh/unit"
             private_id=(await sql("SELECT field_id FROM integration_model_fields WHERE model_id=:model AND field_path='private'")).scalar_one()
             assert source["fields"][1]["field_id"] == str(private_id)
             from factorix.application.replication.model_export import declarations
@@ -201,6 +202,9 @@ async def test_published_standalone_model_transfers_only_exact_field_and_current
             from factorix.application.data_sources import source_page, preview_readings
             operator_rows=(await source_page(session,p["tenant"],p["center"],node_label="Center",model=p["mapped"]))["items"]
             assert {r["field_path"] for r in operator_rows}=={"public","private"}
+            assert {r["unit"] for r in operator_rows} == {"Wh/unit"}
+            from factorix.application.replication.adapters import _extract_model_leaves
+            assert {leaf["unit"] for leaf in _extract_model_leaves({"fields_json": source["fields"]})} == {"Wh/unit"}
             readings=await preview_readings(session,p["tenant"],operator_rows,installation=p["center"])
             by_path={r["field_path"]:readings[r["point_id"]] for r in operator_rows}
             assert by_path["public"]["value"]==0 and by_path["public"]["evaluation_id"]==p["evaluation"]
@@ -212,6 +216,8 @@ async def test_published_standalone_model_transfers_only_exact_field_and_current
                                                        revalidate=AsyncMock(return_value=app)))
             candidates=await reader.grant_candidates(kind="model_field")
             assert len(candidates)==1 and candidates[0]["point_id"]!=str(fid)
+            shared = await reader.schema(object(), str(p["mapped"]))
+            assert [(f.field_path, f.unit) for f in shared.fields] == [("public", "Wh/unit")]
             result=await reader.latest(object(),str(p["mapped"]))
             assert result and result.status=="VALID" and result.data=={"public":0}
             assert result.evaluation_id==str(p["evaluation"])

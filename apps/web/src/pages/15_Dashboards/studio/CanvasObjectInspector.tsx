@@ -199,7 +199,7 @@ export const CanvasObjectInspector: React.FC<{
               const errorDetail = sourceErrorDetail(resolved?.error);
               const mirror = Boolean(resolved?.read_only || resolved?.provenance);
               return (
-                <div key={b.id} className="text-[11px] bg-slate-50 px-2 py-1 rounded border border-[#E3EAF3] space-y-1">
+                <div key={b.id} data-studio-binding={b.id} role="group" aria-label={bindingTitle(b)} tabIndex={-1} className="text-[11px] bg-slate-50 px-2 py-1 rounded border border-[#E3EAF3] space-y-1 focus:ring-2 focus:ring-blue-500">
                   <div className="flex items-start justify-between gap-1">
                     <div className="min-w-0 flex items-start gap-1.5">
                       {canConfigureReadouts && (

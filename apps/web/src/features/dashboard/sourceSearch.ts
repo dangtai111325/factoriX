@@ -53,3 +53,23 @@ export function batchCandidates(items: SourceItem[], used: Set<string> | undefin
   }
   return [...distinct.values()];
 }
+
+/** Resolve a checked shared selection against the complete Dashboard catalog, independently of the visible tab. */
+export function dashboardSelection(
+  selection: { kind: 'signal' | 'model_field'; point_id: string; model_id: string | null; field_path: string | null }[],
+  catalog: ReadonlyMap<string, SourceItem>, accepts: (item: SourceItem) => boolean, used?: Set<string>,
+): SourceItem[] {
+  if (!selection.length) throw new Error('Select at least one source.');
+  const seen = new Set(used);
+  return selection.map(source => {
+    const token = source.kind === 'signal' ? source.point_id : 'mod:' + source.model_id + ':' + source.field_path;
+    const item = catalog.get(token);
+    if (!item || !item.source || item.kind !== source.kind || item.source.kind !== source.kind) {
+      throw new Error('This source is unavailable in Dashboards. Reload the catalog and try again.');
+    }
+    if (!accepts(item)) throw new Error('Choose a data type accepted by this widget.');
+    if (seen.has(token)) throw new Error('This source is already selected. Choose a different source.');
+    seen.add(token);
+    return item;
+  });
+}

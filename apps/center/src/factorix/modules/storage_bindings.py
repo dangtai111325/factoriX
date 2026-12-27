@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.replication.read_access import replica_grants
 from factorix.modules.common import fetch_all, fetch_one, utcnow
+from factorix.modules.model_field_units import strict_units
 
 logger = logging.getLogger(__name__)
 
@@ -522,7 +523,7 @@ class StorageBindingService:
             machine = context["resource"]
             field_items = []
             mapped = mapping_signals(r.get("spec_json"))
-            for leaf in model_leaf_fields(r.get("spec_json")):
+            for leaf in model_leaf_fields(r.get("spec_json"), include_generated=True):
                 f_path = leaf["path"]
                 found, last_value = extract_field(body, f_path) if body is not None else (False, None)
                 inferred, type_source = infer_value_type(
@@ -552,7 +553,7 @@ class StorageBindingService:
                     "suggested_column": suggest_value_column(inferred, TEMPLATE_VALUE_COLUMNS) if inferred else None,
                     "field_mode": leaf["mode"],
                     "is_timestamp": leaf["is_timestamp"],
-                    "unit": None,
+                    "unit": leaf.get("unit"),
                     "status": "ACTIVE",
                     "quality": m_qual,
                     "freshness": m_fresh,
@@ -733,11 +734,18 @@ def normalize_field_path(path: Any) -> str:
     return _path_text(split_field_path(str(path or "")))
 
 
-def model_leaf_fields(spec_raw: Any) -> list[dict[str, Any]]:
+def _declared_unit(node: dict[str, Any]) -> dict[str, str]:
+    # Retain explicit field metadata. A dashboard's display unit cannot define a model unit.
+    unit = node.get("unit")
+    return {"unit": unit} if isinstance(unit, str) and unit.strip() else {}
+
+
+def model_leaf_fields(spec_raw: Any, *, include_generated: bool = False) -> list[dict[str, Any]]:
     """Every field leaf of a Data Model v2 spec (objects/arrays are containers, never bindable)."""
     from factorix.domain.body import iter_fields
 
     spec = _spec_dict(spec_raw)
+    units = strict_units(spec)
     out: list[dict[str, Any]] = []
     if isinstance(spec.get("root"), dict):
         for parts, node in iter_fields(spec):
@@ -750,17 +758,29 @@ def model_leaf_fields(spec_raw: Any) -> list[dict[str, Any]]:
                 "value_type": vtype,
                 "data_type": _VALUE_TYPE_TO_DATA_TYPE.get(vtype, "auto"),
                 "mode": str(node.get("mode") or ""),
+                **_declared_unit(node),
                 "is_timestamp": vtype == "timestamp" or (len(parts) == 1 and key in _TIMESTAMP_KEYS),
             })
-        return out
-    for f in spec.get("fields") or []:  # legacy flat spec
-        if isinstance(f, dict):
-            path = normalize_field_path(f.get("key") or f.get("path") or f.get("name") or "")
-            if path:
-                vtype = str(f.get("value_type") or f.get("type") or "auto")
-                out.append({"path": path, "key": path.split("/")[-1], "value_type": vtype,
-                            "data_type": _VALUE_TYPE_TO_DATA_TYPE.get(vtype, vtype), "mode": "",
-                            "is_timestamp": path in _TIMESTAMP_KEYS})
+    else:
+        for f in spec.get("fields") or []:  # legacy flat spec
+            if isinstance(f, dict):
+                path = normalize_field_path(f.get("key") or f.get("path") or f.get("name") or "")
+                if path:
+                    vtype = str(f.get("value_type") or f.get("type") or "auto")
+                    out.append({"path": path, "key": path.split("/")[-1], "value_type": vtype,
+                                "data_type": _VALUE_TYPE_TO_DATA_TYPE.get(vtype, vtype), "mode": "",
+                                "is_timestamp": path in _TIMESTAMP_KEYS, **_declared_unit(f)})
+    if units:
+        for leaf in out:
+            if leaf["path"] in units:
+                leaf["unit"] = units[leaf["path"]]
+        # Only local readers opt in. A filtered export or replica must never gain fields.
+        if include_generated:
+            present = {leaf["path"] for leaf in out}
+            for path, unit in units.items():
+                if path not in present:
+                    out.append({"path": path, "key": path, "value_type": "float", "data_type": "float64",
+                                "mode": "calculated", "is_timestamp": False, "unit": unit})
     return out
 
 

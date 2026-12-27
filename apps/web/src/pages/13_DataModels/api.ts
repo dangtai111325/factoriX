@@ -1,8 +1,10 @@
 // Typed wrappers over the shared api client for /api/v1/data-models (Data Model v2).
 // Contract: scratchpad dm2_api.md (backend). Normalisers stay tolerant so small shape drifts do not
 // break the screens.
+import type { ResourceOption } from '../../utils/resourceIdentity';
 import { api, ApiError } from '../../api/client';
 import { normalizeStrictSpec } from './spec';
+import { inspectOutput } from './previewOutput';
 import type {
   ApiContainerNode,
   ApiSpec,
@@ -235,7 +237,7 @@ export const initialModelQuery: ModelQuery = { q: '', machine: '', state: '', pa
 export async function getModelPage(query: ModelQuery, signal?: AbortSignal) {
   const params = new URLSearchParams({ q: query.q, state: query.state, machine: query.machine,
     offset: String(query.page * MODEL_PAGE_SIZE), limit: String(MODEL_PAGE_SIZE) });
-  const data = await api<{items: Raw[]; offset: number; total: number; matched: number; running: number; machines: string[]}>(
+  const data = await api<{items: Raw[]; offset: number; total: number; matched: number; running: number; machines: string[]; machine_options?: ResourceOption[]}>(
     BASE + '?' + params, { signal });
   return { ...data, items: data.items.map(normListItem) };
 }
@@ -265,7 +267,7 @@ export async function createModel(body: ModelWrite & { state?: ModelState }, sig
   return normDetail(await api<Raw>(BASE, { method: 'POST', body: JSON.stringify(body), signal }));
 }
 
-export async function updateModel(id: string, version: number, body: ModelWrite, signal?: AbortSignal): Promise<ModelDetail> {
+export async function updateModel(id: string, version: number, body: ModelWrite & { resume_on_save?: boolean }, signal?: AbortSignal): Promise<ModelDetail> {
   return normDetail(await api<Raw>(`${BASE}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ ...body, version }), signal }));
 }
 
@@ -277,8 +279,8 @@ export async function deleteModel(id: string, version?: number): Promise<void> {
   await api(`${BASE}/${encodeURIComponent(id)}${version ? `?version=${version}` : ''}`, { method: 'DELETE' });
 }
 
-export async function setRunning(id: string, running: boolean): Promise<ModelDetail | null> {
-  const r = await api<Raw | undefined>(`${BASE}/${encodeURIComponent(id)}/${running ? 'resume' : 'pause'}`, { method: 'POST', body: '{}' });
+export async function setRunning(id: string, running: boolean, version?: number): Promise<ModelDetail | null> {
+  const r = await api<Raw | undefined>(`${BASE}/${encodeURIComponent(id)}/${running ? 'resume' : 'pause'}`, { method: 'POST', body: JSON.stringify({ version }) });
   return r && typeof r === 'object' && r.id ? normDetail(r) : null;
 }
 
@@ -311,18 +313,19 @@ export async function previewSpec(spec: ApiSpec, opts: { sessionId: string; mode
       body: JSON.stringify({ spec, session_id: opts.sessionId, model_id: opts.modelId || undefined }),
       signal,
     })) || {};
+  const body = bodyText(r.body);
   return {
-    body: bodyText(r.body),
+    body,
     errors: normErrors(r.errors),
     sampledAt: strOrNull(r.sampled_at),
-    fields: items(r.fields).map((f) => ({
+    fields: inspectOutput(spec, body, items(r.fields).map((f) => ({
       path: pathText(f.path ?? ''),
       nodeId: strOrNull(f.node_id) ?? undefined,
       value: f.value,
       error: strOrNull(f.error),
       quality: normQuality(f.quality),
       qualityReason: strOrNull(f.quality_reason),
-    })),
+    }))),
     quality: normQualitySummary(r.quality),
   };
 }
@@ -361,6 +364,7 @@ function normOutcome(r: Raw): DuplicateOutcome {
     targetId: strOrNull(r.target_resource_id),
     createdId: strOrNull(r.id),
     createdName: str(r.name),
+    fingerprint: str(r.plan_fingerprint) || undefined,
     replaced: num(r.replaced),
     unmatched,
     unmatchedFields: r.unmatched_fields !== undefined ? num(r.unmatched_fields) : unmatched.reduce((n, u) => n + u.count, 0),
@@ -369,10 +373,12 @@ function normOutcome(r: Raw): DuplicateOutcome {
 }
 
 /** Plain copy with a new name ("Duplicate…"). */
-export async function duplicateModel(id: string, name: string): Promise<DuplicateOutcome> {
-  const r = (await api<Raw>(`${BASE}/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify({ name }) })) || {};
+export async function duplicateModel(id: string, name: string, version: number): Promise<DuplicateOutcome> {
+  const r = (await api<Raw>(`${BASE}/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify({ name, state: 'PAUSED', source_version: version }) })) || {};
   const list = items(r, 'created');
-  return normOutcome(list[0] || r);
+  const outcome = normOutcome(list[0] || r);
+  if (!outcome.createdId) throw new Error('Copy status unknown. Check the catalog before retrying.');
+  return outcome;
 }
 
 /** One copy per target resource ("Duplicate to machines…"); `dryRun` returns the plan without creating. */
@@ -380,12 +386,16 @@ export async function duplicateToTargets(
   id: string,
   sourceResourceId: string,
   targetIds: string[],
-  opts: { dryRun: boolean; skipUnmatched?: boolean },
+  opts: { dryRun: boolean; skipUnmatched?: boolean; sourceVersion: number;
+    plans?: Record<string, import('./copyPlan').ApprovedCopy>; signal?: AbortSignal },
 ): Promise<DuplicateOutcome[]> {
   const r =
     (await api<Raw>(`${BASE}/${encodeURIComponent(id)}/duplicate`, {
       method: 'POST',
-      body: JSON.stringify({ source_resource_id: sourceResourceId, targets: targetIds, dry_run: opts.dryRun, skip_unmatched: Boolean(opts.skipUnmatched) }),
+      signal: opts.signal,
+      body: JSON.stringify({ source_resource_id: sourceResourceId, targets: targetIds, state: 'PAUSED',
+        dry_run: opts.dryRun, skip_unmatched: Boolean(opts.skipUnmatched),
+        source_version: opts.sourceVersion, expected_plans: opts.plans }),
     })) || {};
   return items(r, 'created').map(normOutcome);
 }

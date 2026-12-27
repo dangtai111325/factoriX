@@ -145,3 +145,13 @@ def test_mqtt_tracks_down_since_and_reconnect_counters() -> None:
     conn._set_down("NETWORK", "MQTT connection lost (Keep alive timeout).")
     assert conn.state == "DOWN" and conn.down_since is not None and conn.disconnects == 1
     assert conn.client._clean_session is False  # persistent session: broker queues QoS 1 while away
+
+
+def test_backoff_saturates_before_exponentiation_and_honors_retry_after() -> None:
+    from factorix_acquisition.jobs import backoff_delay
+
+    assert backoff_delay(1, 0.1) == 0.2
+    assert backoff_delay(2, 0.5) == 1.0
+    for failures in (10, 1024, 1025, 100_000):
+        assert backoff_delay(failures, 0.2) == 10.0
+        assert backoff_delay(failures, 0.2, retry_after=30.0) == 30.0

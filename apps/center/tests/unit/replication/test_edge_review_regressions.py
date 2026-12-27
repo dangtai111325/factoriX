@@ -251,7 +251,7 @@ async def test_r15_partial_coverage_when_window_exceeds_replicated_range(monkeyp
     oiid = uuid4()
 
     async def fake_safe_one(_session: Any, sql: str, _params: Any = None) -> dict[str, Any] | None:
-        if "FROM replica_origin_epochs" in sql:
+        if "replica_origin_epochs" in sql:
             return {"current_epoch": 1}
         if "FROM replica_source_capabilities" in sql:
             return {
@@ -269,7 +269,7 @@ async def test_r15_partial_coverage_when_window_exceeds_replicated_range(monkeyp
         return []
 
     monkeypatch.setattr(adapters, "_safe_one", fake_safe_one)
-    monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(adapters, "_optional_rows", fake_safe_all)
 
     from factorix.modules import history_repository as hrep
     monkeypatch.setattr(hrep, "get_history_provider", lambda: None)

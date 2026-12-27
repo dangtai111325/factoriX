@@ -15,8 +15,8 @@ function activity(event: string, before?: AuditRow['before_json'], after?: Audit
 }
 
 test('insert activity names the new level and its position', () => {
-  assert.equal(activity('RESOURCE_INSERT', { mode: 'wrap_resource' }, { new_resource_name: 'Binh Duong' }).action,
-    'inserted Binh Duong above this resource');
+  assert.equal(activity('RESOURCE_INSERT', { mode: 'wrap_resource' }, { new_resource_name: 'Operations' }).action,
+    'inserted Operations above this resource');
   assert.equal(activity('RESOURCE_INSERT', { mode: 'under_parent' }, { new_resource_name: 'Area A' }).action,
     'inserted Area A under this resource');
   assert.equal(activity('RESOURCE_INSERT').action, 'inserted a hierarchy level at this resource');

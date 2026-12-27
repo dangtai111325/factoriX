@@ -174,7 +174,7 @@ class FakeDb:
     async def fetch_all(self, _s: Any, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
         low = " ".join(sql.lower().split())
         if "from output_groups" in low:
-            return [{"id": MODEL, "display_name": "AA10-01 · State", "kind": "STATE", "version": 3,
+            return [{"id": MODEL, "display_name": "EQ47-01 · State", "kind": "STATE", "version": 3,
                      "spec_json": SPEC, "resource_id": None}]
         if "from storage_bindings" in low:
             return self.bindings
@@ -242,7 +242,7 @@ def fakedb(monkeypatch: pytest.MonkeyPatch) -> FakeDb:
 
 def _sub_spec(**over: Any) -> dict[str, Any]:
     spec = {
-        "database": DB, "stable": "st_machine_state_change", "name": "state_aa10_01_status",
+        "database": DB, "stable": "st_machine_state_change", "name": "state_eq47_01_status",
         "tag_values": [{"name": "machine_ref", "value": "m-uuid"}, {"name": "line_ref", "value": "l-uuid"},
                        {"name": "field_key", "value": "status"}],
         "bindings": [{"source_kind": "model_field", "model_id": str(MODEL), "field_path": "status",
@@ -294,7 +294,7 @@ async def test_publish_subtable_registers_model_field_binding_and_is_idempotent(
     res = await service.publish_draft(FakeSession(), TENANT, draft_id, None)
     assert res["status"] == "APPLIED" and res["verification"]["read_back_ok"] is True
     assert td.sql == [
-        f"CREATE TABLE `{DB}`.`state_aa10_01_status` USING `{DB}`.`st_machine_state_change` "
+        f"CREATE TABLE `{DB}`.`state_eq47_01_status` USING `{DB}`.`st_machine_state_change` "
         "(`machine_ref`, `line_ref`, `field_key`) TAGS ('m-uuid', 'l-uuid', 'status')"
     ]
     binding = next(p for sql, p in fakedb.executed if sql.startswith("insert into storage_bindings"))
@@ -307,7 +307,7 @@ async def test_publish_subtable_registers_model_field_binding_and_is_idempotent(
 
 @pytest.mark.asyncio
 async def test_publish_detects_name_clash_instead_of_if_not_exists(fakedb: FakeDb):
-    service = SR.StorageRevisionService(FakeTd(existing={"state_aa10_01_status"}))
+    service = SR.StorageRevisionService(FakeTd(existing={"state_eq47_01_status"}))
     with pytest.raises(SO.StorageObjectError) as err:
         await service.publish_draft(FakeSession(), TENANT, await _draft(service, _sub_spec()), None)
     assert err.value.code == "NAME_CONFLICT" and err.value.http_status == 409
@@ -320,7 +320,7 @@ async def test_failed_read_back_drops_the_new_object_and_fails_the_operation(fak
     with pytest.raises(SO.StorageObjectError) as err:
         await service.publish_draft(FakeSession(), TENANT, await _draft(service, _sub_spec()), None)
     assert err.value.code == "VERIFICATION_FAILED"
-    assert td.sql[-1] == f"DROP TABLE IF EXISTS `{DB}`.`state_aa10_01_status`"  # R1-05: no orphan
+    assert td.sql[-1] == f"DROP TABLE IF EXISTS `{DB}`.`state_eq47_01_status`"  # R1-05: no orphan
     assert any(sql.startswith("update storage_operations set status = 'failed'") for sql, _ in fakedb.executed)
     assert not any(sql.startswith("insert into storage_bindings") for sql, _ in fakedb.executed)
 
@@ -418,7 +418,7 @@ def test_every_acquisition_writes_each_sample():
 
 
 def test_atomic_event_records_new_events_once_with_all_fields():
-    rows = [{"id": uuid4(), "physical_db": DB, "physical_subtable": "progress_line_aa10_01", "target_column": c,
+    rows = [{"id": uuid4(), "physical_db": DB, "physical_subtable": "progress_line_eq47_01", "target_column": c,
              "model_id": MODEL, "model_field_path": c, "row_assembly_policy": "ATOMIC_EVENT",
              "policy_config_json": {"mode": "ON_NEW_EVENT"}, "parent_name": "st_production_order_progress"}
             for c in ("so", "wo", "qty", "lot_serial")]
@@ -517,7 +517,7 @@ async def test_historian_query_is_complete_or_explicitly_downsampled(monkeypatch
     async def fetch_all(_s, sql, p):
         if "from signal_definitions" in sql.lower():
             return [{"id": sid, "key": "speed_1", "display_name": "speed_1", "unit": "rpm", "data_type": "float64",
-                     "expected_interval_ms": 1000, "resource_id": None, "resource_name": "AA10-01"}]
+                     "expected_interval_ms": 1000, "resource_id": None, "resource_name": "EQ47-01"}]
         return []
 
     async def epoch(_s, _t):
@@ -531,7 +531,7 @@ async def test_historian_query_is_complete_or_explicitly_downsampled(monkeypatch
     series = res["series_list"][0]
     assert series["downsampled"] is downsampled
     assert "points" not in res["series"][str(sid)] and "rows" not in res and "items" not in res  # D1: points once
-    assert series["display_name"] == "AA10-01 · speed_1"
+    assert series["display_name"] == "EQ47-01 · speed_1"
     assert all("value" in p and "values" not in p for p in series["points"])  # P0-3 contract
     # 7 days at a 1 s expected interval: aggregated by TDengine directly — one round trip, no COUNT,
     # total = sum of the bucket counts.
@@ -593,7 +593,7 @@ async def test_operational_history_newest_order_returns_the_end_of_the_window():
 
 def test_model_machine_is_derived_from_rule_references_when_resource_id_is_empty():
     machine, line = str(uuid4()), str(uuid4())
-    resources = {machine: {"id": machine, "parent_id": line, "name": "AA10-01", "code": "AA10-01", "type_key": "machine"},
+    resources = {machine: {"id": machine, "parent_id": line, "name": "EQ47-01", "code": "EQ47-01", "type_key": "machine"},
                  line: {"id": line, "parent_id": None, "name": "Line A1", "code": "A1", "type_key": "line"}}
     spec = {"version": 2, "root": {"type": "object", "children": [
         {"type": "field", "key": "line_name", "mode": "calculated", "expr": f"{{{{res:{machine}}}}}.@line.@name", "value_type": "string"},
@@ -629,7 +629,7 @@ async def test_subtable_plan_can_use_the_parent_spec_before_the_parent_exists(fa
     service.describe = lambda *_a: _empty()  # type: ignore[assignment]
     spec = _sub_spec(parent_stable_spec={"columns": E1_COLUMNS, "tags": TAGS})
     plan = await service.plan_draft(FakeSession(), TENANT, None, custom_spec={"kind": "subtable", "spec": spec})
-    assert plan["ddl"][0].startswith(f"CREATE TABLE `{DB}`.`state_aa10_01_status` USING")
+    assert plan["ddl"][0].startswith(f"CREATE TABLE `{DB}`.`state_eq47_01_status` USING")
     assert plan["bindings"][0]["target_column"] == "value_i64" and not plan["warnings"]
 
 
@@ -743,17 +743,17 @@ def test_saved_view_keeps_the_ui_shape():
     from factorix.modules import historian_views as HV
 
     sid = str(uuid4())
-    spec = {"v": 1, "sources": [sid], "labels": {sid: "AA10-01 · speed_1"}, "mode": "operational", "range": "1h",
+    spec = {"v": 1, "sources": [sid], "labels": {sid: "EQ47-01 · speed_1"}, "mode": "operational", "range": "1h",
             "start": None, "end": None, "compare_offset": "1d", "layout": "stacked", "hidden": [], "tab": "trend"}
     out = HV.normalize_query_spec(spec)
-    assert out["labels"] == {sid: "AA10-01 · speed_1"} and out["layout"] == "stacked" and out["tab"] == "trend"
+    assert out["labels"] == {sid: "EQ47-01 · speed_1"} and out["layout"] == "stacked" and out["tab"] == "trend"
     assert out["v"] == 1 and out["hidden"] == [] and "start" not in out
 
 
 def test_export_item_returns_the_stored_title():
     from factorix.modules import historian_service as HS
 
-    item = HS._export_item({"id": uuid4(), "status": "COMPLETED", "query_json": {"title": "AA10-01 · speed_1 · Last 5m",
+    item = HS._export_item({"id": uuid4(), "status": "COMPLETED", "query_json": {"title": "EQ47-01 · speed_1 · Last 5m",
                                                                                   "_result": {"series": ["a"]}},
                             "created_at": T0}, T0)
-    assert item["title"] == "AA10-01 · speed_1 · Last 5m" and item["series"] == ["a"] and item["download_url"]
+    assert item["title"] == "EQ47-01 · speed_1 · Last 5m" and item["series"] == ["a"] and item["download_url"]

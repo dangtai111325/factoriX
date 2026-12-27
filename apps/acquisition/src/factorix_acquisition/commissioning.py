@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 from dataclasses import asdict
 from uuid import uuid4
 
+from factorix.domain.canonical import _validate_typed_value, normalize_value_type
+from factorix.domain.observation import ObservationError
 from factorix.domain.network import AllowedEndpoint, NetworkPolicyError, assert_allowed
 from factorix_acquisition.aio import bounded
 from factorix_acquisition.connectors import mqtt as mqtt_mod
@@ -25,13 +27,14 @@ from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.connectors.http_pull import HttpPullConnector
 from factorix_acquisition.connectors.modbus import ModbusConnector
 from factorix_acquisition.connectors.mqtt import MqttConnector
-from factorix_acquisition.connectors.opcua import OpcUaConnector
+from factorix_acquisition.connectors.opcua import OpcUaConnector, from_config as opc_from_config
 from factorix_acquisition.connectors.ws import WebSocketConnector
-from factorix_acquisition.driver_registry import read_only_factory
+from factorix_acquisition.driver_registry import CaLookup, read_only_factory, resolve_ca
 from factorix_acquisition.jobs import (
     DEFAULT_MODBUS_MERGE_GAP,
     as_connector_error,
     http_headers,
+    http_read_plan,
     map_mqtt_messages,
     modbus_fields,
     mqtt_qos,
@@ -40,7 +43,7 @@ from factorix_acquisition.jobs import (
     read_modbus,
     read_opc,
 )
-from factorix_acquisition.mapping import Sample, field_address, field_key, project_json
+from factorix_acquisition.mapping import Sample, coerce, field_address, field_key, project_json
 from factorix_acquisition.timeutil import now_iso
 
 logger = logging.getLogger(__name__)
@@ -96,6 +99,33 @@ def overall_status(passed: bool, stages: Stages, diagnostic: str) -> tuple[bool,
     return False, diagnostic or str(failed.get("detail") or "") or "Test failed."
 
 
+def _check_http_approval(job: dict[str, Any], methods: set[str]) -> None:
+    approved = job.get("approved_post_version")
+    if methods - {"GET", "POST"}:
+        raise ConnectorError("CONFIG", "Only GET and explicitly approved read-only POST requests can be tested.")
+    if "POST" in methods or approved is not None:
+        if type(approved) is not int or approved < 1 or approved != job.get("connection_version"):
+            raise ConnectorError("CONFIG", "Reopen this connection and confirm all POST paths are read-only before testing.")
+
+
+def _http_label(method: str, path: str) -> str:
+    # Do not record query values, fragments or embedded credentials.
+    return f"{method} {urlparse(path).path[:150] or '/'}"
+
+
+def _modbus_read_detail(reads: set[tuple[str, int]]) -> str:
+    """Describe acknowledged blocks only, keeping every FC inside the 240-character stage."""
+    details = []
+    for area, function in (("coil", "FC01"), ("discrete", "FC02"), ("holding", "FC03"), ("input", "FC04")):
+        units = sorted(unit for name, unit in reads if name == area)
+        if units:
+            detail = ", ".join(map(str, units[:5]))
+            if len(units) > 5:
+                detail += f" (+{len(units) - 5})"
+            details.append(f"{function} read on unit(s) {detail}")
+    return " | ".join(details)
+
+
 def _key(item: dict[str, Any]) -> str:
     return field_key(item)
 
@@ -110,6 +140,22 @@ def _json_safe(value: Any) -> Any:
         return value
     except (TypeError, ValueError):
         return str(value)
+
+
+def _sql_binding_samples(fields: list[dict[str, Any]], samples: list[Sample]) -> list[Sample]:
+    """Apply the signal conversion and canonical bounds used after a driver read."""
+    by_field = {_key(item): item for item in fields}
+    checked = []
+    for sample in samples:
+        item = by_field[sample.field_id]
+        target = normalize_value_type(str(item.get("data_type") or "float64"))
+        value, quality, reason = coerce(target, sample.value, sample.quality, field_address(item))
+        try:
+            value = _validate_typed_value(target, value)
+        except ObservationError as exc:
+            value, quality, reason = None, "BAD", exc.code
+        checked.append(Sample(sample.field_id, value, quality, sample.source_time, sample.reason or reason, sample.received_time))
+    return checked
 
 
 def _map_stage(stages: Stages, fields: list[dict[str, Any]], samples: list[Sample]) -> tuple[bool, dict[str, Any]]:
@@ -146,10 +192,12 @@ class Commissioner:
         report: ReportFn,
         allowlist_for: Callable[[str, dict[str, Any]], list[AllowedEndpoint]],
         secret: Callable[[str], Awaitable[str]],
+        ca_certificate: CaLookup | None = None,
     ) -> None:
         self.report = report
         self.allowlist_for = allowlist_for
         self.secret = secret
+        self.ca_certificate = ca_certificate
 
     async def run(self, job: dict[str, Any]) -> None:
         command = str(job.get("command_type") or job.get("command") or "COMMISSION").upper()
@@ -165,7 +213,10 @@ class Commissioner:
         config = job.get("config_json") or {}
         ref = job.get("secret_ref")
         credential = await self.secret(str(ref)) if ref else None
-        return read_only_factory(protocol).construct(config, self.allowlist_for(protocol, config), credential)
+        return await read_only_factory(protocol).build(
+            protocol, config, self.allowlist_for(protocol, config), credential,
+            str(job.get("tenant_id") or ""), self.ca_certificate,
+        )
 
     async def _driver_operation(self, job: dict[str, Any], command: str) -> None:
         stage = "PREVIEW" if command == "QUERY_PREVIEW" else "BROWSE"
@@ -197,15 +248,16 @@ class Commissioner:
         except Exception:
             stages.set(stage, "FAILED", "The connector could not complete the operation.")
             body = {"status": "FAILED", "stages": stages.items, "error_code": "INTERNAL", "diagnostic": "The connector could not complete the operation."}
-        await self._report(str(job["id"]), body)
+        await self._report(job, body)
 
-    async def _report(self, job_id: str, body: dict[str, Any]) -> None:
-        await self.report(job_id, body)
+    async def _report(self, job: dict[str, Any], body: dict[str, Any]) -> None:
+        if "_claimed_at" in job:
+            body["_claimed_at"] = job["_claimed_at"]
+        await self.report(str(job["id"]), body)
 
     # ------------------------------------------------------------------ test
 
     async def _test(self, job: dict[str, Any]) -> None:
-        job_id = str(job["id"])
         protocol = str(job.get("protocol") or "")
         mode = str(job.get("mode") or "FULL").upper()
         if mode == "CONNECTIVITY":
@@ -233,7 +285,7 @@ class Commissioner:
         if not passed:
             error_code = error_code or "FAILED"
         await self._report(
-            job_id,
+            job,
             {
                 "status": "PASSED" if passed else "FAILED",
                 "stages": stages.items,
@@ -274,9 +326,18 @@ class Commissioner:
                 return stages.failed is None, {}
             if not fields:
                 raise ConnectorError("FIELD_REQUIRED", "Configure a field before running a full test.")
-            result = await driver.read_batch(fields, timeout_ms=int(config.get("timeout_ms") or 3000), job_source_config=job.get("source_config") or {})
+            source = job.get("source_config") or {}
+            timeout_ms = int(source.get("query_timeout_ms") or config.get("timeout_ms") or 3000)
+            result = await driver.read_batch(fields, timeout_ms=timeout_ms, job_source_config=source)
             samples = [Sample(row.field_id, row.value, row.quality, row.source_time, row.error_code, row.acquired_at) for row in result]
-            stages.set("READ", "PASSED" if any(sample.quality != "BAD" for sample in samples) else "FAILED")
+            if protocol == "sql_database":
+                if not samples:
+                    stages.set("READ", "FAILED", "The Snapshot query returned no row. Check filters and parameters before retrying.")
+                    return False, {}
+                samples = _sql_binding_samples(fields, samples)
+                stages.set("READ", "PASSED", "One Snapshot row read. Check Map fields for conversion results.")
+            else:
+                stages.set("READ", "PASSED" if any(sample.quality != "BAD" for sample in samples) else "FAILED")
             stages.set("SAMPLE", "PASSED" if samples else "FAILED")
             return _map_stage(stages, fields, samples)
         finally:
@@ -308,15 +369,18 @@ class Commissioner:
                 stages.set("READ", "FAILED", "No fields to read. Add at least one register.")
                 return False, {}
             items, bad = modbus_fields(fields, config, key_by=_key)
+            if not items:
+                stages.set("READ", "FAILED", "No valid Modbus address to read.")
+                return False, {}
+            successful_reads: set[tuple[str, int]] = set()
             try:
                 gap = int(config.get("merge_gap_registers", DEFAULT_MODBUS_MERGE_GAP))
-                samples = await read_modbus(connector, items, merge_gap=gap) if items else []
+                samples = await read_modbus(connector, items, merge_gap=gap, successful_reads=successful_reads)
             except ConnectorError as exc:
                 stages.set("READ", "FAILED", str(exc))
                 return False, {}
             samples = bad + samples
-            units = sorted({item.span.unit_id for item in items})
-            stages.set("READ", "PASSED", f"FC03 read on unit(s) {', '.join(map(str, units)) or '-'}")
+            stages.set("READ", "PASSED", _modbus_read_detail(successful_reads))
             good = [s for s in samples if s.quality != "BAD"]
             stages.set("SAMPLE", "PASSED" if good else "FAILED", f"Decoded {len(good)} of {len(fields)} field(s)")
             return _map_stage(stages, fields, samples)
@@ -362,19 +426,8 @@ class Commissioner:
             await connector.close()
 
     async def _opc_connector(self, job: dict[str, Any], config: dict[str, Any], allow: list[AllowedEndpoint]) -> OpcUaConnector:
-        username = str(config.get("username") or "") or None
-        password = None
-        if username and not config.get("anonymous") and job.get("secret_ref"):
-            password = await self.secret(str(job["secret_ref"]))
-        return OpcUaConnector(
-            str(config["endpoint"]),
-            allow,
-            timeout_s=max(int(config.get("timeout_ms") or 4000), 200) / 1000,
-            security_mode=config.get("security_mode"),
-            security_policy=config.get("security_policy"),
-            username=username,
-            password=password,
-        )
+        secret = await self.secret(str(job["secret_ref"])) if job.get("secret_ref") else None
+        return opc_from_config(config, allow, secret)
 
     async def _mqtt_connector(self, job: dict[str, Any], config: dict[str, Any], allow: list[AllowedEndpoint], prefix: str) -> MqttConnector:
         password = None
@@ -390,7 +443,7 @@ class Commissioner:
             keepalive=int(config.get("keepalive") or 60),
             clean_session=True,
             tls=bool(config.get("tls", False)),
-            ca_pem=config.get("ca_pem"),
+            ca_pem=await resolve_ca("mqtt", config, str(job.get("tenant_id") or ""), self.ca_certificate),
             tls_insecure=not bool(config.get("tls_verify", True)),
             protocol_version=str(config.get("protocol_version") or "3.1.1"),
         )
@@ -425,13 +478,19 @@ class Commissioner:
                     topics[topic] = max(topics.get(topic, 0), mqtt_qos(item, config))
             if not topics:
                 for topic in config.get("topics") or ([config["topic_filter"]] if config.get("topic_filter") else []):
-                    topics[str(topic)] = int(config.get("qos") or 1)
+                    topics[str(topic)] = mqtt_qos({}, config)
             if not topics:
                 stages.set("SUBSCRIBE", "FAILED", "No topics configured")
                 return False, {}
             listener = connector.add_listener(topics=list(topics))
             connector.set_topics("test", list(topics.items()))
-            stages.set("SUBSCRIBE", "PASSED", f"Subscribed to {', '.join(list(topics)[:3])}")
+            try:
+                granted = await connector.wait_subscribed(list(topics))
+            except ConnectorError as exc:
+                stages.set("SUBSCRIBE", "FAILED", str(exc))
+                return False, {}
+            filters = ", ".join(f"{topic} QoS {qos}" for topic, qos in list(granted.items())[:3])
+            stages.set("SUBSCRIBE", "PASSED", f"SUBACK accepted {len(granted)} filter(s): {filters}")
             messages: list[mqtt_mod.Message] = []
             seen: set[str] = set()
             deadline = time.monotonic() + SAMPLE_WAIT_S
@@ -462,7 +521,20 @@ class Commissioner:
     async def _probe_http(self, job: dict[str, Any], config: dict[str, Any], fields: list[dict[str, Any]], stages: Stages, mode: str, allow: list[AllowedEndpoint]) -> tuple[bool, dict[str, Any]]:
         base_url = str(config.get("base_url") or config.get("url") or "")
         auth = str(config.get("auth") or "none").lower()
+        paths = http_read_plan(fields, config)
+        if not paths:
+            method = str(config.get("method") or "GET").upper()
+            probe = auth_probe_path(job.get("test_path"), config.get("path")) if method == "GET" else str(job.get("test_path") or config.get("path") or "/")
+            if probe:
+                paths[(method, probe)] = []
+        _check_http_approval(job, {method for method, _ in paths})
+        trace = [{"request": _http_label(method, path), "status": "NOT_TESTED"} for method, path in paths]
+        stage = stages.by_name["READ" if mode != "CONNECTIVITY" else "AUTH"]
+        if trace:
+            stage["http_paths"] = trace[:200]
+            stage["http_path_count"] = len(trace)
         try:
+            headers = await http_headers(config, job.get("secret_ref"), self.secret)
             connector = HttpPullConnector(
                 base_url,
                 allow,
@@ -470,56 +542,68 @@ class Commissioner:
                 query=config.get("query") or None,
                 rate_limit_per_min=config.get("rate_limit_per_min"),
             )
-            headers = await http_headers(config, job.get("secret_ref"), self.secret)
         except (ConnectorError, NetworkPolicyError) as exc:
             stages.set("REACH", "FAILED", str(exc))
             return False, {}
-        paths: dict[str, list[dict[str, Any]]] = {}
-        for item in fields:
-            paths.setdefault(str(field_address(item).get("path") or config.get("path") or "/"), []).append(item)
-        if not paths:
-            probe = auth_probe_path(job.get("test_path"), config.get("path"))
-            if probe:
-                paths[probe] = []
         try:
             if not paths:
                 return await self._http_reach_only(connector, base_url, headers, auth, stages, mode)
             samples: list[Sample] = []
-            documents: dict[str, Any] = {}
-            for index, (path, path_fields) in enumerate(list(paths.items())[:6]):
+            documents: list[Any] = []
+            for index, ((method, path), path_fields) in enumerate(paths.items()):
+                route = trace[index]
+                label = route["request"]
+                pending = len(paths) - index - 1
+                coverage = f"{index + 1}/{len(paths)} attempted, {pending} untested"
                 try:
-                    documents[path] = await connector.get_json(path, headers, max_wait_s=8.0)
+                    route["status"] = "STARTED"
+                    document = await connector.request_json(
+                        method, path, headers, body=config.get("body") if method == "POST" else None, max_wait_s=8.0,
+                    )
+                except asyncio.CancelledError:
+                    route["status"] = "INTERRUPTED"
+                    stages.set(stage["stage"], "FAILED", f"{label} interrupted. {coverage}.")
+                    raise
                 except ConnectorError as exc:
+                    route["status"] = "FAILED"
+                    detail = f"{label}: {exc} ({coverage})"
                     if index == 0:
                         if exc.code in {"NETWORK", "TIMEOUT", "REDIRECT", "RATE_LIMITED"}:
-                            stages.set("REACH", "FAILED", str(exc))
+                            stages.set("REACH", "FAILED", detail)
                             return False, {}
-                        stages.set("REACH", "PASSED", f"Reached {base_url}")
+                        stages.set("REACH", "PASSED", "HTTP endpoint reached")
                         if exc.code == "AUTH":
-                            stages.set("AUTH", "FAILED", f"The source rejected the credential on GET {path}: {exc} Check the {auth_label(auth)}.")
+                            stages.set("AUTH", "FAILED", f"{detail}. Check the {auth_label(auth)}.")
                             return False, {}
                         if auth == "none":
                             stages.set("AUTH", "NOT_APPLICABLE", "No authentication configured")
                         else:
-                            stages.set("AUTH", "SKIPPED", f"Not verified: GET {path} did not answer with data ({exc})")
-                        stages.set("READ", "FAILED", f"GET {path}: {exc}")
+                            stages.set("AUTH", "SKIPPED", f"Not verified: {detail}")
+                        stages.set("READ", "FAILED", detail)
+                        return False, {}
+                    if mode == "CONNECTIVITY":
+                        stages.set("AUTH", "FAILED", detail)
                         return False, {}
                     samples.extend(Sample(_key(f), None, "BAD", None, exc.code) for f in path_fields)
                     continue
+                route["status"] = "PASSED"
+                documents.append(document)
                 if index == 0:
-                    stages.set("REACH", "PASSED", f"Reached {base_url}")
+                    stages.set("REACH", "PASSED", "HTTP endpoint reached")
                     if auth == "none":
                         stages.set("AUTH", "NOT_APPLICABLE", "No authentication configured")
                     else:
-                        stages.set("AUTH", "PASSED", f"Accepted {auth_label(auth)} on GET {path}")
-                    if mode == "CONNECTIVITY":
-                        return True, {}
-                samples.extend(project_json(path_fields, documents[path], now_iso()))
-            stages.set("READ", "PASSED", f"GET {len(documents)} path(s)")
+                        stages.set("AUTH", "PASSED", f"Accepted {auth_label(auth)} on {label}")
+                if mode != "CONNECTIVITY":
+                    samples.extend(project_json(path_fields, document, now_iso()))
+            if mode == "CONNECTIVITY":
+                return True, {}
+            complete = len(documents) == len(paths)
+            stages.set("READ", "PASSED" if complete else "FAILED", f"{len(documents)}/{len(paths)} succeeded. {coverage}.")
             stages.set("SAMPLE", "PASSED" if documents else "FAILED", "JSON body received" if documents else "No JSON body")
             if not fields:
                 stages.set("MAP", "NOT_APPLICABLE", "No fields to map")
-                return bool(documents), {"response": _json_safe(next(iter(documents.values()), None))}
+                return complete, {"response": _json_safe(documents[0])}
             return _map_stage(stages, fields, samples)
         finally:
             await connector.close()
@@ -590,14 +674,13 @@ class Commissioner:
     # ------------------------------------------------------------------ capture
 
     async def _capture(self, job: dict[str, Any]) -> None:
-        job_id = str(job["id"])
         started = time.monotonic()
         try:
             samples, browse = await bounded(self._capture_inner(job), timeout=float(job.get("seconds") or 10) + 15)
         except Exception as exc:  # noqa: BLE001 - reported to the operator
             error = as_connector_error(exc) if not isinstance(exc, asyncio.TimeoutError) else ConnectorError("TIMEOUT", "Capture did not finish in time.")
             await self._report(
-                job_id,
+                job,
                 {
                     "status": "FAILED",
                     "stages": [{"stage": "CAPTURE", "status": "FAILED", "duration_ms": int((time.monotonic() - started) * 1000), "detail": str(error)[:240]}],
@@ -609,7 +692,7 @@ class Commissioner:
             )
             return
         await self._report(
-            job_id,
+            job,
             {
                 "status": "PASSED",
                 "stages": [{"stage": "CAPTURE", "status": "PASSED", "duration_ms": int((time.monotonic() - started) * 1000), "detail": f"{len(samples)} sample group(s)"}],
@@ -640,6 +723,8 @@ class Commissioner:
             finally:
                 await connector.close()
         if protocol == "http":
+            method = str(config.get("method") or "GET").upper()
+            _check_http_approval(job, {method})
             connector = HttpPullConnector(
                 str(config.get("base_url") or config.get("url") or ""),
                 allow,
@@ -650,14 +735,16 @@ class Commissioner:
             try:
                 headers = await http_headers(config, job.get("secret_ref"), self.secret)
                 path = str(job.get("path") or config.get("path") or "/")
-                document, text = await connector.request_json_text("GET", path, headers, max_wait_s=8.0)
+                document, text = await connector.request_json_text(
+                    method, path, headers, body=config.get("body") if method == "POST" else None, max_wait_s=8.0,
+                )
             finally:
                 await connector.close()
             return group_samples([(path, document, now_iso(), text)]), []
         if protocol == "websocket":
             connector = await self._ws_connector(job, config, allow)
             try:
-                frames = await ws_mod.capture(connector, min(seconds, 10.0), max(1, min(max_messages, 20)))
+                frames = await ws_mod.capture(connector, seconds, max(1, min(max_messages, 20)))
             finally:
                 await connector.close()
             channel = urlparse(connector.url).path or "/"

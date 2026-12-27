@@ -16,15 +16,15 @@ function subtableData(overrides: Partial<SubtableWizardData> = {}): SubtableWiza
     stable_id: 'fx_t_x.st_direct',
     stable_name: 'st_direct',
     database_name: 'fx_t_x',
-    physical_name: 'tph_direct',
-    display_name: 'Direct tph',
+    physical_name: 'rate_direct',
+    display_name: 'Direct rate',
     description: '',
     tag_values: [{ tag_name: 'machine_ref', value: 'm-1' }],
     bindings: [{
       column_name: 'value_f64',
       source_kind: 'signal',
       source_id: `sig:${SIGNAL_ID}`,
-      source_path: 'outlet_tph',
+      source_path: 'output_rate',
       model_id: null,
       field_path: null,
       signal_id: SIGNAL_ID,
@@ -82,7 +82,7 @@ test('periodic interval survives server draft save and reopen', () => {
   const fromSpec = wizardDataFromSpec('subtable', {
     database: 'fx_t_x',
     stable: 'st_direct',
-    physical_name: 'tph_direct',
+    physical_name: 'rate_direct',
     bindings: [{
       source_kind: 'signal',
       source_id: `sig:${SIGNAL_ID}`,

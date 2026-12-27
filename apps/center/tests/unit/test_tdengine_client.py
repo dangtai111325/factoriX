@@ -354,7 +354,7 @@ def test_managed_timestamps_are_utc_and_independent_of_database_precision():
 
     timestamp = datetime(2026, 12, 21, 23, 43, 15, 123456, tzinfo=timezone(timedelta(hours=7)))
     row = SubtableWriteItem(
-        "row", "analog_samples", "mill", (), ("ts", "source_timestamp", "value", "reason"),
+        "row", "analog_samples", "asset", (), ("ts", "source_timestamp", "value", "reason"),
         (timestamp, timestamp, 3.5, None), ("timestamp", "timestamp", "float64", "string"),
         use_iso_timestamps=True,
     )

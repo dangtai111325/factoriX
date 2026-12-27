@@ -68,6 +68,13 @@ def _freshness_summary(sample: dict) -> dict:
     }
 
 
+def _coverage(scope: str, returned: int, total: object, *, limited: bool = False) -> dict:
+    # Counts can be absent on older health snapshots. Do not turn unknown into zero.
+    known = type(total) is int and total >= returned
+    return {"scope": scope, "returned": returned, "total": total if known else None,
+            "truncated": limited or (known and returned < total)}
+
+
 def _bundle(health: dict, request_id: UUID) -> dict:
     """Rebuild a narrow export. Unknown fields and arbitrary strings never pass through."""
     host, traffic = health["host"], health["integration"]
@@ -81,6 +88,13 @@ def _bundle(health: dict, request_id: UUID) -> dict:
             "channel": row["channel"], "category": row["category"], "anonymous": row["anonymous"] is True,
             **_numbers(row, ("succeeded", "failed", "retries", "bytes_sent", "observed_minutes", "p95_upper_ms")),
         })
+    coverage = {
+        "connections": _coverage("tenant_unarchived", len(health["connections"]["items"]),
+                                 health["connections"].get("total"), limited=health["connections"].get("truncated") is True),
+        "peers": _coverage("tenant_linked", len(health["peers"]), health.get("peer_total")),
+        "outputs": _coverage("tenant_installation", min(len(traffic["outputs"]), 200), len(traffic["outputs"])),
+        "channels": _coverage("window_supported_categories", len(channels), len(traffic["channels"])),
+    }
     protocol = health["protocol"]
     if not isinstance(protocol, list) or len(protocol) != 2 or any(type(v) is not int for v in protocol):
         protocol = None
@@ -129,7 +143,8 @@ def _bundle(health: dict, request_id: UUID) -> dict:
         "local_open_sockets": _numbers(traffic, ("local_open_sockets",))["local_open_sockets"],
         "outputs": [{"state": _state(row), **_numbers(row, ("pending", "failed", "oldest_pending_at", "last_success_at"))}
                     for row in traffic["outputs"][:200]],
-        "outputs_truncated": len(traffic["outputs"]) > 200,
+        "outputs_truncated": coverage["outputs"]["truncated"],
+        "coverage": coverage,
     }
 
 

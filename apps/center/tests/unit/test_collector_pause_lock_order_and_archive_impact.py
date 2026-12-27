@@ -92,7 +92,7 @@ def test_idle_connections_do_not_degrade_collection_status() -> None:
 
 
 def test_sibling_name_key_is_trimmed_and_case_insensitive() -> None:
-    assert resources.sibling_name_key("  Assembly - AA10-01 ") == resources.sibling_name_key("assembly - aa10-01")
+    assert resources.sibling_name_key("  Workcell - EQ47-01 ") == resources.sibling_name_key("workcell - eq47-01")
     assert resources.sibling_name_key("Line 1") != resources.sibling_name_key("Line 2")
 
 
@@ -101,7 +101,7 @@ async def test_duplicate_sibling_name_is_409_duplicate_name() -> None:
     fetch = AsyncMock(return_value={"id": uuid4(), "code": "L1"})
     with patch.object(resources, "fetch_one", fetch):
         with pytest.raises(AppError) as err:
-            await resources.assert_unique_sibling_name(AsyncMock(), TENANT, parent, " Line A ", parent_name="ASSY")
+            await resources.assert_unique_sibling_name(AsyncMock(), TENANT, parent, " Line A ", parent_name="WORK")
     assert err.value.status == 409 and err.value.code == "DUPLICATE_NAME"
     params = fetch.call_args.args[2]
     assert params["name_key"] == "line a" and params["parent_id"] == parent and params["exclude_id"] is None
@@ -147,7 +147,7 @@ def _archive_patches(models: list[dict[str, Any]]):
 
 
 async def test_archive_with_models_is_blocked_unless_archive_models() -> None:
-    models = [{"id": "m1", "display_name": "AA10-06 Energy", "status": "PUBLISHED"}]
+    models = [{"id": "m1", "display_name": "EQ47-06 Energy", "status": "PUBLISHED"}]
     resource, _sig, patches = _archive_patches(models)
     for p in patches:
         p.start()
@@ -166,7 +166,7 @@ async def test_archive_with_models_is_blocked_unless_archive_models() -> None:
 
 
 async def test_archive_impact_lists_children_signals_and_models() -> None:
-    models = [{"id": "m1", "display_name": "AA10-06 Energy", "status": "PUBLISHED"}]
+    models = [{"id": "m1", "display_name": "EQ47-06 Energy", "status": "PUBLISHED"}]
     resource, sig, patches = _archive_patches(models)
     for p in patches:
         p.start()

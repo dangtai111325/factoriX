@@ -14,7 +14,7 @@ import { ReportBuilder, ScopeEditor } from './ReportBuilder';
 import { issueLabel, stateLabels } from './reportLabels';
 import { ReportSchedules } from './ReportSchedules';
 import { downloadReport, generateReport, reportError, reportUrl, reportWrite, useReportAccess } from './reportApi';
-import { displayUtc, scopeIsNarrower, templateLabels } from './reportModel';
+import { displayUtc, missingWindow, timeCoverage, scopeIsNarrower, templateLabels } from './reportModel';
 import { PageControls, RangeInputs, RangeText, useReportPage } from './reportUi';
 import type { ReportInfo, ReportRun, ReportTemplate, Scope, TimeRange } from './reportTypes';
 
@@ -120,11 +120,12 @@ function Runs({ info }: { info: ReportInfo }) {
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [refresh, setRefresh] = useState(0);
-  const [selected, setSelected] = useState<ReportRun | null>(null);
+  const [selection, setSelected] = useState<ReportRun | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const { page, loading, error: loadError } = useReportPage<ReportRun>(reportUrl('/runs', { state, q: query.trim(), limit: '50', cursor: cursors[cursors.length - 1] }), refresh);
+  const selected = page?.items.find(item => item.id === selection?.id) ?? selection;
   useEffect(() => {
     if (!page?.items.some(r => r.state === 'QUEUED' || r.state === 'GENERATING')) return;
     const timer = window.setInterval(() => setRefresh(n => n + 1), 5000);
@@ -134,7 +135,7 @@ function Runs({ info }: { info: ReportInfo }) {
     setBusy(true); setError('');
     try {
       const result = await reportWrite<ReportRun>('/runs/' + encodeURIComponent(run.id) + '/' + kind, {});
-      setSelected(result); setNotice(kind === 'cancel' ? 'Cancellation requested.' : 'New report version queued.'); setRefresh(n => n + 1);
+      setSelected(result); setNotice(kind === 'cancel' ? 'Cancellation requested.' : 'New run queued from this template revision.'); setRefresh(n => n + 1);
     } catch (err) { setError(reportError(err)); } finally { setBusy(false); }
   }
   async function download(run: ReportRun, format: 'pdf' | 'csv') {
@@ -150,20 +151,37 @@ function Runs({ info }: { info: ReportInfo }) {
       {(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}{notice && <InlineNotice tone="success">{notice}</InlineNotice>}
       {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}{page && !page.items.length && <p className="py-5 text-center text-fx-muted">No generated reports match.</p>}
       {selected && <div className="space-y-2 rounded-card border border-fx-border p-3">
-        <div className="flex justify-between"><strong>{selected.template_name} · v{selected.version}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
+        <div className="flex justify-between"><strong>{selected.template_name} · Run {selected.version} · {stateLabels[selected.state]}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
         <p className="break-all text-xs text-fx-muted"><span className="font-mono">{selected.id}</span> · template revision {selected.template_revision}</p><RangeText range={selected.range} />
-        {selected.coverage && <p>Coverage · {selected.coverage.valid_sources}/{selected.coverage.required_sources} sources · {selected.coverage.time_fraction === null ? 'Time coverage unknown' : Math.round(selected.coverage.time_fraction * 100) + '%'}</p>}
-        {selected.issues.map((issue, i) => <p key={i}>{issueLabel(issue.code)} · {issue.message}</p>)}
+        {selected.coverage && <p>Valid sources · {selected.coverage.valid_sources}/{selected.coverage.required_sources}
+          {' · '}Time covered · {timeCoverage(selected.coverage.time_fraction)}
+          {selected.coverage.longest_gap_ms != null && ' · Longest common gap ' + selected.coverage.longest_gap_ms + ' ms'}
+        </p>}
+        {selected.state === 'PARTIAL' && <InlineNotice tone="warning">
+          {selected.coverage && selected.coverage.valid_sources === selected.coverage.required_sources
+            ? 'All listed sources contributed. Some periods or calculations are incomplete.'
+            : 'Some sources, periods or calculations are incomplete.'}
+          {!selected.issues.some(issue => missingWindow(issue.gap_from, issue.gap_to)) &&
+            ' This run does not identify exact missing time ranges.'}
+        </InlineNotice>}
+        {selected.issues.map((issue, i) => {
+          const gap = missingWindow(issue.gap_from, issue.gap_to);
+          return <div key={i} className="break-words rounded-control bg-slate-50 px-3 py-2">
+            <strong>{issue.source_label || issueLabel(issue.code)}</strong> · {issue.message}
+            {gap && <p className="tabular-nums">Longest missing interval (UTC) · {gap}</p>}
+            {issue.source_id && <p className="break-all text-xs text-fx-muted">Source · {issue.source_id}</p>}
+          </div>;
+        })}
         {selected.previous_run_id && <p className="break-all">Previous run · {selected.previous_run_id}</p>}
         {selected.artifacts.map(a => <p key={a.format} className="break-all text-xs text-fx-muted">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 <span className="font-mono">{a.sha256}</span></p>)}
       </div>}
       <DataTable<ReportRun> label="Generated reports" rows={page?.items ?? []} rowKey={run => run.id} minWidth={760}
           columns={[
-            { key: 'title', label: 'Report', className: 'max-w-sm [overflow-wrap:anywhere]', render: run => <><strong className="font-semibold text-fx-ink">{run.template_name}</strong><p className="text-xs text-fx-muted">v{run.version} · {displayUtc(run.created_at)}</p></> },
+            { key: 'title', label: 'Report', className: 'max-w-sm [overflow-wrap:anywhere]', render: run => <><strong className="font-semibold text-fx-ink">{run.template_name}</strong><p className="text-xs text-fx-muted">Run {run.version} · Template revision {run.template_revision} · {displayUtc(run.created_at)}</p></> },
             { key: 'range', label: 'Range', className: 'whitespace-nowrap text-xs tabular-nums', render: run => <RangeText range={run.range} /> },
             { key: 'state', label: 'State', render: run => <Badge variant={run.state === 'FAILED' ? 'error' : run.state === 'PARTIAL' ? 'warning' : run.state === 'COMPLETED' ? 'good' : 'neutral'}>{stateLabels[run.state]}</Badge> },
             { key: 'actions', label: 'Actions', render: run => <div className="flex flex-wrap gap-1">
-            <Button size="sm" variant="outline" onClick={() => setSelected(run)}>Details</Button>
+            <Button size="sm" variant="outline" aria-expanded={selected?.id === run.id} onClick={() => setSelected(selected?.id === run.id ? null : run)}>Details</Button>
             {run.can_download && info.capabilities.includes('reports.download') && run.artifacts.filter(a => a.available).map(a =>
               <Button key={a.format} size="sm" variant="outline" icon={<Download size={14} />} onClick={() => void download(run, a.format)}>{a.format.toUpperCase()}</Button>)}
             {run.can_cancel && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(run, 'cancel')}>Cancel</Button>}

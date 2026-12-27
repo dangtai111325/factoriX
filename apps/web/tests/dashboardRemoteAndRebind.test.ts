@@ -6,7 +6,7 @@ import { ApiError } from '../src/api/client';
 import { sourceKey } from '../src/features/dashboard/document';
 import { dashboardWriteUnconfirmed } from '../src/features/dashboard/api';
 import { summarizeFreshness } from '../src/features/dashboard/runtime/freshness';
-import { capabilityBadge } from '../src/features/dashboard/sources';
+import { capabilityBadge, issueSourceLabel } from '../src/features/dashboard/sources';
 import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
 import { seriesLegendCaptions, seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
 import { LATEST_POLICY_NOTE, isLatestOnlySeries, provenanceSummary } from '../src/pages/historian/historianModel';
@@ -44,9 +44,9 @@ test('series legend label includes Factory / Machine / Signal / unit and Edge or
     binding: { id: 'b1', source: { kind: 'signal', signal_id: 's1' }, label: null, color: null, unit: null, scale: 1, offset: 0 },
     role: null,
     resolved: {
-      source: { kind: 'signal', signal_id: 's1' }, ok: true, kind: 'signal', token: 's1', key: 'spindle_speed',
+      source: { kind: 'signal', signal_id: 's1' }, ok: true, kind: 'signal', token: 's1', key: 'measured_speed',
       label: 'Spindle speed', unit: 'rpm',
-      resource: { id: 'm1', name: 'Machine A', code: 'MA', path: ['Plant 1', 'Line 1'] },
+      resource: { id: 'm1', name: 'Main unit', code: 'MA', path: ['Production', 'Assembly'] },
     },
     error: null,
     label: 'Spindle speed',
@@ -56,21 +56,21 @@ test('series legend label includes Factory / Machine / Signal / unit and Edge or
     latest: null,
     history: null,
   };
-  assert.equal(seriesLegendLabel(local), 'Plant 1 / Line 1 / Machine A / spindle_speed / rpm');
+  assert.equal(seriesLegendLabel(local), 'Production / Assembly / Main unit / measured_speed / rpm');
 
   const mirrored: SeriesData = {
     ...local,
     readOnly: true,
-    provenance: { owner_kind: 'EDGE_MIRROR', origin_label: 'Plant A Edge', link_status: 'ONLINE', effective_mode: 'LATEST', read_only: true },
+    provenance: { owner_kind: 'EDGE_MIRROR', origin_label: 'Remote node', link_status: 'ONLINE', effective_mode: 'LATEST', read_only: true },
   };
-  assert.match(seriesLegendLabel(mirrored), /^Edge: Plant A Edge \/ Plant 1 \/ Line 1 \/ Machine A \/ spindle_speed \/ rpm$/);
+  assert.match(seriesLegendLabel(mirrored), /^Edge: Remote node \/ Production \/ Assembly \/ Main unit \/ measured_speed \/ rpm$/);
 
   const alias = { ...mirrored, binding: { ...local.binding!, label: 'Speed' } };
-  const remote = { ...alias, provenance: { ...mirrored.provenance!, origin_label: 'Edge 02' } };
-  assert.deepEqual(seriesLegendCaptions([alias, remote]), ['Edge Plant A Edge · Speed · rpm', 'Edge 02 · Speed · rpm']);
+  const remote = { ...alias, provenance: { ...mirrored.provenance!, origin_label: 'Edge Beta' } };
+  assert.deepEqual(seriesLegendCaptions([alias, remote]), ['Edge Remote node · Speed · rpm', 'Edge Beta · Speed · rpm']);
   assert.deepEqual(seriesLegendCaptions([local]), [seriesLegendLabel(local)]);
   assert.deepEqual(seriesLegendCaptions([alias, alias]), seriesLegendLabels([alias, alias]));
-  assert.match(seriesLegendLabel(remote), /Plant 1 .*Machine A .*spindle_speed/);
+  assert.match(seriesLegendLabel(remote), /Production .*Main unit .*measured_speed/);
 
   const duplicate = seriesLegendLabels([local, { ...local }]);
   assert.equal(duplicate[0], duplicate[1].replace(/ \(2\)$/, ''));
@@ -81,7 +81,7 @@ test('matchRebindCandidates offers explicit old → new candidates without mutat
   const source = { kind: 'signal' as const, signal_id: 'old-signal' };
   const items = [
     item({ token: 'sig-2', kind: 'signal', key: 'speed', signal_id: 'sig-2', resource_id: 'm2' }),
-    item({ token: 'sig-1', kind: 'signal', key: 'speed', signal_id: 'sig-1', resource_id: 'm1', read_only: true, origin_label: 'Edge A' }),
+    item({ token: 'sig-1', kind: 'signal', key: 'speed', signal_id: 'sig-1', resource_id: 'm1', read_only: true, origin_label: 'Edge Local' }),
     item({ token: 'sig-3', kind: 'signal', key: 'other', signal_id: 'sig-3', resource_id: 'm1' }),
   ];
   const cands = matchRebindCandidates(source, items, { oldKey: 'speed', resourceId: 'm1', currentToken: 'old-signal' });
@@ -89,7 +89,7 @@ test('matchRebindCandidates offers explicit old → new candidates without mutat
   assert.equal(cands[0].confidence, 'high');
   assert.equal(cands[0].matchReason, 'same_signal_key_same_resource');
   assert.equal(cands[0].readOnly, true);
-  assert.equal(cands[0].originLabel, 'Edge A');
+  assert.equal(cands[0].originLabel, 'Edge Local');
   assert.deepEqual(cands[0].source, { kind: 'signal', signal_id: 'sig-1' });
   assert.equal(cands[1].confidence, 'medium');
   assert.deepEqual(source, { kind: 'signal', signal_id: 'old-signal' });
@@ -123,7 +123,7 @@ test('diagnoseBindings reports missing binding origin / lifecycle / source ID an
       source_kind: 'signal',
       source_id: 'old-id',
       origin_kind: 'EDGE_MIRROR',
-      origin_label: 'Plant A Edge',
+      origin_label: 'Remote node',
       origin_installation_id: 'oiid-1',
       lifecycle_status: 'ARCHIVED',
       link_status: 'OFFLINE',
@@ -153,14 +153,14 @@ test('diagnoseBindings reports missing binding origin / lifecycle / source ID an
   assert.equal(d.status, 'missing');
   assert.equal(d.code, 'ARCHIVED');
   assert.equal(d.originKind, 'EDGE_MIRROR');
-  assert.equal(d.originLabel, 'Plant A Edge');
+  assert.equal(d.originLabel, 'Remote node');
   assert.equal(d.lifecycleStatus, 'ARCHIVED');
   assert.equal(d.sourceId, 'old-id');
   assert.equal(d.candidates[0].token, 'new-id');
   assert.ok(d.hint && /Edge/i.test(d.hint));
 
   const detail = sourceErrorDetail(resolved.error);
-  assert.ok(detail.some((l) => l.includes('Edge mirror') && l.includes('Plant A Edge')));
+  assert.ok(detail.some((l) => l.includes('Edge mirror') && l.includes('Remote node')));
   assert.ok(detail.some((l) => l.includes('Lifecycle: ARCHIVED')));
   assert.ok(detail.some((l) => l.includes('Source ID: old-id')));
 
@@ -184,7 +184,7 @@ test('historian LATEST policy helpers explain snapshot-only replication', () => 
   assert.match(LATEST_POLICY_NOTE, /never counted as stored history/i);
   const s = {
     provenance: {
-      owner_kind: 'EDGE_MIRROR', origin_label: 'Plant A Edge', link_status: 'ONLINE',
+      owner_kind: 'EDGE_MIRROR', origin_label: 'Remote node', link_status: 'ONLINE',
       effective_mode: 'LATEST', read_only: true,
     },
     readOnly: true,
@@ -192,9 +192,9 @@ test('historian LATEST policy helpers explain snapshot-only replication', () => 
   };
   assert.equal(isLatestOnlySeries(s), true);
   const summary = provenanceSummary(s);
-  const edge = provenanceSummary({ ...s, provenance: { ...s.provenance, origin_label: 'Edge 02' } });
-  assert.equal(edge?.split(' · ')[0], 'Edge 02');
-  assert.ok(summary && summary.includes('Plant A Edge'));
+  const edge = provenanceSummary({ ...s, provenance: { ...s.provenance, origin_label: 'Edge Beta' } });
+  assert.equal(edge?.split(' · ')[0], 'Edge Beta');
+  assert.ok(summary && summary.includes('Remote node'));
   assert.match(summary || '', /LATEST/);
   assert.match(summary || '', /history not replicated/i);
   assert.match(summary || '', /read-only mirror/i);
@@ -255,4 +255,19 @@ test('published and re-bound model fields with the same path retain independent 
   const replacement = { ...legacy, point_id: 'served-two', field_id: 'origin-two' };
   assert.equal(new Set([legacy, first, replacement].map(sourceKey)).size, 3);
   assert.equal(sourceKey({ ...first }), sourceKey(first));
+});
+
+test('Studio warnings identify the field, origin and position within each widget', () => {
+  const items = ['Edge Alpha', 'Edge Beta'].map((origin_label, i) => item({
+    token: 'mod:m' + i + ':load', kind: 'model_field', key: 'load', field_path: 'load', model_id: 'm' + i, origin_label,
+  }));
+  const bindings = items.map((source, i) => ({
+    id: 'b' + i, label: 'Output', source: source.source!, unit: null, color: null, scale: 1, offset: 0,
+  }));
+  const catalog = { byToken: new Map(items.map((s) => [s.token, s])), resourcesById: new Map() };
+  assert.match(issueSourceLabel(bindings, 'b0', catalog), /Source 1 · Edge Alpha · Output · load/);
+  assert.match(issueSourceLabel(bindings, 'b1', catalog), /Source 2 · Edge Beta · Output · load/);
+  assert.match(issueSourceLabel([bindings[1]], 'b1', catalog), /Source 1 · Edge Beta/);
+  assert.equal(issueSourceLabel(bindings, 'b1', { ...catalog, byToken: new Map() }), 'Source 2 · Output · load');
+  assert.equal(issueSourceLabel(bindings, 'unknown', catalog), 'Source unknown');
 });

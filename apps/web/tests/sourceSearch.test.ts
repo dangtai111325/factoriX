@@ -18,11 +18,11 @@ test('only exact references contribute labels in a draft', () => {
 });
 
 test('aliases, usage, origin and quality are matched on one source at a time', () => {
-  const resource = { name: 'KF-301', path: ['Bình Dương', 'Zone'] } as SourceResource;
-  const item = { token: 's1', unit: 'bar', quality: 'GOOD', origin_label: 'Factory 1' } as SourceItem;
-  const words = normalizeSearch('Binh Duong KF-301 Bar good Ap Suat').split(' ');
+  const resource = { name: 'PT-642', path: ['Khu đóng gói', 'Zone'] } as SourceResource;
+  const item = { token: 's1', unit: 'bar', quality: 'GOOD', origin_label: 'Site West' } as SourceItem;
+  const words = normalizeSearch('Khu dong goi PT-642 Bar good Ap Suat').split(' ');
   assert.ok(matchesSource(item, resource, words, usage));
-  assert.equal(matchesSource({ ...item, token: 's2', origin_label: 'Factory 2' }, resource, words, usage), false);
+  assert.equal(matchesSource({ ...item, token: 's2', origin_label: 'Site East' }, resource, words, usage), false);
   assert.equal(matchesSource(item, resource, ['bad'], usage), false);
   assert.equal(matchesSource({ ...item, unit: null }, resource, ['bar'], usage), false);
 });

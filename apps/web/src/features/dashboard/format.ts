@@ -2,6 +2,7 @@
  * Pure presentation helpers shared by the runtime and every widget renderer.
  * No I/O, no React. Semantics follow the Dashboard Studio contract (docs/README.md, Part III §4).
  */
+import { displayNumber, displayTimestamp } from '../../lib/displayFormat';
 import type { DataState, HistoryPoint, LatestValue, Mapping, Threshold } from './types';
 
 export function isNumber(v: unknown): v is number {
@@ -51,11 +52,11 @@ export function formatNumber(v: number, decimals?: number | null, compact = fals
     if (hit) {
       const scaled = v / hit.v;
       const d = decimals ?? (Math.abs(scaled) >= 100 ? 0 : 1);
-      return `${scaled.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })}${hit.s}`;
+      return `${displayNumber(scaled, { minimumFractionDigits: d, maximumFractionDigits: d })}${hit.s}`;
     }
   }
   const d = decimals ?? autoDecimals(v);
-  return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  return displayNumber(v, { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
 /** Display text of any value. `null`/`undefined` → nullText (never "0"). */
@@ -188,28 +189,47 @@ export function stateColor(state: DataState, t: { good: string; warning: string;
 
 export type ValueMode = 'latest' | 'min' | 'max' | 'avg' | 'sum' | 'count' | 'delta' | 'first';
 
-/** Reduction over history points; numbers only (count counts every point with a value). */
-export function reduce(points: HistoryPoint[], mode: ValueMode): number | null {
-  if (mode === 'count') return points.filter((p) => p.v !== null && p.v !== undefined).length;
-  const nums = points.map((p) => p.v).filter(isNumber);
-  if (!nums.length) return null;
-  switch (mode) {
-    case 'min':
-      return Math.min(...nums);
-    case 'max':
-      return Math.max(...nums);
-    case 'avg':
-      return nums.reduce((a, b) => a + b, 0) / nums.length;
-    case 'sum':
-      return nums.reduce((a, b) => a + b, 0);
-    case 'first':
-      return nums[0];
-    case 'delta':
-      return nums[nums.length - 1] - nums[0];
-    case 'latest':
-    default:
-      return nums[nums.length - 1];
+/** Transform the envelope and endpoints with the same binding as the plotted mean. */
+export function scaleHistoryPoint(p: HistoryPoint, scale: number, offset: number): HistoryPoint {
+  const convert = (n: number | null) => toNumber(applyTransform(n, scale, offset));
+  const bucket = p.bucket;
+  return {
+    t: p.t, v: applyTransform(p.v, scale, offset), q: p.q,
+    bucket: bucket && {
+      ...bucket, first: convert(bucket.first), last: convert(bucket.last),
+      min: convert(scale < 0 ? bucket.max : bucket.min), max: convert(scale < 0 ? bucket.min : bucket.max),
+    },
+  };
+}
+
+/** An aggregate with missing metadata must not silently substitute its average for an endpoint. */
+export function numericSummary(points: HistoryPoint[]) {
+  let count = 0;
+  let sum = 0;
+  let min: number | null = Infinity;
+  let max: number | null = -Infinity;
+  let first: number | null = null;
+  let last: number | null = null;
+  for (const { v, bucket } of points) {
+    if (!isNumber(v)) continue;
+    if (!count) first = bucket ? bucket.first : v;
+    last = bucket ? bucket.last : v;
+    const lo = bucket ? bucket.min : v;
+    const hi = bucket ? bucket.max : v;
+    min = lo === null || min === null ? null : Math.min(min, lo);
+    max = hi === null || max === null ? null : Math.max(max, hi);
+    const n = bucket?.count ?? 1;
+    count += n;
+    sum += v * n;
   }
+  return { count, sum: count ? sum : null, min: count ? min : null, max: count ? max : null,
+    avg: count ? sum / count : null, first, last, delta: last !== null && first !== null ? last - first : null };
+}
+
+export function reduce(points: HistoryPoint[], mode: ValueMode): number | null {
+  if (mode === 'count') return points.reduce((n, p) => n + (p.v == null ? 0 : p.bucket?.count ?? 1), 0);
+  const summary = numericSummary(points);
+  return mode === 'latest' ? summary.last : summary[mode];
 }
 
 export const VALUE_MODE_LABEL: Record<ValueMode, string> = {
@@ -224,17 +244,9 @@ export const VALUE_MODE_LABEL: Record<ValueMode, string> = {
 };
 
 export function formatTime(ms: number | null | undefined, withSeconds = true): string {
-  if (!ms) return '—';
-  const d = new Date(ms);
-  return d.toLocaleString('en-GB', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: withSeconds ? '2-digit' : undefined,
-    hour12: false,
-  });
+  if (!isNumber(ms)) return '—';
+  const time = displayTimestamp(ms, false);
+  return withSeconds ? time : time.slice(0, 16);
 }
 
 export function formatAge(ms: number | null | undefined, now = Date.now()): string {

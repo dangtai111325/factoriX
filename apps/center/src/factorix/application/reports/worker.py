@@ -226,6 +226,20 @@ async def process(pool):
     return True
 
 
+async def _expire_artifacts(session):
+    # The managed role may delete expired artifacts but cannot update immutable
+    # content. FOR UPDATE would require UPDATE even on an empty table. DELETE
+    # takes its own row locks. Bound waits and recheck expiry on the target.
+    await execute(session, "SET LOCAL lock_timeout = '250ms'", {})
+    await execute(
+        session,
+        """DELETE FROM report_artifacts WHERE expires_at<=now() AND (tenant_id,run_id,format) IN
+        (SELECT tenant_id,run_id,format FROM report_artifacts WHERE expires_at<=now()
+            ORDER BY expires_at,tenant_id,run_id,format LIMIT 16)""",
+        {},
+    )
+
+
 async def run_reports():
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-render")
     loop = asyncio.get_running_loop()
@@ -235,17 +249,17 @@ async def run_reports():
             try:
                 async with session_factory().begin() as session:
                     await run_due(session, datetime.now(UTC))
-                    if loop.time() >= next_cleanup:
-                        await execute(
-                            session,
-                            """DELETE FROM report_artifacts WHERE (tenant_id,run_id,format) IN
-                            (SELECT tenant_id,run_id,format FROM report_artifacts WHERE expires_at<=now()
-                                ORDER BY expires_at LIMIT 16 FOR UPDATE SKIP LOCKED)""",
-                            {},
-                        )
-                        next_cleanup = loop.time() + 60
             except (SQLAlchemyError, AppError, ValueError) as exc:
                 logger.warning("Report schedule deferred (%s)", type(exc).__name__)
+            # Retention failure must neither undo a scheduled run nor spin on
+            # every idle poll. The background leader owns the periodic sweep.
+            if loop.time() >= next_cleanup:
+                next_cleanup = loop.time() + 60
+                try:
+                    async with session_factory().begin() as session:
+                        await _expire_artifacts(session)
+                except SQLAlchemyError as exc:
+                    logger.warning("Report artifact cleanup deferred (%s)", type(exc).__name__)
             try:
                 busy = await process(pool)
             except SQLAlchemyError as exc:

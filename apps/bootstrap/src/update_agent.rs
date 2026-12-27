@@ -1,4 +1,6 @@
 //! Per-installation updater. The web application never gets access to Docker.
+mod heartbeat;
+mod refresh_journal;
 pub mod maintenance;
 use crate::{apply_update, docker::Docker, lifecycle, registry::{self, Installation, Registry}, release_channel::{self, Channel}};
 use anyhow::{ensure, Context, Result};
@@ -147,6 +149,20 @@ fn save_check(root: &Path, status: &mut Value, target: &Value) -> Result<()> {
     save(root, status, "available")
 }
 
+fn with_progress<T>(
+    client: &Client, installation: &Installation, key: &hmac::Key, status: &Value,
+    work: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    heartbeat::while_busy(
+        || {
+            // Send the same operation id and last progress timestamp with a fresh
+            // authenticated poll. Only the main loop can dispatch new commands.
+            let _ = poll(client, installation, key, status);
+        },
+        work,
+    )
+}
+
 fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operation,status:&mut Value) -> Result<()> {
     let id=i.plan.id;
     let root=r.instance(id);
@@ -164,8 +180,9 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
     match op {
         Operation::Check{..}=>{
             progress(status,"checking")?;
-            let d=Docker::local()?;
-            let target=release_channel::check_verified_update(&d,r,id,channel,base)?;
+            let target = with_progress(client, i, key, status, || {
+                release_channel::check_verified_update(&Docker::local()?, r, id, channel, base)
+            })?;
             save_check(&root,status,&target)
         }
         Operation::Apply{release_id,plan_id,confirm_downtime,..}=>{
@@ -173,13 +190,16 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
             status["target_version"]=previous["target_version"].clone();
             ensure!(fs2::available_space(&root)? >= 512 * 1024 * 1024, "Insufficient free space for update state");
             progress(status,"downloading")?;
-            let d=Docker::local()?;
-            let target=release_channel::stage_verified_update_app(&d,r,id,channel,base,&plan_id,&release_id)?;
+            let (d, target) = with_progress(client, i, key, status, || {
+                let d = Docker::local()?;
+                let target = release_channel::stage_verified_update_app(&d,r,id,channel,base,&plan_id,&release_id)?;
+                Ok((d, target))
+            })?;
             progress(status,"verifying")?;
             ensure!(target["release_version"]==status["target_version"],"Target changed during download");
             ensure!(fs2::available_space(&root)? >= 128 * 1024 * 1024, "Insufficient free space to journal the update");
             progress(status,"applying")?;
-            let outcome=apply_update::apply(&d,r,id,&target)?;
+            let outcome = with_progress(client, i, key, status, || apply_update::apply(&d,r,id,&target))?;
             let active=identity(r,id)?;
             status["current_version"]=active["current_version"].clone();
             status["current_commit"]=active["current_commit"].clone();
@@ -261,24 +281,41 @@ pub fn run(id:Uuid) -> Result<()> {
     let client=Client::builder().no_proxy().redirect(Policy::none()).timeout(Duration::from_secs(4)).build()?;
     let mut status=json!({"current_version":i.release_version,"current_commit":"unknown","phase":"idle"});
     let mut startup=true;
+    let mut check_maintenance=true;
     let mut next_enrollment=Instant::now();
     while root.join(ENABLED).is_file() {
         if startup {
             let Ok(d)=Docker::local() else {thread::sleep(Duration::from_secs(3));continue};
             status = recover_status(&d, &r, id)?;
+            if check_maintenance {
+                refresh_journal::startup(&root, id, registration["sha256"].as_str().unwrap_or_default(), || {
+                    let mut checking = status.clone();
+                    checking["phase"] = json!("checking");
+                    checking["updated_at"] = json!(Timestamp::now().to_string());
+                    // Connectivity only. A returned operation is still pending and
+                    // may only be dispatched by the regular loop after commit.
+                    poll(&client, &i, &key, &checking).map(|_| ())
+                })?;
+                check_maintenance = false;
+            }
             startup=false;
         }
+        let reported = status.clone();
         let response = poll(&client,&i,&key,&status);
         if matches!(response, Ok(None)) && status["phase"]=="idle" && Instant::now()>=next_enrollment
             && !release_channel::verified_update_baseline_path(&r,id).try_exists()? {
             // Install can precede publication. An absent pointer is not permission to apply.
             next_enrollment=Instant::now()+Duration::from_secs(300);
             let (ch,base)=channel()?;
-            if let Ok(d)=Docker::local() {
-                if let Ok(target) = release_channel::check_verified_update(&d,&r,id,ch,base) {
-                    save_check(&root,&mut status,&target)?;
-                }
+            let mut enrolling = status.clone();
+            enrolling["phase"] = json!("checking");
+            enrolling["updated_at"] = json!(Timestamp::now().to_string());
+            if let Ok(target) = with_progress(&client, &i, &key, &enrolling, || {
+                release_channel::check_verified_update(&Docker::local()?, &r, id, ch, base)
+            }) {
+                save_check(&root, &mut status, &target)?;
             }
+            continue;
         }
         if let Ok(Some(op))=response {
             if let Err(err)=execute(&client,&i,&r,&key,op,&mut status) {
@@ -307,7 +344,11 @@ pub fn run(id:Uuid) -> Result<()> {
                 save(&root,&mut status,if manual {"manual_recovery_required"}else if rollback {"rolled_back"}else{"failed"})?;
             }
         }
-        thread::sleep(Duration::from_secs(2));
+        // Report transitions immediately. Unchanged status needs fewer durable
+        // nonce writes, while remaining well inside the 30 second online window.
+        if status == reported {
+            heartbeat::idle_wait(&root.join(ENABLED));
+        }
     }
     Ok(())
 }
@@ -379,7 +420,23 @@ mod agent_handles {
     }
 }
 
+fn agent_running(registry: &Registry, id: Uuid) -> Result<bool> {
+    match registry.lock(&agent_lock(id)) {
+        Ok(_) => Ok(false),
+        Err(error) if error.chain().filter_map(|e| e.downcast_ref::<std::io::Error>())
+            .any(|e| e.raw_os_error() == fs2::lock_contended_error().raw_os_error()) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn register(root:&Path,i:&Installation) -> Result<()> {
+    if let Some(tx) = refresh_journal::read(root, i.plan.id)? {
+        tx.verify_selected(root)?;
+    }
+    start_agent(root, i)
+}
+
+fn start_agent(root:&Path,i:&Installation) -> Result<()> {
     if !configured()? || !root.join(IPC_KEY).is_file() || !apply_update::agent_manifest(root, i)?.capabilities.ota {
         return Ok(());
     }
@@ -401,7 +458,7 @@ pub fn register(root:&Path,i:&Installation) -> Result<()> {
         ensure!(hash==crate::verification::hash(&path)?,"Agent copy failed verification");
     }
     let registry=Registry::open()?;
-    if marker.is_file() && registry.lock(&agent_lock(id)).is_err() {return Ok(())}
+    if marker.is_file() && agent_running(&registry, id)? {return Ok(())}
     registry::write_json(&marker,&json!({"instance":id}))?;
     let mut command=Command::new(&path);
     command.arg("agent").arg("--instance").arg(id.to_string())
@@ -417,7 +474,7 @@ pub fn register(root:&Path,i:&Installation) -> Result<()> {
     let start=Instant::now();
     loop {
         ensure!(child.try_wait()?.is_none(), "Update Agent exited during startup; retry Start in Manager");
-        if registry.lock(&agent_lock(id)).is_err() {break}
+        if agent_running(&registry, id)? {break}
         ensure!(start.elapsed()<Duration::from_secs(12), "Update Agent startup timeout");
         thread::sleep(Duration::from_millis(80));
     }
@@ -426,6 +483,11 @@ pub fn register(root:&Path,i:&Installation) -> Result<()> {
 }
 
 pub fn unregister(id:Uuid,root:&Path,delete_data:bool) -> Result<()> {
+    maintenance::ensure_settled(root, id)?;
+    stop_agent(id, root, delete_data)
+}
+
+fn stop_agent(id:Uuid,root:&Path,delete_data:bool) -> Result<()> {
     let r=Registry::open()?;
     ensure!(r.instance(id)==root,"Wrong managed directory");
     let marker=root.join(ENABLED);
@@ -448,6 +510,7 @@ pub fn unregister(id:Uuid,root:&Path,delete_data:bool) -> Result<()> {
             ensure!(info["instance"]==id.to_string() && info["sha256"]==crate::verification::hash(&path)?,"Unrecognized Agent; preserving file");
             fs::remove_file(path)?;
         }
+        refresh_journal::remove(root, id)?;
         release_channel::remove_update_state(root)?;
         for name in [STATE,"update.log","update-registration.json"] {
             let p=root.join(name);
@@ -460,6 +523,21 @@ pub fn unregister(id:Uuid,root:&Path,delete_data:bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_lock_contention_is_distinct_from_a_filesystem_error() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Registry { root: dir.path().to_path_buf() };
+        let id = Uuid::new_v4();
+        assert!(agent_running(&registry, id).is_err());
+        fs::create_dir(dir.path().join("locks"))?;
+        assert!(!agent_running(&registry, id)?);
+        let guard = registry.lock(&agent_lock(id))?;
+        assert!(agent_running(&registry, id)?);
+        drop(guard);
+        assert!(!agent_running(&registry, id)?);
+        Ok(())
+    }
+
     #[test]
     fn recovered_outcomes_are_terminal_and_do_not_replay_the_operation() {
         for (outcome, phase) in [

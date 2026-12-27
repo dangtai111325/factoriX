@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules.common import fetch_all, fetch_one
@@ -15,41 +13,7 @@ from factorix.platform.errors import AppError
 from factorix.platform.security import encrypt_secret
 from factorix.platform.settings import get_settings
 
-from .transport import MAX_BODY
-
-
-class AlarmEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    type: Literal["alarm.transition"]
-    event_id: UUID
-    origin_id: UUID
-    origin_epoch: int = Field(ge=1, strict=True)
-    rule_id: UUID
-    rule_revision: int = Field(ge=1, strict=True)
-    incident_id: UUID
-    sequence: int = Field(ge=1, strict=True)
-    transition: Literal["ACTIVATE", "ACK", "CLEAR", "ADMIN_CLOSE"]
-    occurred_at: AwareDatetime
-    severity: Literal["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
-    quality: str = Field(max_length=32)
-    source_kind: Literal["signal", "model_field", "connection", "edge", "system"]
-    source_id: UUID
-    value: bool | int | float | str | None
-
-
-class ReportEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    event: Literal["report.completed", "report.partial"]
-    run_id: UUID
-    template_id: UUID
-    status: Literal["COMPLETED", "PARTIAL"]
-    version: int = Field(ge=1, strict=True)
-
-    @model_validator(mode="after")
-    def status_matches(self):
-        if self.event != "report." + self.status.lower():
-            raise ValueError("Report notification does not match its status.")
-        return self
+from .wire_v1 import MAX_BODY, AlarmEvent, ReportEvent
 
 
 def _unavailable() -> AppError:

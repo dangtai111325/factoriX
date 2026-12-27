@@ -44,3 +44,5 @@ Reading stored history: latest values, range queries, events, saved views and CS
 - Hard limits are in the code, not the docs: at most 20 series per query, 1500 points by default with a 5000 cap, and a 366-day maximum window. A request outside them is rejected rather than silently truncated.
 - Series are read concurrently but bounded to four at a time.
 - A long range is aggregated into interval buckets; a short one returns raw points with a cursor. The shape of the response differs, so check which mode you got.
+
+Read [runtime compatibility](../../../docs/industrial-runtime.md) before changing summary units or timestamp pagination. Contrast raw endpoints with bucket means, include missing or unusable samples in coverage accounting and verify export limits.

@@ -224,7 +224,32 @@ async def test_config_revision_monotonic_across_restart(tmp_path: Path) -> None:
     assert int(cold["revision"]) >= up2.revision
 
 
-def test_post_jobs_bumps_the_job_config_revision() -> None:
+@pytest.mark.asyncio
+async def test_post_jobs_bumps_the_job_config_revision(monkeypatch: pytest.MonkeyPatch) -> None:
     """CT-07 fixed: ``POST /api/v1/jobs`` on an existing job bumps ``acquisition_jobs.config_revision``."""
-    src = (Path(__file__).resolve().parents[2] / "src" / "factorix" / "transport" / "http" / "routers" / "connections.py").read_text(encoding="utf-8")
-    assert "interval_ms = :interval_ms, config_revision = config_revision + 1 WHERE id = :id" in src
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from factorix.application.collector import collection_jobs
+    from factorix.transport.http.routers.connections import JobIn, create_or_get_job
+
+    tenant, actor, connection, job = (uuid4() for _ in range(4))
+    session = AsyncMock()
+    updates = AsyncMock()
+    notify = AsyncMock()
+    monkeypatch.setattr(collection_jobs, "fetch_one", AsyncMock(side_effect=[
+        {"id": connection, "protocol": "modbus_tcp", "status": "ACTIVE"}, {"id": job},
+    ]))
+    monkeypatch.setattr(collection_jobs, "execute", updates)
+    monkeypatch.setattr(collection_jobs, "notify_config_changed", notify)
+    result = await create_or_get_job(
+        JobIn(connection_id=str(connection), interval_ms=2000),
+        principal={"tenant_id": tenant, "admin_id": actor}, session=session, _cap={"can_collect_ot": True},
+    )
+    assert result["id"] == str(job)
+    updates.assert_awaited_once()
+    _, sql, params = updates.await_args.args
+    assert "UPDATE acquisition_jobs" in sql and "config_revision = config_revision + 1" in sql
+    assert "interval_ms = :interval_ms" in sql and "WHERE id = :id" in sql
+    assert params["id"] == job and params["interval_ms"] == 2000
+    notify.assert_awaited_once_with(session, tenant)

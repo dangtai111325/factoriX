@@ -18,18 +18,18 @@ const SIG_B_POWER = '66666666-6666-4666-8666-666666666666';
 
 const STRICT: StrictSpec = {
   mode: 'multi_edge_summary',
-  production_unit: 't/h',
+  production_unit: 'units/h',
   power_unit: 'kW',
-  specific_energy_unit: 'kWh/t',
+  specific_energy_unit: 'kWh/unit',
   factories: [
     {
-      key: 'factory_01',
+      key: 'source_alpha',
       origin_installation_id: ORIGIN_A,
       production_rate_signal_id: SIG_A_RATE,
       power_signal_id: SIG_A_POWER,
     },
     {
-      key: 'factory_02',
+      key: 'source_beta',
       origin_installation_id: ORIGIN_B,
       production_rate_signal_id: SIG_B_RATE,
       power_signal_id: SIG_B_POWER,

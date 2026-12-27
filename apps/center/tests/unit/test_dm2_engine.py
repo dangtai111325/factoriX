@@ -76,6 +76,11 @@ class World:
             self.latest_queries += 1
             return {i: self.latest.get(i) for i in ids}, {}
 
+        async def lock_current(_s: Any, rows: list[dict[str, Any]]) -> set[str]:
+            return {str(row["group_id"]) for row in rows for model in self.models
+                    if model["state"] == "RUNNING" and model["version"] == row["model_revision"]
+                    and model["id"] == str(row["group_id"]) and model["tenant_id"] == row["tenant_id"]}
+
         async def write_samples(_s: Any, rows: list[dict[str, Any]]) -> None:
             self.writes.append(rows)
 
@@ -96,6 +101,7 @@ class World:
         monkeypatch.setattr(E, "load_model_rows", load_model_rows)
         monkeypatch.setattr(E, "load_catalog", load_catalog)
         monkeypatch.setattr(E, "load_samples", load_samples)
+        monkeypatch.setattr(E, "_lock_current_evaluations", lock_current)
         monkeypatch.setattr(E, "write_samples", write_samples)
         monkeypatch.setattr(E, "prune_snapshots", prune)
         monkeypatch.setattr(E, "fetch_value_at", fetch_value_at)
@@ -328,3 +334,46 @@ def test_due_and_next_delay() -> None:
     assert engine.due(T0 + timedelta(seconds=4)) == [] and engine.next_delay(T0) == E.MAX_SLEEP_S
     assert engine.next_delay(T0 + timedelta(milliseconds=4700)) == pytest.approx(0.3)
     assert E.clamp_sample_ms(10) == E.MIN_SAMPLE_MS and E.clamp_sample_ms(10**9) == E.MAX_SAMPLE_MS and E.clamp_sample_ms("x") == 1000
+
+
+async def test_discard_changed_definition_before_any_sample_or_stream(world, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from factorix.application.replication import capture
+
+    changed = world.add(stored(rule("x", "1")))
+    paused = world.add(stored(rule("y", "2")))
+    good = world.add(stored(rule("z", "3")))
+    world.engine.apply_rows(world.models)
+    world.models[0]["version"] += 1
+    world.models[1]["state"] = "PAUSED"
+    send = AsyncMock()
+    record = AsyncMock()
+    monkeypatch.setattr(capture, "capture_model_samples_safely", send)
+    monkeypatch.setattr(E.storage_model_recorder, "has_targets", lambda *args: True)
+    monkeypatch.setattr(E.storage_model_recorder, "capture_safely", record)
+    session = FakeSession([])
+    assert await world.engine.process(session, world.engine.due(T0), T0) == 1
+    assert [str(row["group_id"]) for row in world.writes[0]] == [good]
+    assert [str(row["group_id"]) for row in send.await_args.args[1]] == [good]
+    assert [r.model_id for r in record.await_args.args[2]] == [good]
+    events = json.dumps(session.info["fx_events"])
+    assert good in events and changed not in events and paused not in events
+    assert set(world.engine.models) == {good} and world.engine._reload_at == 0
+
+
+async def test_catalog_invalidation_during_reload_does_not_cache_stale_definitions(world, monkeypatch):
+    world.add(stored(rule("x", "1")))
+    original = E.load_model_rows
+
+    async def read_then_invalidate(session):
+        stale = await original(session)
+        world.engine.invalidate()
+        return stale
+
+    monkeypatch.setattr(E, "load_model_rows", read_then_invalidate)
+    assert await world.engine.cycle() == E.MIN_SLEEP_S
+    assert not world.writes
+    monkeypatch.setattr(E, "load_model_rows", original)
+    await world.engine.cycle()
+    assert len(world.writes) == 1

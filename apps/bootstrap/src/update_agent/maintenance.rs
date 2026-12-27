@@ -1,16 +1,15 @@
 //! Operator-only maintenance from the active signed installer. Web update requests
 //! must never replace host executables or select a package path.
-use super::{binary, channel, register, unregister, ENABLED, IPC_KEY, STATE};
+use super::{channel, refresh_journal, ENABLED, IPC_KEY, STATE};
 use crate::{
     docker::Docker,
-    registry::{self, Registry},
+    registry::{self, Installation, Registry},
     release_channel,
     verification::Package,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::path::Path;
 use uuid::Uuid;
 
 fn idle(root: &Path) -> Result<()> {
@@ -34,71 +33,96 @@ fn verify_target(target: &Value, version: &str, commit: &str, fingerprint: &str)
     Ok(())
 }
 
-fn write_agent(root: &Path, id: Uuid, bytes: &[u8]) -> Result<()> {
-    let path = binary(root);
-    registry::write(&path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+struct Managed<'a> {
+    root: &'a Path,
+    installation: &'a Installation,
+    registry: &'a Registry,
+}
+
+impl refresh_journal::Host for Managed<'_> {
+    fn stop(&self) -> Result<()> {
+        super::stop_agent(self.installation.plan.id, self.root, false)
     }
-    let sha = format!("{:x}", Sha256::digest(bytes));
-    ensure!(crate::verification::hash(&path)? == sha, "Agent copy failed verification");
-    registry::write_json(&root.join("update-registration.json"), &json!({"instance":id, "sha256":sha}))
+
+    fn start(&self) -> Result<()> {
+        super::start_agent(self.root, self.installation)
+    }
+
+    fn running(&self) -> Result<bool> {
+        super::agent_running(self.registry, self.installation.plan.id)
+    }
+}
+
+pub fn ensure_settled(root: &Path, id: Uuid) -> Result<()> {
+    ensure!(
+        !refresh_journal::read(root, id)?.is_some_and(|tx| tx.pending()),
+        "Agent maintenance interrupted. Reopen Manager before continuing."
+    );
+    Ok(())
+}
+
+pub fn status(root: &Path, id: Uuid) -> Option<&'static str> {
+    match refresh_journal::read(root, id) {
+        Ok(tx) => tx.map(|state| state.status()),
+        Err(_) => Some("Cannot verify Agent maintenance. Inspect this installation."),
+    }
+}
+
+fn check_instance(root: &Path, installation: &Installation) -> Result<()> {
+    ensure!(
+        super::configured()? && super::apply_update::agent_manifest(root, installation)?.capabilities.ota,
+        "Not an OTA installation"
+    );
+    registry::no_links(&root.join(IPC_KEY))?;
+    super::key(root)?;
+    ensure!(!root.join(registry::UPDATE_JOURNAL_FILE).try_exists()?, "Resolve the outstanding app update first");
+    Ok(())
+}
+
+/// Invoked on Manager open, including when power failed after marker removal.
+pub fn resume(r: &Registry, id: Uuid) -> Result<()> {
+    let root = r.instance(id);
+    if !root.join(ENABLED).is_file() && !refresh_journal::read(&root, id)?.is_some_and(|tx| tx.pending()) {
+        return Ok(());
+    }
+    let _maintenance = r.lock(&format!("agent-maintenance-{id}"))?;
+    if let Some(mut tx) = refresh_journal::read(&root, id)? {
+        if tx.pending() {
+            let _daemon = r.lock("local-daemon")?;
+            let _instance = r.lock(&id.to_string())?;
+            let i = r.read(id)?;
+            check_instance(&root, &i)?;
+            return tx.recover(&root, &Managed { root: &root, installation: &i, registry: r });
+        }
+    }
+    if root.join(ENABLED).is_file() {
+        // The Agent's normal app reconciliation needs the daemon and instance
+        // locks itself, so do not hold them for ordinary Manager startup.
+        super::register(&root, &r.read(id)?)?;
+    }
+    Ok(())
 }
 
 pub fn refresh(id: Uuid, package: &Package) -> Result<Value> {
     let r = Registry::open()?;
+    let _maintenance = r.lock(&format!("agent-maintenance-{id}"))?;
     let _daemon = r.lock("local-daemon")?;
     let _instance = r.lock(&id.to_string())?;
     let root = r.instance(id);
     let i = r.read(id)?;
-    ensure!(i.plan.id == id && super::configured()? && super::apply_update::agent_manifest(&root, &i)?.capabilities.ota, "Not an OTA installation");
-    registry::no_links(&root.join(IPC_KEY))?;
-    super::key(&root)?;
+    ensure_settled(&root, id)?;
+    check_instance(&root, &i)?;
     idle(&root)?;
-    let path = binary(&root);
-    registry::no_links(&path)?;
-    let marker: Value = registry::read_json(&root.join(ENABLED))?;
-    let record: Value = registry::read_json(&root.join("update-registration.json"))?;
-    ensure!(fs::metadata(&path)?.len() <= 64*1024*1024, "Oversized Agent");
-    let previous = fs::read(&path)?;
-    ensure!(
-        marker["instance"] == id.to_string() && record["instance"] == marker["instance"]
-            && record["sha256"] == format!("{:x}", Sha256::digest(&previous)),
-        "Unknown installed Agent"
-    );
     let (replacement, fingerprint) = package.launcher_bytes()?;
     let (ch, base) = channel()?;
     let docker = Docker::local()?;
     let manifest = &package.manifest;
-    let changed = previous != replacement;
-
-    // Quiesce the only consumer of the local update state before checking the
-    // signed channel. Restore its marker even on network or verification failure.
-    if let Err(error) = unregister(id, &root, false) {
-        registry::write_json(&root.join(ENABLED), &marker)?;
-        return Err(error);
-    }
-    let authorize = || -> Result<()> {
+    let host = Managed { root: &root, installation: &i, registry: &r };
+    let changed = refresh_journal::replace(&root, id, &replacement, &host, || {
         idle(&root)?;
         let target = release_channel::check_verified_update(&docker, &r, id, ch, base)?;
         verify_target(&target, &manifest.version, &manifest.source_commit, &fingerprint)
-    };
-    if let Err(error) = authorize() {
-        register(&root, &i).context("Restart the previous Agent in Manager")?;
-        return Err(error);
-    }
-    if changed {
-        if let Err(error) = write_agent(&root, id, &replacement).and_then(|_| register(&root, &i)) {
-            unregister(id, &root, false)?;
-            write_agent(&root, id, &previous).context("Failed to restore the previous Agent")?;
-            register(&root, &i).context("Restart the restored Agent in Manager")?;
-            return Err(error);
-        }
-    } else {
-        register(&root, &i)?;
-    }
+    }).context("Agent refresh failed. Check the maintenance result in Manager.")?;
     Ok(json!({"instance":id, "agent_version":manifest.version, "changed":changed, "application_version":i.release_version}))
 }
 

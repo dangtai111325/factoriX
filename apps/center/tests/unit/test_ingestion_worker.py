@@ -1522,3 +1522,54 @@ async def test_compact_latest_rechecks_racing_insert_or_update_and_notifies_once
     assert len(conn.execute.await_args.args[2]) == 1
     assert "last_good_source_time" not in states[sid]
     assert states[sid]["retained_good"] == '{"v":0}'
+
+
+@pytest.mark.asyncio
+async def test_shutdown_wakes_both_lanes_before_waiting_for_consumers():
+    pg = MagicMock(close=AsyncMock())
+    worker = IngestionWorker(pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=50)
+    entered = set()
+    together = asyncio.Event()
+
+    async def stop_lane(name, *, drain_timeout_s):
+        assert 0 < drain_timeout_s <= 0.4
+        assert worker._wake_live.is_set() and worker._wake_legacy.is_set()
+        entered.add(name)
+        if len(entered) == 2:
+            together.set()
+        await together.wait()
+        return True
+
+    from functools import partial
+    worker._live_consumer = MagicMock(stop=partial(stop_lane, "live"))
+    worker._legacy_consumer = MagicMock(stop=partial(stop_lane, "replay"))
+    assert await worker.stop(drain_timeout_s=0.4)
+    assert entered == {"live", "replay"}
+    pg.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stalled_consumers_and_batcher_do_not_consume_separate_stop_budgets(caplog):
+    pg = MagicMock(close=AsyncMock())
+    worker = IngestionWorker(pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=50)
+    stalled = asyncio.Event()
+    started = []
+
+    async def stop_lane(*, drain_timeout_s):
+        started.append(drain_timeout_s)
+        await stalled.wait()
+
+    worker._live_consumer = MagicMock(stop=stop_lane)
+    worker._legacy_consumer = MagicMock(stop=stop_lane)
+    worker._batcher_task = batch = asyncio.create_task(stalled.wait())
+    assert not await asyncio.wait_for(worker.stop(drain_timeout_s=0.05), timeout=0.6)
+    assert batch.cancelled() and len(started) == 2
+    assert "queued_live=0 queued_replay=0" in caplog.text
+    pg.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_failure_never_reports_success():
+    pg = MagicMock(close=AsyncMock(side_effect=OSError("unavailable")))
+    worker = IngestionWorker(pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=50)
+    assert not await worker.stop()

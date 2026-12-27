@@ -16,7 +16,7 @@ import { ShiftPicker, ShiftRangeInputs } from './ReportShiftRange';
 import { previewTemplate, reportError, reportUrl, saveTemplate } from './reportApi';
 import { severityLabels } from '../alarms/alarmLabels';
 import { blockLabels, interpolationLabels, methodLabels, modeLabels, qualityPolicyLabels, resetPolicyLabels, sourceLabels } from './reportLabels';
-import { bindSource, blockKinds, displayUtc, makeBlock, mappingAdvice, methodOptions, moveItem, templateLabels, templateSkeleton, validateTemplate } from './reportModel';
+import { bindSource, blockKinds, displayUtc, makeBlock, mappingAdvice, methodOptions, missingEvidence, moveItem, templateLabels, templateSkeleton, validateTemplate } from './reportModel';
 import type { ReportBlock, ReportInfo, ReportPreview, ReportSource, ReportTemplate, Scope, SourceBinding, SourceKind, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
 
 type ScopeKey = keyof Scope;
@@ -82,14 +82,19 @@ function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, on
     <Button size="sm" variant="outline" onClick={onClose}>Close source picker</Button>
   </fieldset>;
 }
-function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; source?: ReportSource; onChange: (binding: SourceBinding) => void }) {
+function BindingEditor({ binding, source, evidence, onChange }: {
+  binding: SourceBinding; source?: ReportSource; evidence: ReportInfo['history_evidence']; onChange: (binding: SourceBinding) => void;
+}) {
   const modes = source ? (source.latest_only ? [] : source.history_modes) : (binding.mode ? [binding.mode] : []);
   const methods: SourceBinding['method'][] = binding.kind === 'alarm_journal' ? ['alarm_summary'] :
     binding.kind === 'operational_metric' ? ['metric_summary'] : methodOptions.filter(m => !['alarm_summary', 'metric_summary'].includes(m));
   const patch = (p: Partial<SourceBinding>) => onChange({ ...binding, ...p });
   return <div className="grid gap-2 sm:grid-cols-2 text-xs">
-    <label className="fx-field-label">Method<SelectControl className="mt-1" value={binding.method} onChange={e => patch({ method: e.target.value as SourceBinding['method'] })}>
-      {Array.from(new Set([...methods, binding.method])).map(m => <option key={m} value={m}>{methodLabels[m]}</option>)}</SelectControl></label>
+    <label className="fx-field-label">Method<SelectControl className="mt-1" value={binding.method} onChange={e => patch({ method: e.target.value as SourceBinding['method'], reset_policy: 'none', rollover_value: null })}>
+      {Array.from(new Set([...methods, binding.method])).map(m => {
+        const unavailable = missingEvidence({ method: m }, evidence);
+        return <option key={m} value={m} disabled={!!unavailable}>{methodLabels[m]}{unavailable && ' (no batch IDs)'}</option>;
+      })}</SelectControl></label>
     {(binding.kind === 'signal' || binding.kind === 'model_field') && <>
       <label className="fx-field-label">History mode<SelectControl className="mt-1" value={binding.mode || ''} onChange={e => patch({ mode: (e.target.value || null) as SourceBinding['mode'] })}>
         {!modes.length && <option value="">None</option>}{modes.map(m => <option key={m} value={m}>{modeLabels[m]}</option>)}</SelectControl></label>
@@ -98,16 +103,22 @@ function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; 
       <label className="fx-field-label">Interpolation<SelectControl className="mt-1" value={binding.interpolation} onChange={e => patch({ interpolation: e.target.value as SourceBinding['interpolation'] })}>
         {(Object.keys(interpolationLabels) as SourceBinding['interpolation'][]).map(m => <option key={m} value={m}>{interpolationLabels[m]}</option>)}</SelectControl></label>
       <label className="fx-field-label">Maximum gap (ms)<InputControl type="number" min={1} className="mt-1" value={binding.max_gap_ms ?? ''} onChange={e => patch({ max_gap_ms: e.target.value ? Number(e.target.value) : null })} /></label>
-      <label className="fx-field-label">Reset policy<SelectControl className="mt-1" value={binding.reset_policy} onChange={e => patch({ reset_policy: e.target.value as SourceBinding['reset_policy'], rollover_value: null })}>
-        {(Object.keys(resetPolicyLabels) as SourceBinding['reset_policy'][]).map(m => <option key={m} value={m}>{resetPolicyLabels[m]}</option>)}</SelectControl></label>
+      {(binding.method === 'counter_delta' || binding.reset_policy !== 'none') && <label className="fx-field-label">Reset policy<SelectControl className="mt-1" value={binding.reset_policy} onChange={e => patch({ reset_policy: e.target.value as SourceBinding['reset_policy'], rollover_value: null })}>
+        {(Object.keys(resetPolicyLabels) as SourceBinding['reset_policy'][]).map(m => {
+          const unavailable = missingEvidence({ reset_policy: m }, evidence);
+          return <option key={m} value={m} disabled={!!unavailable}>{resetPolicyLabels[m]}{unavailable && ' (no reset markers)'}</option>;
+        })}</SelectControl></label>}
+      {binding.method === 'counter_delta' && binding.reset_policy === 'none' &&
+        <p className="text-fx-muted">An unexplained decrease leaves a gap in the total. Use rollover only with a known counter limit.</p>}
       {binding.reset_policy === 'declared_rollover' && <label className="fx-field-label">Rollover value<InputControl type="number" step="any" min={0} className="mt-1"
         value={binding.rollover_value ?? ''} onChange={e => patch({ rollover_value: e.target.value ? Number(e.target.value) : null })} /></label>}
+      {missingEvidence(binding, evidence) && <InlineNotice>{missingEvidence(binding, evidence)}</InlineNotice>}
       <p className="text-fx-muted">Unit · {binding.unit || 'None'} · revision {binding.schema_revision ?? '—'}</p>
     </>}
   </div>;
 }
-function BlockEditor({ block, scope, templateKind, onChange }: {
-  block: ReportBlock; scope: Scope; templateKind: TemplateKind; onChange: (block: ReportBlock) => void;
+function BlockEditor({ block, scope, templateKind, evidence, onChange }: {
+  block: ReportBlock; scope: Scope; templateKind: TemplateKind; evidence: ReportInfo['history_evidence']; onChange: (block: ReportBlock) => void;
 }) {
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -139,7 +150,7 @@ function BlockEditor({ block, scope, templateKind, onChange }: {
           <Button size="sm" variant="outline" disabled={!i} onClick={() => onChange({ ...block, bindings: moveItem(block.bindings, i, i - 1) })}>Up</Button>
           <Button size="sm" variant="outline" disabled={i === block.bindings.length - 1} onClick={() => onChange({ ...block, bindings: moveItem(block.bindings, i, i + 1) })}>Down</Button>
           <Button size="sm" variant="ghost" onClick={() => onChange({ ...block, bindings: block.bindings.filter((_, n) => n !== i) })}>Remove</Button></div>
-        <BindingEditor binding={binding} source={sources[binding.source_id]} onChange={next => onChange({ ...block, bindings: block.bindings.map((b, n) => n === i ? next : b) })} />
+        <BindingEditor binding={binding} evidence={evidence} source={sources[binding.source_id]} onChange={next => onChange({ ...block, bindings: block.bindings.map((b, n) => n === i ? next : b) })} />
       </div>)}
       {picking ? <SourcePicker blockTitle={block.title} blockKind={block.kind} scope={scope} templateKind={templateKind} onClose={() => setPicking(false)} onSelect={source => {
         setSources(old => ({ ...old, [source.id]: source }));
@@ -223,13 +234,13 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
   }
   function updateBlock(index: number, block: ReportBlock) { update({ blocks: draft.blocks.map((b, i) => i === index ? block : b) }); }
   async function save() {
-    const invalid = validateTemplate(draft, info.limits.max_blocks, info.limits.max_sources);
+    const invalid = validateTemplate(draft, info.limits.max_blocks, info.limits.max_sources, info.history_evidence);
     if (invalid) { setError(invalid); return; }
     setBusy(true); setError('');
     try { onSaved(await saveTemplate(draft, existing)); } catch (err) { setError(reportError(err)); } finally { setBusy(false); }
   }
   async function runPreview() {
-    const invalid = validateTemplate(draft, info.limits.max_blocks, info.limits.max_sources);
+    const invalid = validateTemplate(draft, info.limits.max_blocks, info.limits.max_sources, info.history_evidence);
     if (invalid || !range) { setError(invalid || 'Choose a valid UTC range.'); return; }
     const version = ++previewVersion.current;
     setBusy(true); setError(''); setPreview(null);
@@ -268,7 +279,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
               }}>Duplicate</Button>
               <Button size="sm" variant="ghost" onClick={() => update({ blocks: draft.blocks.filter((_, n) => n !== i) })}>Remove</Button>
             </div>
-            <BlockEditor block={block} scope={draft.scope} templateKind={draft.template_kind} onChange={b => updateBlock(i, b)} />
+            <BlockEditor block={block} evidence={info.history_evidence} scope={draft.scope} templateKind={draft.template_kind} onChange={b => updateBlock(i, b)} />
           </div>
         </details>)}
         <div className="flex flex-wrap items-end gap-2">

@@ -11,34 +11,20 @@ use crate::{
 use anyhow::{Context, ensure, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
     fs,
     path::Path,
-    sync::{Mutex, OnceLock},
 };
 use uuid::Uuid;
 
-static CANCELLED: OnceLock<Mutex<BTreeSet<Uuid>>> = OnceLock::new();
-fn cancellations() -> &'static Mutex<BTreeSet<Uuid>> {
-    CANCELLED.get_or_init(|| Mutex::new(BTreeSet::new()))
+pub fn cancel_boundary(root: &Path, j: &mut Journal) -> Result<()> {
+    check_boundary(root, j, false)
 }
 
-pub fn request_cancel(id: Uuid) -> Result<()> {
-    cancellations()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Cancellation state unavailable"))?
-        .insert(id);
-    Ok(())
-}
-pub fn cancel_boundary(root: &Path, j: &mut Journal) -> Result<()> {
-    if cancellations()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Cancellation state unavailable"))?
-        .remove(&j.deployment_id)
-    {
+pub fn check_boundary(root: &Path, j: &mut Journal, last: bool) -> Result<()> {
+    if crate::cancellation::boundary(j.deployment_id, last)? {
         j.state = "CANCELLED".into();
         j.stage(root, "CancelledAtSafeBoundary")?;
-        anyhow::bail!("Installation cancelled at a safe boundary; resume with the same package or remove its owned resources");
+        return Err(crate::cancellation::Cancelled.into());
     }
     Ok(())
 }
@@ -56,6 +42,8 @@ pub fn install(d: &Docker, r: &Registry, p: &Package, plan: Plan) -> Result<Valu
     let _daemon = r.lock("local-daemon")?;
     let _instance = r.lock(&plan.id.to_string())?;
     plan.recheck(d)?;
+    // Do not create another installation if the index cannot safely be rebuilt.
+    r.list()?;
     let manager = r.install_manager()?;
     let root = r.instance(plan.id);
     ensure!(
@@ -427,6 +415,7 @@ pub fn manage(
     }
     let _daemon = r.lock("local-daemon")?;
     let _instance = r.lock(&id.to_string())?;
+    crate::update_agent::maintenance::ensure_settled(&root, id)?;
     (i, j) = current(d, r, id)?;
     d.check_identity()?;
     ensure!(
@@ -776,6 +765,26 @@ mod tests {
                 .unwrap()
                 .id
         }
+    }
+
+    #[test]
+    fn inventory_isolates_partial_directories_without_losing_valid_instances() -> Result<()> {
+        let fixture = TestInstall::new()?;
+        let partial = Uuid::new_v4();
+        let malformed = Uuid::new_v4();
+        fs::create_dir(fixture.registry.instance(partial))?;
+        fs::create_dir(fixture.registry.instance(malformed))?;
+        fs::write(fixture.registry.instance(malformed).join("installation.json"), b"{")?;
+        let (healthy, unavailable) = fixture.registry.inventory()?;
+        assert_eq!(healthy.len(), 1);
+        assert_eq!(healthy[0].plan.id, fixture.id);
+        assert_eq!(unavailable.len(), 2);
+        assert!(unavailable.contains(&partial));
+        assert!(unavailable.contains(&malformed));
+        assert!(fixture.registry.update_index().is_err());
+        assert!(fixture.registry.read(fixture.id).is_ok());
+        assert!(fixture.registry.instance(partial).exists());
+        Ok(())
     }
 
     #[test]

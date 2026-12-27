@@ -8,6 +8,7 @@ from uuid import UUID
 
 from factorix.application.replication.read_access import replica_grants
 from factorix.modules.common import fetch_all
+from factorix.modules.model_field_units import LOCAL_FIELD_UNIT
 
 # Use the same Vietnamese transliteration in the indexed candidate query and in the browser.
 _ACCENTS = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
@@ -32,7 +33,7 @@ WITH RECURSIVE asset AS (
       FROM replica_signals s WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND s.accessible
     UNION ALL
     SELECT i.point_id,'model_field',g.id,CAST(:node AS uuid),false,g.resource_id,g.display_name || ' · ' || i.field_path,
-           i.field_path,i.data_type,i.unit,g.version,i.field_id,i.field_path
+           i.field_path,i.data_type,""" + LOCAL_FIELD_UNIT + """ AS unit,g.version,i.field_id,i.field_path
       FROM integration_model_fields i JOIN output_groups g ON i.model_id=g.id AND i.tenant_id=g.tenant_id
      WHERE i.tenant_id=:tenant AND NOT i.replica AND i.active AND g.status='ACTIVE' AND i.schema_revision=g.version
     UNION ALL
@@ -90,7 +91,7 @@ async def source_page(
 ):
     if not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
-    # Peers can share a machine code but use "KF 301", "KF-301" or "KF_301"
+    # Peers can share a machine code but use "EQ 7", "EQ-7" or "EQ_7"
     # in display paths. Normalize search only. Keep IDs and labels intact.
     normalized = re.sub(r"[ _–—-]+", " ", q.lower()).strip()
     terms = [unicodedata.normalize("NFD", t).replace("đ", "d") for t in re.findall(r"[^\W\d_]+ \d+\b|\S+", normalized)]
@@ -157,6 +158,7 @@ async def describe(session, tenant, items):
 async def inspect_source(session, tenant, node, point, *, node_label, permissions):
     from factorix.application.data_api.model_contracts import _body
     from factorix.application.live.latest_api import latest_states
+    from factorix.application.model_evidence import display_expression, explain_coalesce
     from factorix.domain.body import iter_fields, pointer, spec_refs
     from factorix.modules.common import fetch_one
     from factorix.modules.storage_bindings import extract_field
@@ -262,6 +264,27 @@ async def inspect_source(session, tenant, node, point, *, node_label, permission
             )
             if explanation:
                 calculation.update(explanation)
+            elif expression and not resources and set(seen) == dependencies:
+                calculation["display_expression"] = display_expression(expression, seen)
+                decisions = explain_coalesce(outcome, seen, dependencies, node=node)
+                if decisions:
+                    calculation.update(decisions)
+            local_assets = {r["resource_id"] for r in seen.values() if not r.get("replica") and r.get("resource_id")}
+            if local_assets and set(seen) == dependencies and all(
+                not r.get("replica") and r.get("resource_id") for r in seen.values()
+            ):
+                # A Center expression can span several factories. Only name one
+                # site timezone when it is known for every local input.
+                zone = await fetch_one(
+                    session,
+                    """SELECT MIN(s.timezone) AS timezone
+                       FROM resources r JOIN sites s ON s.id=r.site_id AND s.tenant_id=r.tenant_id
+                       WHERE r.tenant_id=:tenant AND r.id=ANY(CAST(:assets AS uuid[])) AND r.status='ACTIVE'
+                       HAVING COUNT(s.timezone)=:n AND COUNT(DISTINCT s.timezone)=1""",
+                    {"tenant": tenant, "assets": list(local_assets), "n": len(local_assets)},
+                )
+                if zone and zone.get("timezone"):
+                    calculation["site_timezone"] = zone["timezone"]
             from factorix.domain.signal_state import canonical_stale_after_ms
             from datetime import UTC, datetime
 

@@ -24,7 +24,7 @@ test('KPI displays units once and avoids giving sample counts a physical dimensi
   assert.equal(kpiSuffix('kW', '', true, 'latest'), ' kW');
   assert.equal(kpiSuffix('kW', '', false, 'latest'), '');
   assert.equal(kpiSuffix('kW', ' samples', true, 'count'), ' samples');
-  assert.equal(edgeDisplayName('Edge 02'), 'Edge 02');
+  assert.equal(edgeDisplayName('Edge Beta'), 'Edge Beta');
   assert.equal(edgeDisplayName('West'), 'Edge West');
 });
 

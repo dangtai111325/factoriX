@@ -386,6 +386,7 @@ export const OverviewPage: React.FC = () => {
   // The pipeline card is installation-wide, while the quality card respects the selected plant.
   const installationFreshness = useMemo(() => summarizeSignalFreshness(installationSignalStates), [installationSignalStates]);
   const signalLine = qualityLine(qualityCounts, valuesReady);
+  const incompleteReads = qualityCounts.failed + qualityCounts.late + qualityCounts.pending > 0;
 
   // ---- connections (server verdict; idle connections are not "offline") ----
   const conn = connectionCounts(stats, connections);
@@ -802,20 +803,20 @@ export const OverviewPage: React.FC = () => {
                 ) : signalLine.tone === 'unknown' ? (
                   <span className="text-[20px] text-[#657794]">Unknown</span>
                 ) : qualityCounts.active === 0 ? (
-                  formatCount(qualityCounts.total)
+                  incompleteReads ? '—' : formatCount(qualityCounts.total)
                 ) : (
                   `${qualityCounts.good} / ${qualityCounts.active}`
                 )}
               </div>
               <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 break-words">
                   {qualityCounts.total === 0
                     ? 'No signals bound yet'
                     : signalLine.tone === 'loading'
                       ? 'Loading signal values…'
                       : signalLine.tone === 'unknown'
                         ? 'No connection to appliance'
-                        : qualityCounts.active === 0
+                        : qualityCounts.active === 0 || incompleteReads
                           ? signalLine.text
                           : `${formatGoodQualityPercent(qualityCounts.good, qualityCounts.active)} good quality${
                               qualityCounts.paused ? ` · ${qualityCounts.paused} paused` : ''
@@ -989,6 +990,9 @@ export const OverviewPage: React.FC = () => {
                     { label: 'Bad', value: qualityCounts.bad, color: '#EF4444' },
                     { label: 'Stale', value: qualityCounts.stale, color: '#64748B' },
                     { label: 'No data', value: qualityCounts.nodata, color: '#94A3B8' },
+                    { label: 'Unread', value: qualityCounts.failed, color: '#B45309' },
+                    { label: 'Overdue', value: qualityCounts.late, color: '#C2410C' },
+                    { label: 'Pending', value: qualityCounts.pending, color: '#64748B' },
                     { label: 'Paused', value: qualityCounts.paused, color: '#A5B4C8' },
                     { label: 'Disabled', value: qualityCounts.disabled, color: '#CBD5E1' },
                   ].filter((s) => s.value > 0)}

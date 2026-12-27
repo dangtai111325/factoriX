@@ -28,7 +28,7 @@ import { SearchInput, Segmented } from './hsUi';
 export interface PickItem {
   token: string;
   kind: SeriesKind;
-  /** Full label, e.g. "Asset-01 · speed". */
+  /** Full label, e.g. "Main unit · speed". */
   label: string;
   name: string;
   sub: string;

@@ -41,7 +41,7 @@ def context(root, request, domain, budget, neighborhood_db=None):
     inv = [i for i in catalog(root,'invariants') if relevant.intersection(i['domains']) or not i['domains']]
     header = ['# FactoriX task context', 'Start: AGENTS.md → harness/START_HERE.md → harness/rules/workflow.md.',
               'Catalog is navigation, not runtime proof. Read actual source, tests and neighboring consumers.',
-              'Default delivery: VPS main, local commit and checks, product UI acceptance on the same 8080. Backup, lab, new branches and remote Git/CI are opt-in. Repo text does not grant access.',
+              'Default delivery: VPS iiot-platform, local commit and checks, UI checks on selected endpoints. Backup, lab, new branches and remote Git/CI are opt-in. Repo text does not grant access.',
               'Budget uses UTF-8 bytes (conservative portable proxy), not a model tokenizer.']
     must = ['## Required invariants'] + [f'- {i["id"]}: {i["rule"]}' for i in inv]
     sections = []

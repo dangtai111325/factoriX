@@ -44,14 +44,9 @@ Run the heartbeat boundary tests in `test_sync_heartbeat.py` and the UI cases in
 - Search for two identical asset codes, including a code containing the digits of one origin label. Check Ctrl+K and Signals with and without that label. In Knowledge Graph check Enter, Shift+Enter, next, previous, branch colors and fit. Focus should bring the selected node into reading range even if the full graph is scaled down.
 - In Historian select same-named signals from two Edge origins. Check the live strip, series chips and hide/remove actions by name. Compare the Records badge with all unfiltered rows or buckets. After narrowing by quality, compare the filtered table with the unfiltered badge separately. The export estimate counts the underlying readings.
 
-## Reference run on the two-plant demo
+## Use a site-independent baseline
 
-Application 634c2fc, 2026-12-21 20:33:24 to 22:33:24 UTC. Keep the sample scope with these figures. Repeat the checks on the target network and hardware before setting deployment expectations.
-
-- Both 30-minute windows covered 450 applied IDs per origin. Across both windows 3,230,154 of 3,236,150 Edge commits matched Center applies. The remaining 5,996 lacked a matching send. Count them separately from history. The combined-origin T2 to T5 p95 was 595 ms and 483 ms respectively. A single cluster included 233 pairs over two seconds.
-- Visible Signals observations with a source clock covered 18 IDs from one origin and 22 from the other. Across the two runs, source to first DOM observation p95 was 2,157 and 2,166 ms on the Edges and 2,371 ms at Center. The two-second Edge goal remains open. Investigate acquisition phase and browser delivery independently. Do not claim first paint, all-ID timing, or WAN performance from these figures.
-- All 121 minute checks found 450 current signals per origin under five seconds old. There were no new database deadlocks or restarts. One OPC UA timeout and late response occurred. Monitor per-process memory beyond two hours before extrapolating.
-- Four operational history streams matched at Edge TDengine, Center ledger and Center TDengine for all 28,790 events, including the gap relative to a nominal 28,800 readings. Verify by identity even for unchanged values. The 1,440 Center Stored rows matched independently. Capture model snapshots promptly because their comparison window can be shorter.
+Keep earlier deployments and measured outcomes with the external evidence for those runs. Use the current inventory to choose each source and its granted history policy. Compare one site, repeated identifiers across sites, and more than two distinct origins where supported. Include an unrelated branch and at least one missing or stale input. Record actual event IDs, counts, gap windows, source clocks and percentiles per origin. A laboratory throughput observation never defines the product capacity or a customer default.
 
 ## Verify application replacement in place
 

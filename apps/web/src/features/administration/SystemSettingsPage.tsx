@@ -1,3 +1,4 @@
+import { displayLocale, displayNumber, displayTimeZone } from '../../lib/displayFormat';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { FeaturePage } from '../../components/common/FeaturePage';
 import { Pencil, Save } from 'lucide-react';
@@ -42,11 +43,13 @@ export function SystemSettingsPage() {
       </dl> :
         <div className="space-y-3 text-[13px]"><label className="fx-field-label block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
           <label className="fx-field-label block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
-          <p className="text-xs text-fx-muted">Most console timestamps use your browser’s local time. Existing schedule definitions remain unchanged.</p>
+          <p className="text-xs text-fx-muted">The installation timezone is separate from your display timezone. Existing schedules keep their own zones.</p>
           <div className="flex gap-2"><Button icon={<Save size={14} aria-hidden="true" />} disabled={busy} onClick={() => void save()}>Save settings</Button><Button variant="outline" onClick={() => setVersion(null)}>Cancel</Button></div></div>}
       {error && <InlineNotice className="my-2">{error}</InlineNotice>}{notice && <InlineNotice tone="success" className="mt-2">{notice}</InlineNotice>}
     </Card>
     <Card title="Date & Time"><p className="text-[13px]">Installation timezone · {profile.timezone}</p>
+      <p className="text-[13px]">Your display · {displayTimeZone()} · {displayLocale()} · {displayNumber(1234.56)} kW</p>
+      <p className="text-xs text-fx-muted">Historian exports use UTC and a decimal point. Production shifts follow their configured timezone.</p>
       {reports?.capabilities.includes('reports.shifts') && <Link className="text-[13px] font-medium text-fx-primary underline hover:no-underline" to="/reports/schedules?tab=shifts">Manage production shifts</Link>}
     </Card>
     <Card title="System Information"><dl className="grid gap-2 text-[13px] sm:grid-cols-2">

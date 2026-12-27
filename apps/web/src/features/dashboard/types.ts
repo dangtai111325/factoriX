@@ -62,8 +62,12 @@ export type SourceRef =
   | { kind: 'signal_key'; variable: string; key: string }
   | { kind: 'role'; role: string };
 
+/** Local panel coordinates from the top left, never latitude/longitude. */
+export interface MarkerPosition { x: number; y: number; space: 'normalized' | 'pixels' }
+
 export interface Binding {
   id: string;
+  position?: MarkerPosition;
   role?: string;
   source: SourceRef;
   label: string | null;
@@ -550,9 +554,23 @@ export interface LatestValue {
   readOnly?: boolean;
 }
 
-export interface HistoryPoint { t: number; v: unknown; q: string | null }
+/** The plotted ordinate is a mean; reductions use the actual contributing samples. */
+export interface HistoryBucket {
+  first: number | null;
+  last: number | null;
+  firstTs: number | null;
+  lastTs: number | null;
+  min: number | null;
+  max: number | null;
+  count: number | null;
+}
+export interface HistoryPoint { t: number; v: unknown; q: string | null; bucket?: HistoryBucket }
+
+export interface QualityWindow { start: number; end: number; quality: string }
 
 export interface HistoryData {
+  /** Historian half-open quality intervals in epoch milliseconds. */
+  qualitySegments?: QualityWindow[];
   status: string;               // OK | NO_DATA | PARTIAL | ERROR … as returned by the Historian
   points: HistoryPoint[];       // ascending time, scale/offset applied to numbers
   downsampled: boolean;
@@ -577,6 +595,8 @@ export interface SeriesData {
   value_kind: 'number' | 'boolean' | 'string' | 'json' | 'unknown';
   latest: LatestValue | null;
   history: HistoryData | null;
+  /** Optional runtime comparison. Never part of the saved dashboard document. */
+  previous?: HistoryData | null;
   provenance?: SourceProvenance | null;
   readOnly?: boolean;
 }
@@ -772,10 +792,19 @@ export interface HistorianPointRaw {
   value: unknown;
   quality: string | null;
   record_kind: string;
+  first?: unknown;
+  last?: unknown;
+  first_ts?: string | null;
+  last_ts?: string | null;
+  min?: number | string | null;
+  max?: number | string | null;
+  count?: number | null;
   data_epoch?: number | null;
 }
 
 export interface HistorianSeriesRaw {
+  quality_segments?: Array<{ start: string; end: string; quality: string }>;
+  integer_precision_limited?: boolean;
   series_key: string;
   status: string;
   fidelity: string;

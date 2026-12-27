@@ -256,7 +256,7 @@ function groupCounts(list: SignalItem[], valuesReady: boolean) {
 }
 
 export const KnowledgeGraphPage: React.FC = () => {
-  const { resources: catalogResources, signals, setSelectedResourceId, loadState } = useApp();
+  const { resources: catalogResources, signals, signalTopology, setSelectedResourceId, loadState } = useApp();
   const routerNavigate = useNavigate();
   const { key: historyKey } = useLocation();
   const { state: auth } = useAuth();
@@ -264,7 +264,8 @@ export const KnowledgeGraphPage: React.FC = () => {
   const prior = scope ? returnPlaces.get(scope) : undefined;
   const [searchParams, setSearchParams] = useSearchParams();
   const pointId = searchParams.get('pointId') || '';
-  const targetOwner = signalOwner(catalogResources, signals, pointId);
+  const targetOwner = useMemo(() => signalOwner(catalogResources, signalTopology, pointId),
+    [catalogResources, signalTopology, pointId]);
   const handledPoint = useRef('');
   const [origin,setOrigin] = useState(prior?.place.origin || '');
   const origins = useMemo(()=>new Map(catalogResources.map(r=>[r.originInstallationId || 'local',r.originLabel || 'Local installation'])),[catalogResources]);
@@ -344,7 +345,8 @@ export const KnowledgeGraphPage: React.FC = () => {
   const { profile } = useInstallation();
   const branches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const resourceById = useMemo(() => new Map(resources.map((item) => [item.id, item])), [resources]);
-  const roots = resources.filter(item => !item.parentId || !resourceById.has(item.parentId));
+  const roots = useMemo(() => resources.filter(item => !item.parentId || !resourceById.has(item.parentId)),
+    [resources, resourceById]);
   const focus = focusParam ? resourceById.get(focusParam) : undefined;
 
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => prior?.place.opened ?? new Set());
@@ -443,7 +445,7 @@ export const KnowledgeGraphPage: React.FC = () => {
       .map((r) => `${opened.has(r.id)}:${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}:${r.mirrored ? 'm' : ''}:${r.originInstallationId || ''}:${r.originLabel || ''}:${r.linkStatus || ''}`)
       .sort()
       .join(';');
-    const sPart = viewSignals
+    const sPart = signalTopology.filter(s => viewIds.has(s.resourceId))
       .map((s) => `${s.id}:${s.resourceId}:${s.readOnly ? 'r' : ''}:${s.originInstallationId || ''}`)
       .sort()
       .join(';');
@@ -452,7 +454,7 @@ export const KnowledgeGraphPage: React.FC = () => {
       .sort()
       .join(';');
     return `${focus?.id || ''}#${rPart}#${sPart}#${ePart}`;
-  }, [viewResources, viewSignals, visibleExpansions, focus, opened]);
+  }, [viewResources, viewIds, signalTopology, visibleExpansions, focus, opened]);
 
   useEffect(() => {
     let active = true;

@@ -50,6 +50,7 @@ from bacpypes3.settings import settings as bacnet_settings
 from factorix.domain.network import AllowedEndpoint, NetworkPolicyError, assert_allowed
 from factorix.domain.source_address import validate_address_patch
 from factorix.modules.protocols import BacnetIpConfig
+from factorix_acquisition.aio import locked_transport
 from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.driver_contract import (
     BrowseResult,
@@ -301,19 +302,22 @@ class BacnetIpDriver:
         except (ValueError, TypeError):
             self._last_error = "CONFIG"
             raise ConnectorError("CONFIG", "Cannot create the local BACnet/IP client identity.") from None
-        server = app.normal.server
-        loop = asyncio.get_running_loop()
-        wait_until = loop.time() + min(0.5, max(0.05, budget_ms / 1000.0 / 2.0))
-        while getattr(server, "local_transport", None) is None:
-            if loop.time() >= wait_until:
-                self._close_app_object(app)
+        try:
+            server = app.normal.server
+            loop = asyncio.get_running_loop()
+            wait_until = loop.time() + min(0.5, max(0.05, budget_ms / 1000.0 / 2.0))
+            while getattr(server, "local_transport", None) is None:
+                if loop.time() >= wait_until:
+                    self._last_error = "NETWORK"
+                    raise ConnectorError("NETWORK", f"Local BACnet/IP socket did not bind on {bind_ip}:0.")
+                await asyncio.sleep(0.005)
+            if server.local_transport.is_closing():
                 self._last_error = "NETWORK"
-                raise ConnectorError("NETWORK", f"Local BACnet/IP socket did not bind on {bind_ip}:0.")
-            await asyncio.sleep(0.005)
-        if server.local_transport.is_closing():
+                raise ConnectorError("NETWORK", f"Local BACnet/IP socket on {bind_ip}:0 closed during setup.")
+        except BaseException:
+            # Until bind succeeds the instance is local, not yet owned by self._app.
             self._close_app_object(app)
-            self._last_error = "NETWORK"
-            raise ConnectorError("NETWORK", f"Local BACnet/IP socket on {bind_ip}:0 closed during setup.")
+            raise
         self._app = app
         self._configure_timeout_locked(budget_ms)
 
@@ -322,7 +326,7 @@ class BacnetIpDriver:
         budget_s = budget_ms / 1000.0
         try:
             async with asyncio.timeout(budget_s + 0.25):
-                async with self._lock:
+                async with locked_transport(self._lock, self._close_app_locked):
                     await self._ensure_app_locked(budget_ms)
         except TimeoutError:
             self._last_error = "TIMEOUT"
@@ -766,7 +770,7 @@ class BacnetIpDriver:
             deadline = asyncio.get_running_loop().time() + budget_s
             try:
                 async with asyncio.timeout(budget_s + 0.25):
-                    async with self._lock:
+                    async with locked_transport(self._lock, self._close_app_locked):
                         try:
                             await self._ensure_app_locked(budget_ms)
                             self._configure_timeout_locked(budget_ms)
@@ -775,9 +779,6 @@ class BacnetIpDriver:
                                     await self._read_single_into_locked(chunk[0], results, deadline)
                                 else:
                                     await self._read_rpm_chunk_locked(chunk, results, deadline)
-                        except asyncio.CancelledError:
-                            self._close_app_locked()
-                            raise
                         except ConnectorError as exc:
                             if exc.code == "TIMEOUT":
                                 self._last_error = "TIMEOUT"
@@ -789,7 +790,6 @@ class BacnetIpDriver:
                             self._last_error = None
             except TimeoutError:
                 self._last_error = "TIMEOUT"
-                self._close_app_locked()
                 raise ConnectorError("TIMEOUT", "BACnet/IP read exceeded its deadline.") from None
 
         final: list[ReadResult] = []
@@ -892,7 +892,7 @@ class BacnetIpDriver:
         deadline = asyncio.get_running_loop().time() + budget_s
         try:
             async with asyncio.timeout(budget_s + 0.25):
-                async with self._lock:
+                async with locked_transport(self._lock, self._close_app_locked):
                     try:
                         await self._ensure_app_locked(budget_ms)
                         self._configure_timeout_locked(budget_ms)
@@ -917,9 +917,6 @@ class BacnetIpDriver:
                                 truncated = True
                                 break
                             matches.append(item)
-                    except asyncio.CancelledError:
-                        self._close_app_locked()
-                        raise
                     except ConnectorError as exc:
                         self._last_error = exc.code
                         if exc.code in {"TIMEOUT", "NETWORK"}:
@@ -930,7 +927,6 @@ class BacnetIpDriver:
                         return BrowseResult(tuple(matches), truncated=truncated)
         except TimeoutError:
             self._last_error = "TIMEOUT"
-            self._close_app_locked()
             raise ConnectorError("TIMEOUT", "BACnet/IP browse exceeded its deadline.") from None
 
     # ------------------------------------------------------------------ commissioning
@@ -941,7 +937,7 @@ class BacnetIpDriver:
         started = time.monotonic()
         try:
             async with asyncio.timeout(budget_s + 0.25):
-                async with self._lock:
+                async with locked_transport(self._lock, self._close_app_locked):
                     try:
                         await self._ensure_app_locked(budget_ms)
                     except ConnectorError as exc:
@@ -1016,7 +1012,6 @@ class BacnetIpDriver:
                     )
         except TimeoutError:
             self._last_error = "TIMEOUT"
-            self._close_app_locked()
             return TestConnectionResult(
                 stages=(
                     TestStageResult("REACH", "FAILED", _elapsed_ms(started), "BACnet/IP test timed out."),

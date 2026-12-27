@@ -36,6 +36,23 @@ class Scratch(unittest.TestCase):
     def put_catalog(self,key,value):
         self.write(f'harness/catalog/{key}.json',json.dumps(value))
 
+    def test_application_must_not_import_http_even_inside_a_dependency(self):
+        from harness import evidence
+
+        rules = graph.catalog(Path(__file__).resolve().parents[2], 'boundaries')
+        self.put_catalog('boundaries', [r for r in rules if r['id'] == 'APPLICATION-NO-TRANSPORT'])
+        base = 'apps/center/src/factorix/'
+        self.write(base+'transport/http/deps.py', 'db_session = None\n')
+        self.write(base+'application/fleet/service.py',
+                   'def example():\n    from factorix.transport.http.deps import db_session\n')
+        self.git('add', '.')
+        graph.build(self.root, self.db)
+        with graph.connect_read(self.db) as con:
+            found = evidence.boundary_check(self.root, con)
+        self.assertEqual(len(found), 1)
+        self.assertIn('APPLICATION-NO-TRANSPORT', found[0])
+        self.assertIn('service.py:2:', found[0])
+
     def test_full_rebuild_stale_and_recovery(self):
         first=graph.build(self.root,self.db)
         self.assertEqual(first,graph.build(self.root,self.db))

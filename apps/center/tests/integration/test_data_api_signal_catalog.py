@@ -35,16 +35,16 @@ async def test_grants_require_both_current_peer_policy_and_external_export():
             await run("""INSERT INTO resource_types (id,tenant_id,key,name,category)
                          VALUES (:type,:tenant,'machine','Machine','ASSET')""")
             await run("""INSERT INTO resources (id,tenant_id,type_id,code,name,created_at,updated_at)
-                         VALUES (:asset,:tenant,:type,'kf','KF-301',now(),now())""")
+                         VALUES (:asset,:tenant,:type,'eq','EQ-7',now(),now())""")
             await run("""INSERT INTO signal_definitions
                          (id,tenant_id,resource_id,key,display_name,data_type,category,status,version,created_at,updated_at)
                          VALUES (:sid,:tenant,:asset,'temp','Temperature','float64','COLLECTED','ACTIVE',1,now(),now())""")
             await run("""INSERT INTO fleet_installations
                          (id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,tls_fingerprint,enrollment_state)
-                         VALUES (:fleet,:tenant,:origin,:otid,'Synthetic E02','https://fixture.invalid','fixture','CONFIRMED')""")
+                         VALUES (:fleet,:tenant,:origin,:otid,'Synthetic Node Beta','https://fixture.invalid','fixture','CONFIRMED')""")
             await run("""INSERT INTO peer_trust (id,tenant_id,fleet_installation_id,direction,peer_installation_id,
                          peer_tenant_id,peer_role,peer_label,peer_endpoint,peer_tls_fingerprint,credential_id,state)
-                         VALUES (:trust,:tenant,:fleet,'CENTER_TO_EDGE',:origin,:otid,'EDGE','E02',
+                         VALUES (:trust,:tenant,:fleet,'CENTER_TO_EDGE',:origin,:otid,'EDGE','Node Beta',
                                  'https://fixture.invalid','fixture',:credential,'ACTIVE')""")
             await run("""INSERT INTO replica_origin_epochs (tenant_id,origin_installation_id,origin_tenant_id,current_epoch)
                          VALUES (:tenant,:origin,:otid,2)""")
@@ -54,7 +54,7 @@ async def test_grants_require_both_current_peer_policy_and_external_export():
                              VALUES (:id,:tenant,:origin,:otid,:kind,:original,:mapped)""",
                           id=uuid4(), kind=kind, original=p[original], mapped=p[mapped])
             await run("""INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
-                         VALUES (:mapped_asset,:tenant,:origin,:remote_asset,'machine','kf','KF-301')""")
+                         VALUES (:mapped_asset,:tenant,:origin,:remote_asset,'machine','eq','EQ-7')""")
             await run("""INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,
                          mapped_resource_id,key,display_name,data_type)
                          VALUES (:mapped_signal,:tenant,:origin,:sid,:mapped_asset,'temp','Temperature','float64')""")
@@ -111,9 +111,9 @@ async def test_grants_require_both_current_peer_policy_and_external_export():
             assert {item["point_id"] for item in candidates} == {str(p["sid"]), str(p["mapped_signal"])}
             # Same original Signal UUID on two installations must still yield distinct output points.
             assert all(item["grant"]["source_id"] == str(p["sid"]) for item in candidates)
-            local_only, = await reader.grant_candidates(q="kf 301")
+            local_only, = await reader.grant_candidates(q="eq 7")
             assert local_only["point_id"] == str(p["sid"])
-            assert not (await reader.search(object(), q="kf 301", limit=10))[0]
+            assert not (await reader.search(object(), q="eq 7", limit=10))[0]
 
             await run("""UPDATE peer_trust SET export_scope_json=jsonb_build_object('mode','ALL',
                       'denied_signal_ids',jsonb_build_array(CAST(CAST(:sid AS uuid) AS text))) WHERE id=:trust""")
@@ -200,7 +200,7 @@ async def test_edge_owner_grant_is_bound_to_peer_epoch_and_policy():
             await run("""INSERT INTO resource_types (id,tenant_id,key,name,category)
                          VALUES (:type,:tenant,'machine','Machine','ASSET')""")
             await run("""INSERT INTO resources (id,tenant_id,type_id,code,name,created_at,updated_at)
-                         VALUES (:asset,:tenant,:type,'kf','KF-301',now(),now())""")
+                         VALUES (:asset,:tenant,:type,'eq','EQ-7',now(),now())""")
             await run("""INSERT INTO signal_definitions
                          (id,tenant_id,resource_id,key,display_name,data_type,category,status,version,created_at,updated_at)
                          VALUES (:signal,:tenant,:asset,'temp','Temperature','float64','COLLECTED','ACTIVE',1,now(),now())""")
@@ -218,7 +218,7 @@ async def test_edge_owner_grant_is_bound_to_peer_epoch_and_policy():
             assert await marked(saved["catalog_revision"] - 1) is None
             asset_args = {k: v for k, v in kwargs.items() if k != "signal_id"}
             asset_args["asset_id"] = p["asset"]
-            assets = await list_owner_grants(session, tenant_id=p["tenant"], kind="asset", q="kf")
+            assets = await list_owner_grants(session, tenant_id=p["tenant"], kind="asset", q="eq")
             assert len(assets) == 1 and assets[0]["asset_id"] == str(p["asset"]) and not assets[0]["enabled"]
             saved_asset = await set_owner_grant(session, enabled=True, **asset_args)
             assert saved_asset["asset_id"] == str(p["asset"])

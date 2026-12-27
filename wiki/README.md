@@ -1,6 +1,8 @@
 # FactoriX IIoT — Hướng dẫn sử dụng
 
-Tài liệu dành cho người bắt đầu với **một hệ thống chưa có tài sản, kết nối, tín hiệu, model hay dashboard của nhà máy**. Bạn cần một nguồn dữ liệu đọc được từ máy chạy Collector: thiết bị được cấp quyền hoặc simulator trong môi trường thử nghiệm. Không cần nhập dữ liệu được dùng để chụp ảnh. Các tên `TIPA / DongNai / Factory-1 / ASSY / AA10-01` và các số liệu trong ảnh chỉ minh họa; hãy thay bằng tài sản và nguồn của bạn.
+Tài liệu dành cho người bắt đầu với một hệ thống chưa có dữ liệu. Bạn cần một nguồn máy chạy Collector được phép đọc như thiết bị thử hoặc bộ mô phỏng. Tên và số liệu trong ảnh chỉ minh họa. Hãy chọn cấu trúc tài sản, cách đặt mã, đơn vị và chu kỳ phù hợp với quy trình của bạn.
+
+Xem [tạo và kiểm Data Model](data-models.md), [giám sát bằng Dashboard](thao-tac-web-console.md#tìm-và-dùng-ký-hiệu-trong-studio) và [xuất dữ liệu](outputs.md). Các tính năng trên nhánh phát triển có thể mới hơn bản đóng gói.
 
 Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn hình](thao-tac-web-console.md) để tra nút, menu, phím tắt, bộ lọc và trạng thái. Khi cấu hình hoặc sửa lỗi, xem [biểu mẫu, kiểm tra và xác nhận](cau-hinh-va-van-hanh.md).
 
@@ -16,6 +18,7 @@ Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn h
 ## Mục lục
 
 - [Đọc dữ liệu, cấp quyền ứng dụng, chuyển sự kiện và đối soát báo cáo](tich-hop-du-lieu.md)
+- [Outputs · Gửi dữ liệu tới MES, ERP và WMS, thử payload và chống ghi trùng](outputs.md)
 
 - [0. Quickstart từ hệ thống trống](#0-quickstart-từ-hệ-thống-trống)
 - [1. Kiến trúc và Overview](#1-kiến-trúc-và-overview)
@@ -111,7 +114,7 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 |---|---|---|
 | `MQTT` | Host/port broker, xác thực/TLS | Topic; đường dẫn trường trong payload nếu là JSON |
 | `Modbus TCP` | Host/port thiết bị hoặc gateway | Unit ID, vùng/register, địa chỉ, kiểu giải mã và thứ tự byte/word theo tài liệu thiết bị |
-| `OPC UA` | Endpoint và cấu hình bảo mật/xác thực | Node ID chính xác, chu kỳ lấy mẫu phù hợp |
+| [OPC UA](opc-ua.md) | Endpoint, chứng thư ứng dụng và chính sách máy chủ | Node ID chính xác, chu kỳ lấy mẫu phù hợp |
 | `HTTP / REST` | Base URL, xác thực và chu kỳ đọc | Path nguồn, kiểm tra response và đường dẫn trường |
 | `WebSocket` | URL kết nối, xác thực nếu nguồn yêu cầu | Định dạng message, trường nguồn và chu kỳ phát dữ liệu nếu áp dụng |
 
@@ -181,7 +184,7 @@ Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá tr�
 
 1. Vào `Data Models`, tạo model. Ở **`Basics`** đặt tên, mô tả và tài nguyên/ngữ cảnh phù hợp. Chọn một máy vừa có Signal để thử nhanh.
 2. Ở **`Body`**, xây cấu trúc trường, đặt tên, kiểu và đơn vị. Với một field nhiệt độ, gắn trực tiếp tín hiệu hoặc khai báo rule tính giá trị; giữ đúng kiểu mà widget/recorder cần.
-3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[AA10-01].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
+3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[UNIT-17].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
 4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Để chuyển kết quả, mở [Integrations](tich-hop-du-lieu.md) và kiểm tra quyền của từng trường đầu ra.
 5. Dùng `Duplicate` để tạo bản sao, hoặc `Duplicate to resources…` để tái sử dụng model cho nhiều tài nguyên. Kiểm tra nguồn tham chiếu đã được ánh xạ đúng cho từng tài nguyên; tài nguyên thiếu tín hiệu tương ứng phải được cấu hình trước.
 

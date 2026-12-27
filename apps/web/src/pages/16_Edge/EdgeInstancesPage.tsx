@@ -1,3 +1,4 @@
+import { deliveryLabel, displayState, fleetDisplayNames, stamp } from './edgePresentation';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
@@ -79,6 +80,7 @@ export const EdgeInstancesPage: React.FC = () => {
     );
   }
 
+  const names = fleetDisplayNames(items);
   const filtered = !!search.trim() || linkFilter !== 'ALL' || syncFilter !== 'ALL';
 
   const handleCenterInvite = async () => {
@@ -174,7 +176,7 @@ export const EdgeInstancesPage: React.FC = () => {
           className="fx-input h-9 w-auto max-w-full"
         >
           <option value="ALL">Sync: All</option>
-          <option value="UP_TO_DATE">Up to date</option>
+          <option value="UP_TO_DATE">On schedule</option>
           <option value="INITIAL_SYNC">Initial sync</option>
           <option value="PAUSED">Paused</option>
         </select>
@@ -212,16 +214,16 @@ export const EdgeInstancesPage: React.FC = () => {
                 <Link to={`/edge/instances/${encodeURIComponent(edge.id)}`}
                   className="block h-full rounded-xl border border-fx-border bg-white p-4 text-[12px] text-fx-body shadow-sm hover:border-slate-400 focus-visible:outline-fx-ink">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[14px] font-semibold text-fx-ink" title={edge.label}>{edge.label}</span>
-                    <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
+                    <span className="truncate text-[14px] font-semibold text-fx-ink" title={names.get(edge.id)}>{names.get(edge.id)}</span>
+                    <Badge variant={linkBadgeVariant(edge.link_status)}>{displayState(edge.link_status)}</Badge>
                   </div>
-                  <p className="mt-1 truncate font-mono text-[12px] text-fx-muted" title={edge.peer_endpoint}>{edge.peer_endpoint}</p>
                   <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 [&>dt]:text-fx-muted [&>dd]:break-words [&>dd]:text-right">
-                    <dt>Installation</dt><dd className="font-mono">{edge.origin_installation_id.slice(0, 8)}…</dd>
-                    <dt>Mount</dt><dd>{edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}</dd>
-                    <dt>Runtime</dt><dd>{edge.runtime_health}</dd>
-                    <dt>Sync / Catalog</dt><dd>{edge.sync_state} · R{edge.catalog_revision}</dd>
-                    <dt>Last seen</dt><dd>{edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleTimeString() : '—'}</dd>
+                    <dt>Software</dt><dd>{edge.software_version || 'Not reported'}</dd>
+                    <dt>Mount</dt><dd>{displayState(edge.mount_status)}</dd>
+                    <dt>Runtime</dt><dd>{displayState(edge.runtime_health)}</dd>
+                    <dt>Delivery</dt><dd>{deliveryLabel(edge)}</dd>
+                    <dt>Last seen</dt><dd>{stamp(edge.last_seen_at)}</dd>
+                    <dt>Last sync</dt><dd>{stamp(edge.last_successful_sync_at)}</dd>
                   </dl>
                 </Link>
               </li>
@@ -234,10 +236,10 @@ export const EdgeInstancesPage: React.FC = () => {
                 <tr>
                   <th className="px-4 py-3">Name</th>
                   <th className="px-4 py-3">Mount</th>
-                  <th className="px-4 py-3">Address</th>
+                  <th className="px-4 py-3">Software</th>
                   <th className="px-4 py-3">Link</th>
                   <th className="px-4 py-3">Health</th>
-                  <th className="px-4 py-3">Sync / Catalog</th>
+                  <th className="px-4 py-3">Delivery</th>
                   <th className="px-4 py-3">Last seen</th>
                 </tr>
               </thead>
@@ -250,22 +252,21 @@ export const EdgeInstancesPage: React.FC = () => {
                   >
                     <td className="px-4 py-3">
                       <Link className="font-semibold text-[#111B37]" onClick={event => event.stopPropagation()}
-                        to={`/edge/instances/${encodeURIComponent(edge.id)}`}>{edge.label}</Link>
-                      <div className="text-[12px] font-mono text-fx-muted">{edge.origin_installation_id.slice(0, 8)}…</div>
+                        to={`/edge/instances/${encodeURIComponent(edge.id)}`}>{names.get(edge.id)}</Link>
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#334568]">
-                      {edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}
+                      {displayState(edge.mount_status)}
                     </td>
-                    <td className="px-4 py-3 text-[12px] text-[#334568] max-w-[240px]"><span className="block truncate font-mono" title={edge.peer_endpoint}>{edge.peer_endpoint}</span></td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568] max-w-[240px]">{edge.software_version || 'Not reported'}</td>
                     <td className="px-4 py-3">
-                      <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
+                      <Badge variant={linkBadgeVariant(edge.link_status)}>{displayState(edge.link_status)}</Badge>
                     </td>
-                    <td className="px-4 py-3 text-[12px] text-[#334568]">{edge.runtime_health}</td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568]">{displayState(edge.runtime_health)}</td>
                     <td className="px-4 py-3 text-[12px] text-[#334568]">
-                      {edge.sync_state} · R{edge.catalog_revision}
+                      {deliveryLabel(edge)}
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#657794]">
-                      {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleTimeString() : '—'}
+                      {stamp(edge.last_seen_at)}
                     </td>
                   </tr>
                 ))}

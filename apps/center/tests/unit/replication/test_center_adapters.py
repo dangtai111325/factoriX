@@ -180,7 +180,7 @@ async def test_query_replica_history_surfaces_gaps_without_interpolation(monkeyp
         ]
 
     monkeypatch.setattr(adapters, "_safe_one", fake_safe_one)
-    monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(adapters, "_optional_rows", fake_safe_all)
 
     meta = {
         "kind": "signal",
@@ -304,13 +304,13 @@ async def test_resource_index_uses_nested_mount_projection_without_moving_siblin
     tenant, origin, other, parent, root, child, sibling, outside, wrong = (uuid4() for _ in range(9))
     def row(cid, oid, pid):
         return dict(center_id=cid, origin_id=uuid4(), mapped_parent_id=pid, origin_installation_id=oid,
-                    type_key='machine', code='KF-301', name='KF-301', status='ACTIVE')
+                    type_key='machine', code='EQ-7', name='EQ-7', status='ACTIVE')
     technical = [row(root, origin, parent), row(child, origin, root), row(sibling, origin, parent),
                  row(parent, origin, None), row(outside, other, None), row(wrong, other, root)]
     monkeypatch.setattr(adapters, '_safe_all', AsyncMock(return_value=technical))
     monkeypatch.setattr(mounts, 'load_mounted_resource_rows', AsyncMock(return_value=[
-        dict(id=str(root), parent_id=str(outside), path_code='BINH-DUONG/F01'),
-        dict(id=str(child), parent_id=str(root), path_code='BINH-DUONG/F01/KF-301')]))
+        dict(id=str(root), parent_id=str(outside), path_code='GROUP/PLANT-A'),
+        dict(id=str(child), parent_id=str(root), path_code='GROUP/PLANT-A/EQ-7')]))
     projected = await adapters.load_replica_resource_index(_DummySession(), tenant)
     assert projected[str(root)]['parent_id'] == str(outside)
     assert projected[str(child)]['parent_id'] == str(root)
@@ -331,7 +331,8 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     end = start + timedelta(hours=6)
     raw = [{"event_time": start, "value": 2, "stream_kind": stream, "source_quality": "GOOD"}]
     result = [
-        {"bucket": stamp, "mean_v": 2, "low_v": 1, "high_v": 3, "last_v": 3, "num_v": 59}
+        {"bucket": stamp, "mean_v": 2, "low_v": 1, "high_v": 3, "last_v": 3, "num_v": 59,
+         "first_v": 1, "first_ts": max(start, stamp), "last_ts": stamp + timedelta(seconds=4, milliseconds=12)}
         for stamp in (start - timedelta(seconds=5), end - timedelta(seconds=5))
     ]
     client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx"), query_rows=AsyncMock(return_value=result))
@@ -341,7 +342,7 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     monkeypatch.setattr(adapters, "_safe_one", AsyncMock(return_value={
         "current_epoch": 3, "effective_mode": "FULL_HISTORY", "replicated_from": start, "replicated_to": end,
     }))
-    monkeypatch.setattr(adapters, "_safe_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(adapters, "_optional_rows", AsyncMock(return_value=[]))
     monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={source: ReadGrant(origin, "signal")}))
     meta = {"kind": "signal", "mapped_source_id": source, "origin_installation_id": origin, "provenance": {}}
     args = (_DummySession(), tenant, SimpleNamespace(value_type="float64"), meta, start, end, 600)
@@ -351,9 +352,14 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     assert data["bucket_ms"] == 60_000
     assert data["points"][0]["record_kind"] == "AGGREGATE"
     assert data["points"][0]["stream_kind"] == stream
+    assert data["points"][-1]["value"] == 2
+    assert data["points"][-1]["last"] == 3
+    assert data["points"][-1]["last_ts"] == "2026-12-21T16:00:04.012Z"
     assert data["points"][0]["quality"] is None
     sql = client.query_rows.await_args.args[0]
-    assert "origin_epoch >= 3" in sql and "INTERVAL(60000a) FILL(NONE)" in sql
+    assert "origin_epoch = 3" in sql and "INTERVAL(60000a) FILL(NONE)" in sql
+    assert repo.query_replica_history.await_args.kwargs["strict_epoch"] is True
+    assert data["coverage"] == "PARTIAL" and "unverified" in data["notes"][0]
     assert "raw_quality IN ('GOOD', 'UNCERTAIN')" in sql and "LIMIT 601" in sql
     export = await adapters.query_replica_history(*args, mode=mode, resolution="raw")
     assert not export["downsampled"] and export["truncated"]

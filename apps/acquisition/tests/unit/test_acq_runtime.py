@@ -481,3 +481,206 @@ async def test_plain_http_ensure_does_not_load_ssl_context(monkeypatch: pytest.M
     assert called is False
     await conn.close()
 
+
+
+@pytest.mark.asyncio
+async def test_outage_disk_only_work_does_not_wake_live_loop_or_short_circuit_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from factorix.platform.broker import BrokerUnavailableError
+
+    snap = _snapshot([{"name": "a"}])
+    runtime, broker, _control = _runtime({"snap": snap}, tmp_path, {_uid("conn", "a"): GoodDevice()})
+    pub = runtime.publisher
+    pub.background_replay = True
+    spec = next(iter(build_specs(snap).values()))
+    sample = Sample(spec.fields[0]["id"], 42, "GOOD")
+    calls = 0
+
+    class Down:
+        async def publish_observations_partial(self, observations):
+            nonlocal calls
+            calls += 1
+            return [], [(obs, BrokerUnavailableError("offline")) for obs in observations]
+
+    pub.set_broker(Down())
+    sleeping = asyncio.Event()
+    sleep = pub.replay._sleep
+    retries = []
+
+    async def controlled_sleep(seconds: float, *, retry: bool = False) -> None:
+        if retry:
+            retries.append(seconds)
+            sleeping.set()
+        # Hold the real wait open even on heavily loaded CI workers.
+        await sleep(60.0 if retry else seconds, retry=retry)
+
+    monkeypatch.setattr(pub.replay, "_sleep", controlled_sleep)
+    task = asyncio.create_task(runtime._publisher_loop())
+    try:
+        await pub.emit(spec, [sample])
+        async with asyncio.timeout(3):
+            while not pub.spool.pending_count() or not pub.publish_metrics()["stage_calls"].get("flush"):
+                await asyncio.sleep(0.005)
+        await asyncio.wait_for(sleeping.wait(), 2)
+        assert calls == 1 and retries == [0.5]
+        for _ in range(200):
+            pub.replay.wake()  # simulate new arrivals during the 500ms broker outage delay
+            await asyncio.sleep(0)
+        assert calls == 1 and pub.publish_metrics()["stage_calls"]["flush"] == 1
+        pub.set_broker(broker)
+        async with asyncio.timeout(2):
+            while pub.spool.pending_count():
+                await asyncio.sleep(0.01)
+        assert len(broker.observations) == 1
+        assert pub.publish_metrics()["stage_calls"]["flush"] == 1
+    finally:
+        await runtime.close()
+        await asyncio.wait_for(task, 1)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["modbus_tcp", "opcua", "mqtt", "websocket"])
+async def test_reset_restarts_only_affected_tenant_and_rejects_old_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    other = _uid("tenant", "other")
+    names = ["reset", "untouched"]
+    configs = {
+        "opcua": {"endpoint": "opc.tcp://127.0.0.1:4840"},
+        "modbus_tcp": {"host": "127.0.0.1"},
+        "mqtt": {"host": "127.0.0.1", "topics": ["test"]},
+        "websocket": {"url": "ws://127.0.0.1:8080"},
+    }
+    snap = _snapshot([{"name": name, "protocol": protocol, "config": configs[protocol]} for name in names])
+    if protocol == "opcua":
+        for job in snap["jobs"]:
+            job["mode"] = "SUBSCRIBE"
+    snap["connections"][1]["tenant_id"] = other
+    snap["signal_bindings"][1]["tenant_id"] = other
+    snap["tenant_epochs"][other] = 1
+    devices = {_uid("conn", name): AsyncMock() for name in names}
+    runtime, broker, _ = _runtime({"snap": snap}, tmp_path, devices)
+
+    async def wait_for_io(runner):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "_job_main", wait_for_io)
+    try:
+        await runtime.apply_snapshot(snap, 1, "first")
+        a, b = [_uid("job", name) for name in names]
+        old, unaffected = runtime.specs[a], runtime.specs[b]
+        task_a, task_b = runtime.job_tasks[a], runtime.job_tasks[b]
+        conn_a, conn_b = await runtime.connector(old), await runtime.connector(unaffected)
+        before = Sample(old.fields[0]["id"], 999, received_time="2025-01-01T00:00:00+00:00")
+        changed = {**snap, "tenant_epochs": {TENANT_ID: 2, other: 1}}
+        await runtime.apply_snapshot(changed, 2, "second")
+        new = runtime.specs[a]
+        assert new.data_epoch == 2 and old.data_epoch == 1
+        assert task_a.cancelled() and runtime.job_tasks[a] is not task_a
+        assert runtime.job_tasks[b] is task_b
+        conn_a.close.assert_awaited_once()
+        conn_b.close.assert_not_awaited()
+        assert old.connection_id not in runtime.connectors
+        assert await runtime.connector(unaffected) is conn_b
+        assert await runtime.emit(old, [before]) == 0
+        assert await runtime.emit(new, [Sample(new.fields[0]["id"], 100)]) == 1
+        assert await runtime.emit(unaffected, [Sample(unaffected.fields[0]["id"], 200)]) == 1
+        assert await runtime.publisher.flush_once() == (2, False)
+        assert [(str(o.tenant_id), o.value, o.data_epoch) for o in broker.observations] == [
+            (TENANT_ID, 100, 2), (other, 200, 1),
+        ]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_second_report_batch_failure_preserves_unwritten_and_concurrent_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snap = _snapshot([{"name": str(index)} for index in range(601)])
+    runtime, _, control = _runtime({"snap": snap}, tmp_path, {})
+    await runtime.apply_snapshot(snap, 1, "first", start_jobs=False)
+    jobs = {spec.connection_id: spec.job_id for spec in runtime.specs.values()}
+    ids = sorted(jobs)
+    for cid, jid in jobs.items():
+        runtime.record_failure(cid, ConnectorError("TIMEOUT", "first read"), job_id=jid)
+        runtime.record_ok(cid, 1, 5, job_id=jid)
+    attempts = []
+
+    async def flush(batch):
+        attempts.append(batch)
+        if len(attempts) == 1:
+            runtime.record_ok(ids[0], 1, 2, job_id=jobs[ids[0]])
+        if len(attempts) == 2:
+            raise TimeoutError("batch two locked")
+        return 0  # successful, no change to persisted health
+
+    monkeypatch.setattr(control, "flush_connection_reports", flush)
+    try:
+        with pytest.raises(TimeoutError, match="batch two"):
+            await runtime.send_heartbeat()
+        assert len(control.heartbeats) == 1
+        assert runtime.last_report_at is None
+        assert [len(batch) for batch in attempts] == [500, 101]
+        pending = runtime.connection_report()
+        assert pending[ids[0]]["samples"] == 2 and pending[ids[0]]["reads_ok"] == 1
+        assert all(pending[cid]["samples"] == pending[cid]["reads_failed"] == 0 for cid in ids[1:500])
+        assert all(pending[cid]["samples"] == 5 and pending[cid]["reads_failed"] == 1 for cid in ids[500:])
+        await runtime.send_heartbeat()
+        assert runtime.last_report_at is not None
+        assert set(attempts[2]) | set(attempts[3]) == set(ids)
+        assert all(row["samples"] == row["reads_ok"] == row["reads_failed"] == 0
+                   for row in runtime.connection_report().values())
+        assert all(state["samples"] == 0 for state in runtime.conn_states.values())
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_later_report_batches_not_starved_by_locked_first_batch(tmp_path: Path, monkeypatch):
+    snap = _snapshot([{"name": str(index)} for index in range(501)])
+    runtime, _, control = _runtime({"snap": snap}, tmp_path, {})
+    await runtime.apply_snapshot(snap, 1, "first", start_jobs=False)
+    for spec in runtime.specs.values():
+        runtime.record_ok(spec.connection_id, 1, 3, job_id=spec.job_id)
+    tail = max(runtime.conn_states)
+
+    async def locked(batch):
+        if tail not in batch:
+            raise TimeoutError("locked row")
+        return len(batch)
+
+    monkeypatch.setattr(control, "flush_connection_reports", locked)
+    try:
+        for _ in range(2):
+            with pytest.raises(TimeoutError, match="locked row"):
+                await runtime.send_heartbeat()
+        pending = runtime.connection_report()
+        assert pending[tail]["samples"] == 0
+        assert all(row["samples"] == 3 for cid, row in pending.items() if cid != tail)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_queued_command_with_only_report_reserve_left_never_opens_connector(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    runtime, _, control = _runtime({"snap": _snapshot([])}, tmp_path, {})
+    run, report = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(runtime.commissioner, "run", run)
+    monkeypatch.setattr(control, "finish_commissioning", report)
+    try:
+        await runtime._run_command({
+            "id": "late", "_claimed_at": "claim", "_deadline": asyncio.get_running_loop().time() + 1.5,
+        })
+        run.assert_not_called()
+        report.assert_awaited_once()
+        assert report.await_args.args[1]["error_code"] == "TIMEOUT"
+        assert report.await_args.args[1]["_claimed_at"] == "claim"
+    finally:
+        await runtime.close()

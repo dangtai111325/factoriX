@@ -12,9 +12,11 @@ Architectural invariants (§5.2, §5.3, §6.2, §8.3, ADR-002, ADR-008):
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
+from hashlib import sha256
 import json
 import logging
 import math
@@ -24,17 +26,12 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-try:
-    from factorix.platform.csv_safe import csv_cell, csv_row, sanitize_csv_cell
-except ImportError:
-    from factorix.domain.csv_safe import csv_cell, csv_row
-    sanitize_csv_cell = csv_cell
-
 from factorix.application.history.query_service import pg_fallback_enabled
 from factorix.application.live.freshness_service import freshness_service
 from factorix.application.replication.adapters import enrich_replica_historian_sources, query_replica_history
 from factorix.application.replication.read_access import replica_grants
 from factorix_core.tdengine.naming import REPLICA_STABLES, is_replica_subtable
+from factorix.domain.quality import Quality
 from factorix.domain.signal_state import canonical_stale_after_ms  # noqa: F401
 from factorix.modules.common import (
     as_uuid,
@@ -60,12 +57,16 @@ from factorix.modules.live_state import (
     extract_runtime_health,
     get_live_state_provider,
 )
+from factorix.modules import historian_export as HX
 from factorix.modules import historian_recorded as HR
 from factorix.modules import historian_sources as HSRC
+from factorix.modules.history_budget import MAX_BYTES, MAX_ROWS, MAX_SERIES
+from factorix.modules.providers import ModelSnapshotRecord
 from factorix.modules import historian_views as HV
 from factorix.modules import storage_bindings as SB
 from factorix.modules.storage_dsl import tenant_td_database
 from factorix.platform.errors import AppError
+from factorix.platform import operational_v2 as op2
 from factorix.platform.tdengine import (
     TDEngineError,
     op_subtable_name,
@@ -388,9 +389,9 @@ def _build_sql_preview(
     )
 
 
-MAX_SERIES = 20
+MAX_CHART_POINTS = MAX_SERIES * MAX_ROWS
+MAX_CHART_BYTES = 32 * MAX_BYTES
 DEFAULT_MAX_POINTS = 1500
-EXPORT_MAX_ROWS_PER_SERIES = 100_000
 
 
 def _collect_sources(payload: Mapping[str, Any]) -> list[HSRC.SeriesSource]:
@@ -427,7 +428,8 @@ async def _enrich_sources(session: AsyncSession, tenant_id: UUID, sources: list[
             session,
             """
             SELECT s.id, s.key, s.display_name, s.unit, s.data_type, s.expected_interval_ms,
-                   r.id AS resource_id, r.name AS resource_name, nb.connection_id, nb.job_interval_ms
+                   r.id AS resource_id, r.code AS resource_code, r.name AS resource_name,
+                   nb.connection_id, nb.job_interval_ms
             FROM signal_definitions s LEFT JOIN resources r ON r.id = s.resource_id
             LEFT JOIN LATERAL (
                 SELECT j.connection_id, j.interval_ms AS job_interval_ms
@@ -459,13 +461,14 @@ async def _enrich_sources(session: AsyncSession, tenant_id: UUID, sources: list[
                 )
                 src.resource_id = str(m["resource_id"]) if m.get("resource_id") else None
                 src.resource_name = m.get("resource_name")
-                src.label = f"{m.get('resource_name')} \u00b7 {m['key']}" if m.get("resource_name") else str(m["key"])
+                resource_label = m.get("resource_code") or src.resource_name
+                src.label = f"{resource_label} \u00b7 {m['key']}" if resource_label else str(m["key"])
     model_ids = [s.model_id for s in sources if s.model_id]
     if model_ids:
         rows = await fetch_all(
             session,
             """
-            SELECT m.id, m.display_name, m.spec_json, r.id AS resource_id, r.name AS resource_name
+            SELECT m.id, m.display_name, m.spec_json, m.version, r.id AS resource_id, r.name AS resource_name
             FROM output_groups m LEFT JOIN resources r ON r.id = m.resource_id
             WHERE m.tenant_id = :tenant_id AND m.id = ANY(:ids)
             """,
@@ -480,9 +483,10 @@ async def _enrich_sources(session: AsyncSession, tenant_id: UUID, sources: list[
             if m is None:
                 src.notes.append("Data Model not found in this tenant.")
                 continue
-            leaves = {leaf["path"]: leaf for leaf in SB.model_leaf_fields(m.get("spec_json"))}
+            leaves = {leaf["path"]: leaf for leaf in SB.model_leaf_fields(m.get("spec_json"), include_generated=True)}
             leaf = leaves.get(src.field_path or "")
             src.value_type = leaf["data_type"] if leaf else None
+            src.unit = leaf.get("unit") if leaf else None
             src.resource_id = str(m["resource_id"]) if m.get("resource_id") else None
             src.resource_name = m.get("resource_name")
             src.label = f"{m['display_name']} \u00b7 {src.field_path}"
@@ -491,6 +495,7 @@ async def _enrich_sources(session: AsyncSession, tenant_id: UUID, sources: list[
                 src.database, src.table, src.column = owner["database"], owner["subtable"], owner["column"]
             else:
                 src.snapshot_group = src.model_id
+                src.model_revision = m.get("version")
     for src in sources:
         if src.kind == "subtable" and src.database and src.table:
             reg = await fetch_one(
@@ -513,11 +518,7 @@ async def _tenant_owns_database(session: AsyncSession, tenant_id: UUID, db: str)
     return bool(row)
 
 
-def _iso(ts: datetime) -> str:
-    """``YYYY-MM-DDTHH:MM:SS.mmmZ`` (same text as ``iso_ms``, ~4x faster: it runs once per point)."""
-    if ts.tzinfo is not timezone.utc:
-        ts = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
-    return ts.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
+_iso = HSRC.sample_timestamp
 
 
 def _point(src: HSRC.SeriesSource, ts: datetime, value: Any, quality: str | None, record_kind: str,
@@ -530,6 +531,50 @@ def _point(src: HSRC.SeriesSource, ts: datetime, value: Any, quality: str | None
             if v is not None and v is not False:
                 pt[k] = v
     return pt
+
+
+_SERIES_CURSOR = "series-v1:"
+
+
+def _cursor_for_series(sources: list[HSRC.SeriesSource], cursor: str | None) -> dict[str, str | None]:
+    """An exhausted source remains exhausted when another series still has rows."""
+    keys = {source.key for source in sources}
+    if not cursor or (len(keys) == 1 and not cursor.startswith(_SERIES_CURSOR)):
+        return dict.fromkeys(keys, cursor)
+    if cursor.startswith(_SERIES_CURSOR):
+        try:
+            positions = json.loads(cursor[len(_SERIES_CURSOR):])
+        except (ValueError, RecursionError):
+            positions = None
+        if (isinstance(positions, dict) and set(positions) == keys and any(positions.values())
+                and all(v is None or (isinstance(v, str) and v) for v in positions.values())):
+            return positions
+    raise AppError(422, "INVALID_CURSOR", "Use the cursor returned for the same set of series.")
+
+
+def _next_query_cursor(series: list[dict[str, Any]]) -> str | None:
+    if len(series) == 1:
+        return series[0].get("next_cursor")
+    positions = {sr["series_key"]: sr.get("next_cursor") for sr in series}
+    if not any(positions.values()):
+        return None
+    return _SERIES_CURSOR + json.dumps(positions, separators=(",", ":"))
+
+
+def _raw_position(cursor: str | None, start: datetime, end: datetime, composite: str | None) -> tuple[datetime | None, int]:
+    """A plain ISO cursor resumes after a timestamp. At a composite-key boundary, retain
+    the number of rows already consumed at that timestamp in deterministic key order."""
+    if not cursor:
+        return None, 0
+    iso, sep, count = cursor.partition("#")
+    after = HSRC._utc(iso)
+    if after is None or after < start or after >= end:
+        raise AppError(422, "INVALID_CURSOR", "Use a raw cursor within the same time window.")
+    if not sep:
+        return after, 0
+    if not composite or not re.fullmatch(r"[1-9][0-9]{0,8}", count):
+        raise AppError(422, "INVALID_CURSOR", "Use the returned cursor for this table.")
+    return after, int(count)
 
 
 async def _read_table_series(
@@ -548,6 +593,7 @@ async def _read_table_series(
     bucket_ms: int | None,
     record_kind: str,
     schema: list[tuple[str, str, str]] | None = None,
+    include_total: bool = True,
 ) -> dict[str, Any]:
     """One series. Usually ONE TDengine round trip:
 
@@ -582,37 +628,59 @@ async def _read_table_series(
     async def as_buckets() -> dict[str, Any]:
         bms = bucket_ms or HSRC.choose_bucket_ms(start_dt, end_dt, max_points)
         rows = await reader.buckets(db, table, ts_col, value_col, quality_col, start_dt, end_dt, epoch_col, epoch, bms)
-        meta.update(downsampled=True, bucket_ms=bms, total=sum(r["count"] for r in rows), times=[r["ts"] for r in rows])
+        # A partial leading window begins before the requested range. Keep its samples on the chart.
+        times = [max(r["ts"], start_dt) for r in rows]
+        meta.update(downsampled=True, bucket_ms=bms, total=sum(r["count"] for r in rows), times=times)
         meta["points"] = [
-            _point(src, r["ts"], r["avg"], None, "AGGREGATE", {"min": r["min"], "max": r["max"], "count": r["count"], "last": r["last"]})
-            for r in rows
+            _point(src, ts, r["avg"], None, "AGGREGATE", {
+                "min": r["min"], "max": r["max"], "count": r["count"],
+                "first": r.get("first"), "last": r.get("last"),
+                "first_ts": _iso(r["first_ts"]) if r.get("first_ts") else None,
+                "last_ts": _iso(r["last_ts"]) if r.get("last_ts") else None,
+            })
+            for ts, r in zip(times, rows, strict=True)
         ]
         return meta
 
     def as_raw(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if epoch_col:
+            meta["data_epoch"] = epoch
         meta["times"] = [r["ts"] for r in rows]  # kept as datetimes for gap stats / quality segments
         return [_point(src, r["ts"], HSRC.decode_value(r["value"], base),
                        (str(r["quality"]).upper() if r.get("quality") else None), record_kind,
-                       {"source_time": _iso(r["source_time"])} if r.get("source_time") else None) for r in rows]
+                       {"source_time": _iso(r["source_time"]) if r.get("source_time") else None,
+                        "event_uid": r.get("event_uid"), "data_epoch": r.get("data_epoch")}) for r in rows]
 
     if numeric and resolution == "bucket":
         return await as_buckets()
+    composite = next((name for name, _, note in schema[1:] if "COMPOSITE" in note), None)
     if resolution == "raw":
-        after = HSRC._utc(cursor) if cursor else None
+        after, at_offset = _raw_position(cursor, start_dt, end_dt, composite)
         rows = await reader.raw(db, table, ts_col, value_col, quality_col, start_dt, end_dt, epoch_col, epoch,
-                                max_points, after=after, source_time_col=source_time_col)
-        meta["points"] = as_raw(rows)
-        if len(rows) >= max_points:
-            meta["next_cursor"] = iso_ms(rows[-1]["ts"])
+                                max_points + 1, after=after, source_time_col=source_time_col,
+                                composite=composite, at_offset=at_offset, event_uid_col="event_uid" in types)
+        page = rows[:max_points]
+        meta["points"] = as_raw(page)
+        if len(rows) > max_points:
+            last = page[-1]["ts"]
+            position = _iso(last)
+            if rows[max_points]["ts"] == last:
+                if not composite:
+                    raise AppError(422, "AMBIGUOUS_CURSOR", "Cannot page identical timestamps without a secondary key.")
+                consumed = sum(r["ts"] == last for r in page) + (at_offset if after == last else 0)
+                position += f"#{consumed}"
+            meta["next_cursor"] = position
+        if include_total and (meta["next_cursor"] or cursor):
             meta["total"] = await reader.count(db, table, ts_col, value_col, start_dt, end_dt, epoch_col, epoch)
         else:
-            meta["total"] = len(rows) if not cursor else None
+            meta["total"] = len(page)
         return meta
     span_ms = (end_dt - start_dt).total_seconds() * 1000.0
     if numeric and src.expected_interval_ms and span_ms / max(1, src.expected_interval_ms) > 2 * max_points:
         return await as_buckets()
     rows = await reader.raw(db, table, ts_col, value_col, quality_col, start_dt, end_dt, epoch_col, epoch,
-                            max_points + 1, newest_first=True, source_time_col=source_time_col)
+                            max_points + 1, newest_first=True, source_time_col=source_time_col,
+                            **({"composite": composite, "event_uid_col": True} if composite == "op_key" else {}))
     if len(rows) <= max_points:
         meta.update(points=as_raw(rows), total=len(rows))
         return meta
@@ -669,8 +737,8 @@ async def query_historian(
 ) -> dict[str, Any]:
     """Multi-series Historian query over signals, Data Model fields and user subtables.
 
-    Flow (D1): all PostgreSQL work first (source resolution, epoch, tenant checks), then the TDengine
-    reads of every series — and of the compare window — run concurrently (bounded by ``TD_PARALLEL``),
+    Flow (D1): resolve sources, epoch and permissions, then verify each local snapshot ring against
+    the committed evaluations. Remaining TDengine reads run concurrently (bounded by ``TD_PARALLEL``),
     one round trip per series in the common case, long ranges aggregated by TDengine (INTERVAL).
     Points are compact (``ts, value, quality, record_kind`` + bucket/lineage extras when present) and the
     response carries them once, in ``series_list``. Recorded mode requires stored rows. Operational history may
@@ -688,10 +756,14 @@ async def query_historian(
     start_dt, end_dt = _parse_time_bounds(start_val, end_val, payload_dict.get("range"))
     if end_dt - start_dt > timedelta(days=366):
         raise AppError(422, "RANGE", "The Historian window is limited to 366 days.")
-    max_points = min(max(int(payload_dict.get("max_points") or payload_dict.get("limit") or DEFAULT_MAX_POINTS), 1),
-                     int(payload_dict.get("_max_points_cap") or 5000))
+    # Exports use the same bounded pages. No request property can raise the limit.
+    try:
+        requested = int(payload_dict.get("max_points") or payload_dict.get("limit") or DEFAULT_MAX_POINTS)
+        bucket_ms = int(payload_dict["bucket_ms"]) if payload_dict.get("bucket_ms") is not None else None
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise AppError(422, "HISTORY_LIMIT", "Use integer values for max_points and bucket_ms.") from exc
+    max_points = min(max(requested, 1), MAX_ROWS)
     cursor = str(payload_dict.get("cursor")) if payload_dict.get("cursor") else None
-    bucket_ms = int(payload_dict["bucket_ms"]) if payload_dict.get("bucket_ms") else None
     if bucket_ms is not None and not 1000 <= bucket_ms <= 86_400_000:
         raise AppError(422, "BUCKET", "Bucket must be between 1 second and 1 day.")
     try:
@@ -702,6 +774,24 @@ async def query_historian(
     if resolution not in {"auto", "raw", "bucket"}:
         resolution = "auto"
     quality_filter = payload_dict.get("quality_filter") or payload_dict.get("quality")
+    positions = _cursor_for_series(sources, cursor)
+    if cursor:
+        if compare_ms or resolution == "bucket":
+            raise AppError(422, "INVALID_CURSOR", "Page the raw series of each comparison window separately.")
+        resolution = "raw"
+
+    # A comparison consumes a second independent set of intervals. Never
+    # discard the trailing part of a bucketed series to make it fit.
+    if _export_refs is None:
+        per_series = min(MAX_ROWS, MAX_CHART_POINTS // (max(1, len(sources)) * (2 if compare_ms else 1)))
+        if resolution != "raw" and bucket_ms is not None:
+            HSRC.check_buckets(start_dt, end_dt, bucket_ms, limit=per_series)
+            if compare_ms:
+                shift = timedelta(milliseconds=compare_ms)
+                HSRC.check_buckets(start_dt - shift, end_dt - shift, bucket_ms, limit=per_series)
+        if max_points > per_series:
+            raise AppError(422, "HISTORY_TOO_LARGE",
+                           f"This comparison supports max_points={per_series}. Choose fewer series or lower max_points.")
 
     # ---- PostgreSQL phase (one session, sequential)
     await _enrich_sources(session, tenant_id, sources)
@@ -728,7 +818,8 @@ async def query_historian(
     ctx = _SeriesContext(
         reader=HSRC.TableSeriesReader(provider.client) if provider is not None else None,
         tenant_id=tenant_id, tenant_db=tenant_td_database(tenant_id), epoch=active_epoch_num, mode=mode,
-        resolution=resolution, max_points=max_points, cursor=cursor, bucket_ms=bucket_ms,
+        resolution=resolution, max_points=max_points, cursor=None, bucket_ms=bucket_ms,
+        exporting=_export_refs is not None,
     )
     # Session-bound series (PG fallback, designer recorded/reconstructed, or Edge replica) cannot run concurrently.
     session_bound: dict[str, dict[str, Any]] = {}
@@ -738,6 +829,11 @@ async def query_historian(
     for window in [(start_dt, end_dt)] + ([(start_dt - timedelta(milliseconds=compare_ms),
                                             end_dt - timedelta(milliseconds=compare_ms))] if compare_ms else []):
         for src in sources:
+            if cursor and positions[src.key] is None:
+                session_bound[f"{src.key}|{window[0].isoformat()}"] = {
+                    "points": [], "total": 0, "status": "NO_DATA", "notes": ["This series ended on an earlier page."],
+                }
+                continue
             if src.key in replica_meta:
                 key = f"{src.key}|{window[0].isoformat()}"
                 targets = center_targets.get(src.key, [])
@@ -754,8 +850,12 @@ async def query_historian(
                     else:
                         managed_reads[key] = targets[0]
                 else:
+                    after, at_offset = _raw_position(positions[src.key], window[0], window[1], "event_key")
+                    if after is not None and not at_offset:
+                        raise AppError(422, "INVALID_CURSOR", "Use the returned replica cursor.")
                     info = await query_replica_history(
                         session, tenant_id, src, meta, window[0], window[1], max_points,
+                        after=after, at_offset=at_offset,
                         mode=mode, _request_grants=grants, bucket_ms=bucket_ms,
                         resolution=resolution if str(quality_filter or "ALL").upper() == "ALL" else "raw",
                     )
@@ -771,10 +871,10 @@ async def query_historian(
                         "notes": ["Multiple Managed targets exist. Choose a specific recorded table."],
                     }
                     continue
-                if provider is None and mode == "recorded":
+                if provider is None and mode in ("recorded", "reconstructed"):
                     session_bound[key] = {
                         "points": [], "total": 0, "status": "UNAVAILABLE", "fidelity": "managed_recorded",
-                        "notes": ["Stored history requires TDengine. No operational values were substituted."],
+                        "notes": ["Stored and Reconstructed history require TDengine. No Raw values were substituted."],
                     }
                     continue
                 if local:
@@ -784,12 +884,14 @@ async def query_historian(
                     info = {"status": "NO_DATA", "points": [], "total": 0, "fidelity": "operational",
                             "notes": ["TDengine history is not configured and the PostgreSQL observations fallback is disabled."]}
                 elif provider is None:
-                    info = await _pg_signal_points(session, tenant_id, src, window[0], window[1], max_points)
+                    info = await _pg_signal_points(session, tenant_id, src, window[0], window[1], max_points,
+                                                   positions[src.key])
                     info["fidelity"] = "postgres_fallback"
                     info["notes"] = ["TDengine history is not configured; showing PostgreSQL observations."]
                 else:
                     info = await _legacy_mode_points(provider, session, tenant_id, src, window[0], window[1], mode,
-                                                     max_points, cursor, active_epoch_num)
+                                                     max_points, positions[src.key], active_epoch_num,
+                                                     exporting=_export_refs is not None)
                     info["fidelity"] = "managed_recorded" if mode == "recorded" else "reconstructed"
                 session_bound[key] = info
 
@@ -803,12 +905,13 @@ async def query_historian(
         async with sem:
             target = managed_reads.get(f"{src.key}|{w_start.isoformat()}")
             if target is None:
-                return await _series_info(ctx, src, w_start, w_end)
+                return await _series_info(replace(ctx, cursor=positions[src.key]), src, w_start, w_end)
             try:
                 info = await _read_table_series(
                     ctx.reader, src, db=target["database"], table=target["subtable"], value_col=target["column"],
                     start_dt=w_start, end_dt=w_end, epoch=ctx.epoch, resolution=ctx.resolution,
-                    max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED",
+                    max_points=ctx.max_points, cursor=positions[src.key], bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED",
+                    include_total=not ctx.exporting,
                 )
             except TDEngineError:
                 info = {"points": [], "total": 0, "status": "ERROR", "notes": ["Managed history query failed."]}
@@ -824,9 +927,18 @@ async def query_historian(
     if compare_ms:
         shift = timedelta(milliseconds=compare_ms)
         windows.append((start_dt - shift, end_dt - shift))
+    if mode == "operational" and ctx.reader is not None:
+        # Finish session-bound receipt reads before gathering independent TDengine queries.
+        local = [src for src in sources if src.snapshot_group and src.value_type and src.key not in replica_meta]
+        await _snapshot_windows(session, ctx, local, windows, session_bound)
     infos = await asyncio.gather(*[one(src, w0, w1) for (w0, w1) in windows for src in sources])
     main = [_series_result(src, infos[i], start_dt, end_dt, mode, quality_filter) for i, src in enumerate(sources)]
-    if mode == "recorded":
+    if _export_refs is not None:
+        # Account for raw samples before quality and field filters. This is
+        # private to the synchronous export, not part of the chart response.
+        for sr, info in zip(main, infos, strict=True):
+            sr["_scanned"] = info.get("scanned", len(info.get("points", [])))
+    elif mode == "recorded":
         await _add_recorded_in(session, tenant_id, sources, main)
     compare: dict[str, Any] | None = None
     if compare_ms:
@@ -838,7 +950,7 @@ async def query_historian(
                 moved = HSRC._utc(pt["ts"])
                 if moved is not None:
                     pt["original_ts"] = pt["ts"]
-                    pt["ts"] = iso_ms(moved + shift)
+                    pt["ts"] = _iso(moved + shift)
         compare = {"offset_ms": compare_ms, "start": _z(w0), "end": _z(w1),
                    "series_list": prev, "stats": [sr["stats"] for sr in prev]}
 
@@ -857,7 +969,7 @@ async def query_historian(
         "series": {sr["series_key"]: {k: v for k, v in sr.items() if k not in ("points", "quality_segments")} for sr in main},
         "series_list": main,
         "stats": [sr["stats"] for sr in main],
-        "next_cursor": next((sr["next_cursor"] for sr in main if sr.get("next_cursor")), None),
+        "next_cursor": _next_query_cursor(main) if not compare_ms else None,
         "coverage_notes": [n for sr in main for n in sr["coverage_notes"]],
     }
 
@@ -895,23 +1007,118 @@ class _SeriesContext:
     max_points: int
     cursor: str | None
     bucket_ms: int | None
+    exporting: bool = False
+
+
+def _snapshot_info(
+    src: HSRC.SeriesSource, records: list[ModelSnapshotRecord], start: datetime, end: datetime,
+    verdicts: dict[datetime, dict[str, str]],
+) -> dict[str, Any]:
+    path = src.field_path or ""
+    points = HSRC.snapshot_points(records, path, start, end)
+    for point in points:
+        # A field error is direct negative evidence, even if a contradictory receipt says GOOD.
+        if point["quality"] is None:
+            quality = verdicts.get(point["ts"], {}).get(path)
+            point["quality"] = "BAD" if quality == "GOOD" and point["value"] is None else quality
+    notes = [*src.notes, "This field is not recorded. Only the model's recent samples are kept "
+             f"({len(records)} available); record it in Storage Management for full history."]
+    if any(p["quality"] is None for p in points):
+        notes.append("Unverified snapshots are excluded from the GOOD average.")
+    return {"fidelity": "model_snapshots", "notes": notes, "total": len(points),
+            "points": [_point(src, p["ts"], p["value"], p["quality"], "MODEL_SAMPLE") for p in points]}
+
+
+async def _snapshot_verdicts(
+    session: AsyncSession, ctx: _SeriesContext, sources: list[HSRC.SeriesSource],
+    records: list[ModelSnapshotRecord],
+) -> dict[datetime, dict[str, str]]:
+    """Verify the retained bytes and each selected field against the committed evaluation."""
+    model, revision = sources[0].model_id, sources[0].model_revision
+    if not model or revision is None:
+        return {}
+    expected = {r.sampled_at: sha256(r.body.encode("utf-8")).digest() for r in records
+                if r.group_id == model and r.data_epoch == ctx.epoch}
+    if not expected:
+        return {}
+    paths = [s.field_path for s in sources if s.field_path]
+    # Bound both dimensions (500 ring samples and the selected paths). The receipt primary
+    # key is (tenant_id, model_id, sampled_at). Keep diagnostic details out of the response.
+    rows = await fetch_all(session, """
+        SELECT sampled_at, body_digest,
+               ARRAY(SELECT field_outcomes -> p.path ->> 'quality'
+                     FROM unnest(CAST(:paths AS text[])) WITH ORDINALITY p(path, n) ORDER BY p.n) AS qualities
+          FROM integration_model_receipts
+         WHERE tenant_id=:tenant AND model_id=:model AND evaluation_epoch=:epoch
+           AND schema_revision=:revision AND sampled_at=ANY(CAST(:times AS timestamptz[]))
+    """, {"tenant": ctx.tenant_id, "model": model, "epoch": ctx.epoch, "revision": revision,
+          "times": list(expected), "paths": paths})
+    known = {q.value for q in Quality}
+    return {row["sampled_at"]: {path: q for path, q in zip(paths, row["qualities"], strict=True) if q in known}
+            for row in rows if expected.get(row["sampled_at"]) == bytes(row["body_digest"])}
+
+
+async def _snapshot_windows(
+    session: AsyncSession, ctx: _SeriesContext, sources: list[HSRC.SeriesSource],
+    windows: list[tuple[datetime, datetime]], results: dict[str, dict[str, Any]],
+) -> None:
+    """One bounded ring and one projected receipt query per model across all paths and windows."""
+    groups: dict[UUID, list[HSRC.SeriesSource]] = {}
+    for src in sources:
+        if src.model_id and any(f"{src.key}|{start.isoformat()}" not in results for start, _ in windows):
+            groups.setdefault(src.model_id, []).append(src)
+    if not groups:
+        return
+    snap = get_model_snapshot_provider()
+    for model, fields in groups.items():
+        try:
+            records = await snap.list_snapshots(ctx.tenant_id, model, limit=500, active_epoch=ctx.epoch) if snap else []
+        except TDEngineError:
+            for src in fields:
+                for start, _ in windows:
+                    results.setdefault(f"{src.key}|{start.isoformat()}", {
+                        "points": [], "total": 0, "fidelity": "model_snapshots", "status": "ERROR",
+                        "notes": ["Model snapshot history query failed."],
+                    })
+            continue
+        records = [r for r in records if r.group_id == model and r.data_epoch == ctx.epoch]
+        selected = [r for r in records if any(start <= r.sampled_at < end for start, end in windows)]
+        verdicts = await _snapshot_verdicts(session, ctx, fields, selected)
+        for src in fields:
+            for start, end in windows:
+                key = f"{src.key}|{start.isoformat()}"
+                if key not in results:
+                    results[key] = _snapshot_info(src, records, start, end, verdicts)
 
 
 async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: datetime, end_dt: datetime) -> dict[str, Any]:
     """TDengine read of one series in one window; never raises for data problems (status + note)."""
     info: dict[str, Any] = {"points": [], "total": 0, "notes": list(src.notes), "fidelity": "operational_full"}
     kw = dict(start_dt=start_dt, end_dt=end_dt, epoch=ctx.epoch, resolution=ctx.resolution,
-              max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms)
+              max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, include_total=not ctx.exporting)
     try:
         if src.kind == "signal" and src.value_type and src.signal_id is not None:
             if ctx.reader is None:
                 return {**info, "status": "UNAVAILABLE"}
+            schema = HSRC.operational_schema(src.value_type)
+            table = op_subtable_name(src.signal_id, src.value_type)
+            client = getattr(ctx.reader, "client", None)
+            if isinstance(client, op2.OfflineOperationalV2):
+                if client.tenant_id != ctx.tenant_id or client.db != ctx.tenant_db:
+                    raise op2.PilotError("TENANT_MISMATCH")
+                table = op2.table_name(src.signal_id, src.value_type)
+                schema.insert(1, ("op_key", "VARCHAR", "COMPOSITE KEY"))
             info.update(await _read_table_series(
-                ctx.reader, src, db=ctx.tenant_db, table=op_subtable_name(src.signal_id, src.value_type), value_col="val",
-                record_kind="RAW_OPERATIONAL", schema=HSRC.operational_schema(src.value_type), **kw))
+                ctx.reader, src, db=ctx.tenant_db, table=table, value_col="val",
+                record_kind="RAW_OPERATIONAL", schema=schema, **kw))
         elif src.kind == "model_field" and src.model_id:
             if not src.value_type:
                 return {**info, "status": "NO_DATA"}
+            if ctx.mode in ("recorded", "reconstructed") and not (src.table and src.database):
+                info["notes"].append("No Managed recording for this field. Switch to Raw for recent model snapshots.")
+                return {**info, "status": "UNAVAILABLE" if ctx.mode == "reconstructed" else "NO_DATA",
+                        "fidelity": "not_recorded" if ctx.mode == "reconstructed" else "managed_recorded",
+                        "effective_mode": None}
             if ctx.reader is None:
                 info["notes"].append("TDengine history is not configured.")
                 return {**info, "status": "UNAVAILABLE"}
@@ -920,17 +1127,11 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
                 info["notes"].append(f"Recorded in {src.database}.{src.table} ({src.column}) according to its recording policy.")
                 info.update(await _read_table_series(ctx.reader, src, db=src.database, table=src.table,
                                                      value_col=src.column, record_kind="MANAGED_RECORDED", **kw))
-            elif ctx.mode == "recorded":
-                info["notes"].append("No Managed binding for this field. Use operational mode to check for recent snapshots.")
-                return {**info, "status": "NO_DATA", "fidelity": "managed_recorded"}
             else:
-                info["fidelity"] = "model_snapshots"
+                # Direct callers without an evaluation session cannot attest positive quality.
                 snap = get_model_snapshot_provider()
                 records = await snap.list_snapshots(ctx.tenant_id, src.model_id, limit=500, active_epoch=ctx.epoch) if snap else []
-                pts = HSRC.snapshot_points(records, src.field_path or "", start_dt, end_dt)
-                info["notes"].append("This field is not recorded. Only the model's recent samples are kept "
-                                     f"({len(records)} available); record it in Storage Management for full history.")
-                info.update(points=[_point(src, p["ts"], p["value"], p["quality"], "MODEL_SAMPLE") for p in pts], total=len(pts))
+                return _snapshot_info(src, records, start_dt, end_dt, {})
         elif src.kind == "subtable" and src.database and src.table:
             info["fidelity"] = "managed_recorded"
             if ctx.reader is None:
@@ -952,6 +1153,27 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
     return info
 
 
+_MAX_SAFE_INTEGER = 2**53 - 1
+_POINT_VALUES = ("value", "first", "last", "min", "max")
+
+
+def _unsafe_integer(value: Any) -> bool:
+    return type(value) is int and abs(value) > _MAX_SAFE_INTEGER
+
+
+def _average(values: list[int | float]) -> int | float | str | None:
+    if not values:
+        return None
+    if any(_unsafe_integer(v) for v in values) and all(type(v) is int for v in values):
+        with localcontext() as ctx:
+            ctx.prec = 40
+            mean = round(Decimal(sum(values)) / len(values), 6)
+            if mean == mean.to_integral_value():
+                return int(mean)
+            return format(mean, "f").rstrip("0")
+    return round(sum(values) / len(values), 6)
+
+
 def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datetime, end_dt: datetime,
                    mode: str, quality_filter: Any) -> dict[str, Any]:
     status = info.get("status") or "OK"
@@ -959,12 +1181,23 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
     times = info.get("times")
     if times is None or len(times) != len(points):
         times = [HSRC._utc(p["ts"]) for p in points]
+    # Keep unknown and filtered model samples as timeline boundaries. Otherwise an
+    # earlier GOOD interval can paint over a sample whose receipt is missing.
+    snapshot_boundaries = None
+    if info.get("fidelity") == "model_snapshots":
+        selected = str(quality_filter or "ALL").upper()
+        snapshot_boundaries = []
+        for t, point in zip(times, points, strict=True):
+            if t is not None:
+                quality = str(point.get("quality") or "").upper()
+                snapshot_boundaries.append((t, quality if selected in ("ALL", quality) else ""))
     if quality_filter and str(quality_filter).upper() != "ALL":
         keep = [i for i, pt in enumerate(points) if str(pt.get("quality") or "").upper() == str(quality_filter).upper()]
         points, times = [points[i] for i in keep], [times[i] for i in keep]
     if status == "OK" and not points:
         status = "NO_DATA"
     downsampled = bool(info.get("downsampled"))
+    verified: list[int | float] = []
     if downsampled:
         mins = [p["min"] for p in points if p.get("min") is not None]
         maxs = [p["max"] for p in points if p.get("max") is not None]
@@ -974,11 +1207,12 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         avg_val = round(wsum / cnt, 6) if cnt else None
         good_count, good_pct, count = None, None, cnt
     else:
-        nums = [float(pt["value"]) for pt in points if isinstance(pt.get("value"), (int, float))
-                and not isinstance(pt.get("value"), bool) and math.isfinite(float(pt["value"]))]
+        nums = [pt["value"] for pt in points if type(pt.get("value")) in (int, float) and math.isfinite(pt["value"])]
+        verified = [pt["value"] for pt in points if str(pt.get("quality") or "").upper() == "GOOD"
+                    and type(pt.get("value")) in (int, float) and math.isfinite(pt["value"])]
         min_val = min(nums) if nums else None
         max_val = max(nums) if nums else None
-        avg_val = round(sum(nums) / len(nums), 6) if nums else None
+        avg_val = _average(nums)
         known = [pt for pt in points if pt.get("quality")]
         good_count = sum(1 for pt in known if str(pt["quality"]).upper() == "GOOD")
         good_pct = round(good_count / len(known) * 100.0, 1) if known else None
@@ -1002,20 +1236,45 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         value_type = info.get("column_type")
         if actual_column or src.column:
             label = f"{label}.{actual_column or src.column}"
+    # The chart value and timestamp of an aggregate identify its mean and window, never a sample.
+    first, last = (points[0], points[-1]) if points else ({}, {})
     stats = {
         "signal_id": src.key, "series_key": src.key, "key": label, "display_name": label,
         "unit": unit, "value_type": value_type, "min": min_val, "max": max_val, "avg": avg_val,
-        "last": points[-1]["value"] if points else None, "last_ts": points[-1]["ts"] if points else None,
+        "verified_numeric_count": len(verified) if not downsampled else None,
+        "verified_avg": _average(verified),
+        "last": last.get("last" if downsampled else "value"),
+        "last_ts": last.get("last_ts" if downsampled else "ts"),
         "count": count, "total": total if total is not None else count, "good_count": good_count, "good_pct": good_pct,
-        "fidelity": info.get("fidelity"), "first": points[0]["value"] if points else None,
-        "first_ts": points[0]["ts"] if points else None, "gap_count": gaps.get("gap_count"),
+        "fidelity": info.get("fidelity"), "first": first.get("first" if downsampled else "value"),
+        "first_ts": first.get("first_ts" if downsampled else "ts"), "gap_count": gaps.get("gap_count"),
         "longest_gap_ms": gaps.get("longest_gap_ms"), "coverage_pct": gaps.get("coverage_pct"),
         "gap_threshold_ms": gap_threshold,
         "max_silence_ms": gaps.get("max_silence_ms") if not info.get("truncated") else None,
     }
     notes = list(info.get("notes") or [])
+    # Convert only at the JSON boundary, after computing numeric statistics. A string
+    # such as a batch identifier "0012" must never become a number.
+    limited = False
+    for pt in points:
+        for field in (_POINT_VALUES if downsampled else ("value",)):
+            if _unsafe_integer(pt.get(field)):
+                limited = True
+                pt[field] = str(pt[field])
+    if limited:
+        for field, value in stats.items():
+            if _unsafe_integer(value):
+                stats[field] = str(value)
+        notes.append("Large integer values use decimal strings. Use Records or a raw export for exact values.")
+        if downsampled:
+            notes.append("Bucket averages are floating-point estimates.")
     info.pop("times", None)
+    effective_mode = info.get("effective_mode", "recorded" if info.get("fidelity") == "managed_recorded" else series_mode)
+    if status == "UNAVAILABLE":
+        effective_mode = None
     out = {
+        "requested_mode": mode, "effective_mode": effective_mode,
+        "integer_precision_limited": limited,
         "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": label,
         "display_name": label, "resource_id": src.resource_id, "resource_name": src.resource_name,
         "value_type": value_type, "unit": unit, "mode": series_mode, "fidelity": info.get("fidelity"),
@@ -1023,11 +1282,14 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         "downsampled": downsampled, "bucket_ms": info.get("bucket_ms"), "truncated": bool(info.get("truncated")),
         "next_cursor": info.get("next_cursor"), "column": info.get("column"), "stats": stats,
         "quality_segments": [] if downsampled else _build_quality_segments(
+            snapshot_boundaries if snapshot_boundaries is not None else
             [(t, str(p.get("quality") or "").upper()) for t, p in zip(times, points, strict=False) if t is not None and p.get("quality")],
             start_dt, end_dt, timedelta(milliseconds=freshness_service().stale_after_ms(
                 src.signal_id, expected_interval_ms=src.expected_interval_ms))),
         "coverage_notes": notes,
     }
+    if "data_epoch" in info:
+        out["data_epoch"] = info["data_epoch"]
     if "recorded_in" in info:
         out["recorded_in"] = info["recorded_in"]
     if "coverage" in info:
@@ -1040,35 +1302,44 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
 
 
 async def _pg_signal_points(session: AsyncSession, tenant_id: UUID, src: HSRC.SeriesSource,
-                            start_dt: datetime, end_dt: datetime, max_points: int) -> dict[str, Any]:
+                            start_dt: datetime, end_dt: datetime, max_points: int, cursor: str | None = None) -> dict[str, Any]:
+    after, at_offset = _raw_position(cursor, start_dt, end_dt, "id")
+    if after is not None and not at_offset:
+        raise AppError(422, "INVALID_CURSOR", "Use the returned observation cursor.")
     obs_rows = await fetch_all(
         session,
         """
-        SELECT id, signal_id, received_time, event_time, source_time, value_json, value_type, unit, quality
+        SELECT id, event_uid, signal_id, received_time, event_time, source_time, value_json, value_type, unit, quality
         FROM observations
         WHERE tenant_id = :tenant_id AND signal_id = :signal_id
           AND event_time >= :start_dt AND event_time < :end_dt
-        ORDER BY event_time ASC
-        LIMIT :lim
+        ORDER BY event_time ASC, id ASC
+        LIMIT :lim OFFSET :at_offset
         """,
-        {"tenant_id": tenant_id, "signal_id": src.signal_id, "start_dt": start_dt, "end_dt": end_dt,
-         "lim": max_points},
+        {"tenant_id": tenant_id, "signal_id": src.signal_id, "start_dt": after or start_dt, "end_dt": end_dt,
+         "lim": max_points + 1, "at_offset": at_offset},
     )
     pts = []
-    for o in obs_rows:
+    page = obs_rows[:max_points]
+    next_cursor = None
+    if len(obs_rows) > max_points:
+        last = page[-1]["event_time"]
+        consumed = sum(o["event_time"] == last for o in page) + (at_offset if after == last else 0)
+        next_cursor = f"{_iso(last)}#{consumed}"
+    for o in page:
         ts = o.get("event_time") or o.get("received_time")
         if ts is None:
             continue
         v_val = _safe_json_dict(o.get("value_json")).get("v") if o.get("value_json") else None
         pts.append(_point(src, ts, v_val, str(o.get("quality") or "").upper() or None, "RAW_OPERATIONAL",
-                          {"source_time": iso_ms(o["source_time"]) if o.get("source_time") else None}))
-    pts.sort(key=lambda p: p["ts"])
-    return {"points": pts, "total": len(pts), "truncated": len(pts) >= max_points}
+                          {"source_time": _iso(o["source_time"]) if o.get("source_time") else None,
+                           "event_uid": o.get("event_uid")}))
+    return {"points": pts, "total": len(pts), "truncated": bool(next_cursor), "next_cursor": next_cursor}
 
 
 async def _legacy_mode_points(provider: TDengineHistoryRepository, session: AsyncSession, tenant_id: UUID,
                               src: HSRC.SeriesSource, start_dt: datetime, end_dt: datetime, mode: str,
-                              max_points: int, cursor: str | None, epoch: int) -> dict[str, Any]:
+                              max_points: int, cursor: str | None, epoch: int, *, exporting: bool = False) -> dict[str, Any]:
     """Recorded / reconstructed signal history (designer datasets), paged to ``max_points``.
 
     A recorded series can hold far more rows than one page (e.g. 1,500 rows covered only the first
@@ -1081,8 +1352,10 @@ async def _legacy_mode_points(provider: TDengineHistoryRepository, session: Asyn
     notes: list[str] = []
     win_end = min(end_dt, start_dt + timedelta(days=31))
     if win_end < end_dt:
+        if exporting:
+            raise AppError(422, "RANGE", "Split this recorded export into windows of at most 31 days.")
         notes.append("Recorded/reconstructed views are limited to 31 days; showing the first 31 days.")
-    if mode == "recorded":
+    if mode == "recorded" and not exporting:
         page = await provider.query_raw(
             tenant_id, signal_id=src.signal_id, start=start_dt, end=win_end, limit=max_points,
             mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
@@ -1091,20 +1364,25 @@ async def _legacy_mode_points(provider: TDengineHistoryRepository, session: Asyn
         notes = list(dict.fromkeys([*notes, *page.coverage_notes]))
         # The repository adds its own "most recent" note when it trims the page; keep only the wording
         # below so the panel shows one clear sentence instead of two near-duplicates.
+        truncated = bool(page.next_cursor) or any(n.startswith("Showing the most recent ") for n in notes)
         notes = [n for n in notes if not n.startswith("Showing the most recent ")]
         pts = [_point(src, p.event_time, p.value, p.quality, p.record_kind,
                       {"source_time": iso_ms(p.source_time) if p.source_time else None,
                        "reason_code": p.reason_code, "event_uid": p.event_uid, "virtual": p.virtual,
                        "data_epoch": p.data_epoch})
                for p in page.items]
-        if len(pts) >= max_points:
+        if truncated:
             notes.append(
                 f"Showing the most recent {len(pts):,} stored rows of this window; "
                 "narrow the range to read older rows."
             )
-        return {"points": pts, "total": len(pts), "next_cursor": None, "notes": notes}
+        return {"points": pts, "total": len(pts), "next_cursor": None, "notes": notes, "truncated": truncated}
     next_cursor = None
+    visited = set()
     while len(pts) < max_points:
+        if cursor in visited:
+            raise AppError(409, "HISTORY_CHANGED", "History paging did not advance. Restart the query.")
+        visited.add(cursor)
         page = await provider.query_raw(
             tenant_id, signal_id=src.signal_id, start=start_dt, end=win_end, limit=min(2000, max_points - len(pts)),
             cursor=cursor, mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
@@ -1116,6 +1394,7 @@ async def _legacy_mode_points(provider: TDengineHistoryRepository, session: Asyn
                                "reason_code": p.reason_code, "event_uid": p.event_uid, "virtual": p.virtual,
                                "data_epoch": p.data_epoch}))
         if not page.next_cursor:
+            next_cursor = None
             break
         cursor = page.next_cursor
         next_cursor = page.next_cursor
@@ -1149,6 +1428,8 @@ def _build_quality_segments(
     parsed = [p if isinstance(p, tuple) else (HSRC._utc(p["ts"]), str(p.get("quality") or "").upper()) for p in points]
     parsed = [(t, q) for t, q in parsed if t is not None]
     for i, (ts, qual) in enumerate(parsed):
+        if not qual:
+            continue
         nxt = parsed[i + 1][0] if i + 1 < len(parsed) else end_dt
         norm = "GOOD" if qual == "GOOD" else ("UNCERTAIN" if qual in {"UNCERTAIN", "WARN", "DELAYED"} else
                                               ("STALE" if qual in {"STALE", "PAUSED"} else "BAD"))
@@ -1336,6 +1617,10 @@ async def delete_saved_view(
 # ==============================================================================
 
 
+def _uninterrupted_export() -> None:
+    """Non-HTTP callers only need ordinary asyncio task cancellation."""
+
+
 async def create_export_job(
     session: AsyncSession,
     tenant_id: UUID,
@@ -1344,14 +1629,13 @@ async def create_export_job(
     *,
     history_provider: TDengineHistoryRepository | None = None,
     correlation_id: str = "",
+    checkpoint: Callable[[], None] = _uninterrupted_export,
 ) -> dict[str, Any]:
-    """Create and immediately generate a formula-injection-safe CSV export job."""
-    payload_dict = dict(payload)
+    """Create a bounded CSV or JSON artifact from forward pages of one pinned time window."""
+    checkpoint()
     if not actor_id:
-        # Fallback to first admin of tenant if not supplied
-        admin_row = await fetch_one(session, "SELECT id FROM admin_accounts WHERE tenant_id = :tenant_id LIMIT 1", {"tenant_id": tenant_id})
-        actor_id = as_uuid(admin_row["id"]) if admin_row else uuid4()
-
+        raise AppError(403, "EXPORT_ACTOR_REQUIRED", "Sign in to run an export.")
+    payload_dict = dict(payload)
     job_id = uuid4()
     now = utcnow()
     expires_at = now + timedelta(days=7)
@@ -1366,68 +1650,71 @@ async def create_export_job(
         file_name = f"{file_name.rsplit('.', 1)[0]}.{fmt}"
     active_epoch_num = await _active_epoch(session, tenant_id)
 
-    # Exports contain every raw row of the window (no 250-row first page, R1-08), per series up to a
-    # hard cap that is reported in the job instead of being applied silently.
-    export_payload = {**payload_dict, "resolution": "raw", "max_points": EXPORT_MAX_ROWS_PER_SERIES,
-                      "_max_points_cap": EXPORT_MAX_ROWS_PER_SERIES}
-    export_payload.pop("cursor", None)
-    refs: set[str] = set()
-    query_res = await query_historian(session, tenant_id, export_payload, history_provider=history_provider, _export_refs=refs)
+    # Pin relative times once so a page cannot drift into a later window. Exports
+    # have always contained only the main series. Avoid querying the unused comparison.
+    start, end = _parse_time_bounds(
+        payload_dict.get("start") or payload_dict.get("from_ts") or payload_dict.get("from"),
+        payload_dict.get("end") or payload_dict.get("to_ts") or payload_dict.get("to"),
+        payload_dict.get("range"),
+    )
+    page_size = max(1, MAX_ROWS // max(1, len(_collect_sources(payload_dict))))
+    export_payload = {**payload_dict, "resolution": "raw", "max_points": page_size, "start": _iso(start), "end": _iso(end)}
+    for ignored in ("cursor", "range", "compare_offset", "bucket_ms", "_max_points_cap"):
+        export_payload.pop(ignored, None)
     labels = payload_dict.get("labels") if isinstance(payload_dict.get("labels"), dict) else {}
-    pts = []
-    for sr in query_res.get("series_list", []):
-        name = sr["display_name"] if sr.get("resource_name") or sr["display_name"] != sr["series_key"] else labels.get(sr["series_key"], sr["display_name"])
-        for pt in sr["points"]:
-            pts.append({**pt, "signal_id": sr["series_key"], "signal_key": name, "unit": sr.get("unit")})
-    pts.sort(key=lambda pt: str(pt.get("ts") or ""))
-    truncated_series = [sr["display_name"] for sr in query_res.get("series_list", []) if len(sr["points"]) >= EXPORT_MAX_ROWS_PER_SERIES]
+    encoded = HX.ExportBuffer(fmt, labels)
+    refs: set[str] = set()
+    seen: set[str] = set()
+    epochs: dict[str, int] = {}
+    keys: list[str] = []
+    scanned = 0
+    truncated_series: list[str] = []
+    while True:
+        checkpoint()
+        page_refs: set[str] = set()
+        page = await query_historian(session, tenant_id, export_payload, history_provider=history_provider,
+                                     _export_refs=page_refs)
+        checkpoint()
+        series = page.get("series_list", [])
+        for sr in series:
+            if page.get("mode") == "reconstructed" and sr.get("status") == "UNAVAILABLE":
+                raise AppError(422, "HISTORY_MODE_UNAVAILABLE",
+                               "Reconstructed history is unavailable for a selected source. Choose Raw for snapshots or remove the source.")
+            if sr.get("status") == "ERROR":
+                raise AppError(503, "HISTORY_UNAVAILABLE", "A history page could not be read. Retry the export.")
+            if sr.get("data_epoch") is not None:
+                epoch = int(sr["data_epoch"])
+                if epochs.setdefault(sr["series_key"], epoch) != epoch:
+                    raise AppError(409, "HISTORY_CHANGED", "Source epoch changed. Restart the export.")
+            if sr.get("truncated") and not sr.get("next_cursor"):
+                raise HX.too_large()
+            scanned += sr.get("_scanned", len(sr["points"]))
+        page_keys = [sr["series_key"] for sr in series]
+        if not seen:
+            refs, keys = page_refs, page_keys
+            query_res = {k: page.get(k) for k in ("mode", "start", "end")}
+            series_names = [sr["display_name"] for sr in series]
+        elif page_refs != refs or page_keys != keys:
+            raise AppError(409, "HISTORY_CHANGED", "Export sources changed. Restart the export.")
+        if scanned > HX.MAX_EXPORT_ROWS:
+            raise HX.too_large()
+        encoded.add_page(series)
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
+        if cursor in seen:
+            raise AppError(409, "HISTORY_CHANGED", "History paging did not advance. Restart the export.")
+        if scanned >= HX.MAX_EXPORT_ROWS or len(seen) >= HX.MAX_EXPORT_ROWS // page_size + MAX_SERIES:
+            raise HX.too_large()
+        seen.add(cursor)
+        export_payload["cursor"] = cursor
 
-    # Build formula-injection-safe CSV using csv_row and csv_cell
-    header = [
-        "timestamp",
-        "signal_id",
-        "signal_key",
-        "value",
-        "quality",
-        "unit",
-        "source_time",
-        "reason_code",
-        "record_kind",
-        "virtual",
-        "event_uid",
-        "data_epoch",
-    ]
-    rows_text: list[str] = [csv_row(header)]
+    if await _active_epoch(session, tenant_id) != active_epoch_num:
+        raise AppError(409, "HISTORY_CHANGED", "Telemetry epoch changed. Restart the export.")
+    csv_text, byte_size = encoded.finish({**query_res, "truncated_series": truncated_series})
+    row_count = encoded.count
 
-    for pt in pts:
-        row_vals = [
-            pt.get("acquired_at") or pt.get("ts") or pt.get("event_time"),
-            pt.get("signal_id"),
-            pt.get("signal_key") or "",
-            pt.get("value"),
-            pt.get("quality"),
-            pt.get("unit") or "",
-            pt.get("source_time") or "",
-            pt.get("reason_code") or "",
-            pt.get("record_kind") or "RAW_OPERATIONAL",
-            "true" if pt.get("virtual") else "false",
-            pt.get("event_uid") or "",
-            pt.get("data_epoch") or active_epoch_num,
-        ]
-        rows_text.append(csv_row(row_vals))
-
-    csv_text = "\r\n".join(rows_text) + "\r\n"
-    if fmt == "json":
-        csv_text = json.dumps(
-            {"mode": query_res.get("mode"), "start": query_res.get("start"), "end": query_res.get("end"),
-             "truncated_series": truncated_series,
-             "rows": [{k: pt.get(k) for k in ("ts", "series_key", "signal_key", "value", "quality", "unit",
-                                               "record_kind", "source_time", "reason_code")} for pt in pts]},
-            ensure_ascii=False, default=str,
-        )
-    byte_size = len(csv_text.encode("utf-8"))
-    row_count = len(pts)
-
+    checkpoint()
     await execute(
         session,
         """
@@ -1447,7 +1734,7 @@ async def create_export_job(
             "actor_id": actor_id,
             "query_json": _dump_json({**payload_dict, "_result": {
                 "mirrors": sorted(refs),
-                "series": [sr["display_name"] for sr in query_res.get("series_list", [])],
+                "series": series_names,
                 "truncated_series": truncated_series, "start": query_res.get("start"), "end": query_res.get("end"),
             }}),
             "status": "COMPLETED",
@@ -1463,6 +1750,8 @@ async def create_export_job(
             "created_at": now,
         },
     )
+    # Let the caller roll back an inserted row when the client left during the write.
+    checkpoint()
 
     return {
         "id": str(job_id),
@@ -1472,7 +1761,7 @@ async def create_export_job(
         "progress_pct": 100,
         "title": str(payload_dict.get("title") or "").strip()[:300] or None,
         "labels": payload_dict.get("labels") if isinstance(payload_dict.get("labels"), dict) else {},
-        "series": [sr["display_name"] for sr in query_res.get("series_list", [])],
+        "series": series_names,
         "start": query_res.get("start"),
         "end": query_res.get("end"),
         "file_name": file_name,
@@ -1620,22 +1909,30 @@ async def cancel_export_job(
     *,
     correlation_id: str = "",
 ) -> dict[str, Any]:
-    """Cancel a pending export job."""
-    target_id = export_id if export_id is not None else actor_or_export_id
-    r = await fetch_one(
-        session,
-        "SELECT id, status FROM export_jobs WHERE tenant_id = :tenant_id AND id = :id",
-        {"tenant_id": tenant_id, "id": target_id},
-    )
-    if not r:
-        raise AppError(404, "NOT_FOUND", f"Export job {target_id} not found.")
+    """Cancel an owned pending/running row only. In-request exports have no row until complete."""
+    if not actor_or_export_id or not export_id:
+        raise AppError(403, "EXPORT_ACTOR_REQUIRED", "Sign in as the export owner to cancel it.")
+    params = {"tenant_id": tenant_id, "actor_id": actor_or_export_id, "id": export_id}
+    owner_scope = " WHERE tenant_id = :tenant_id AND requested_by = :actor_id AND id = :id"
+    row = await fetch_one(session, _EXPORT_COLUMNS + owner_scope + " FOR UPDATE", params)
+    if not row or not await _shared_exports(session, tenant_id, [row]):
+        raise AppError(404, "NOT_FOUND", f"Export job {export_id} not found.")
+    if row["status"] == "CANCELLED":
+        return _export_item(row, utcnow())
 
-    await execute(
+    # Recheck state and wall-clock expiry at the write, including after any lock wait.
+    changed = await fetch_one(
         session,
-        "UPDATE export_jobs SET status = 'CANCELLED' WHERE id = :id AND tenant_id = :tenant_id",
-        {"id": target_id, "tenant_id": tenant_id},
+        "UPDATE export_jobs SET status = 'CANCELLED', completed_at = clock_timestamp()" + owner_scope + """
+          AND status IN ('PENDING', 'RUNNING')
+          AND (expires_at IS NULL OR expires_at > clock_timestamp())
+        RETURNING status, completed_at
+        """,
+        params,
     )
-    return await get_export_job(session, tenant_id, target_id, correlation_id=correlation_id)
+    if not changed:
+        raise AppError(409, "EXPORT_NOT_CANCELLABLE", "Only pending or running exports can be cancelled.")
+    return _export_item({**row, **changed}, utcnow())
 
 
 async def retry_export_job(
@@ -1646,18 +1943,21 @@ async def retry_export_job(
     *,
     history_provider: TDengineHistoryRepository | None = None,
     correlation_id: str = "",
+    checkpoint: Callable[[], None] = _uninterrupted_export,
 ) -> dict[str, Any]:
-    """Retry an export job."""
-    target_id = export_id if export_id is not None else actor_or_export_id
-    actor_id = actor_or_export_id if export_id is not None else None
-    job = await get_export_job(session, tenant_id, target_id, correlation_id=correlation_id)
+    """Reauthorize a shared query and create a separate export owned by the current actor."""
+    checkpoint()
+    if not actor_or_export_id or not export_id:
+        raise AppError(403, "EXPORT_ACTOR_REQUIRED", "Sign in to retry an export.")
+    job = await get_export_job(session, tenant_id, export_id, correlation_id=correlation_id)
     return await create_export_job(
         session,
         tenant_id,
-        actor_id,
+        actor_or_export_id,
         job.get("query_spec") or {},
         history_provider=history_provider,
         correlation_id=correlation_id,
+        checkpoint=checkpoint,
     )
 
 

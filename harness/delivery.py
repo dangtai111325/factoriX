@@ -245,6 +245,10 @@ def _conflicts(baseline_head, plan, by_stage):
     cleanup = by_stage.get('cleanup')
     if cleanup and cleanup['status'] == 'PASS' and cleanup['values'].get('residual', '').lower() != 'none':
         conflicts.append('cleanup PASS with residual work recorded')
+    if plan['target'] in ('local', 'local-deploy'):
+        local = by_stage.get('local')
+        if local and local['status'] == 'PASS' and local['values'].get('revision') != local['revision']['head']:
+            conflicts.append('local.revision must equal recorded candidate')
     if plan['target'] == 'local-deploy':
         fields = {stage: row['values'] for stage, row in by_stage.items()}
 
@@ -255,9 +259,6 @@ def _conflicts(baseline_head, plan, by_stage):
             if lhs is not None and rhs is not None and lhs != rhs:
                 conflicts.append(f'{left} must equal {right}')
 
-        local = by_stage.get('local')
-        if local and local['status'] == 'PASS' and local['values'].get('revision') != local['revision']['head']:
-            conflicts.append('local.revision must equal recorded candidate')
         for left, right in (
             ('build.revision', 'local.revision'), ('build.image_revision', 'build.revision'),
             ('deploy.revision', 'build.revision'), ('deploy.image_revision', 'build.revision'),
@@ -354,8 +355,8 @@ def plan(root, state, key, scope, approved_by, reference, worktree, target, back
     backup = _backup(backup)
     acceptance = _text(acceptance, 'acceptance', 300) if str(acceptance).strip() else ''
     branch = repo.git(root, 'rev-parse', '--abbrev-ref', 'HEAD').decode().strip()
-    if branch == 'HEAD' or (target not in ('local', 'local-deploy') and branch in {'main', 'master'}):
-        raise ValueError('use a named branch; remote delivery evidence must be recorded on a task branch, not on main')
+    if branch == 'HEAD' or (target not in ('local', 'local-deploy') and branch in {'iiot-platform', 'main', 'master'}):
+        raise ValueError('use a named branch; remote delivery evidence must be recorded on a task branch, not on main, master or iiot-platform')
     names = sorted({_planned_file(root, name) for name in files or ()})
     if len(names) > MAX_FILES:
         raise ValueError(f'at most {MAX_FILES} planned files')

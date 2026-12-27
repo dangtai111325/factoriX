@@ -15,7 +15,7 @@ _SCOPE = """
 """
 
 # Map original source identities to the serving installation's identities.
-_LINKS = """
+_POINT_LINKS = """
     LEFT JOIN LATERAL (
       SELECT s.id AS point_id,s.resource_id AS asset_id,r.name AS asset_label,
              r.site_id AS factory_id,s.id::text AS historian_token
@@ -43,6 +43,8 @@ _LINKS = """
          AND m.origin_installation_id=a.origin_id AND i.field_id=a.source_id AND i.active
        LIMIT 1
     ) link ON true
+"""
+_LINKS = _POINT_LINKS + """
     LEFT JOIN LATERAL (
       WITH RECURSIVE ancestry AS (
         SELECT r.center_id,r.mapped_parent_id,r.type_key,r.name,ARRAY[r.center_id] AS path
@@ -135,6 +137,7 @@ def incident_view(r, *, ack):
         "value": r["value_json"],
         "can_ack": ack and not r["replica"] and r["state"] in {"ACTIVE", "CLEARED"} and r["acked_at"] is None,
         "origin_label": r.get("origin_label"),
+        "ack_by_label": r.get("ack_by_label"),
         "serving_point_id": r.get("serving_point_id"), "asset_id": r.get("asset_id"),
         "asset_label": r.get("asset_label"), "factory_id": r.get("factory_id"),
         "historian_token": r.get("historian_token"),
@@ -143,7 +146,7 @@ def incident_view(r, *, ack):
     }
 
 
-async def incidents(session, params, *, after=None, limit=50, can_ack=False, show_all_levels=False):
+async def incidents(session, params, *, after=None, limit=50, can_ack=False, show_all_levels=False, actor_labels=False):
     rows = await fetch_all(
         session,
         """WITH scoped AS (
@@ -170,10 +173,16 @@ async def incidents(session, params, *, after=None, limit=50, can_ack=False, sho
             FROM scoped
         ), displayed AS (SELECT * FROM ranked WHERE :show_all OR :phase<>'active' OR group_mode<>'HIGHEST'
                           OR configured_group='' OR group_rank=1)
-        SELECT * FROM displayed WHERE CAST(:after AS uuid) IS NULL OR (activated_at,id)<
+        SELECT displayed.*,
+               CASE WHEN :actor_labels AND NOT replica AND ack_by IS NOT NULL THEN
+                   (SELECT concat_ws(' · ', NULLIF(trim(ac.full_name), ''), ac.login)
+                      FROM admin_accounts ac WHERE ac.tenant_id=displayed.tenant_id AND ac.id=displayed.ack_by)
+               END AS ack_by_label
+          FROM displayed WHERE CAST(:after AS uuid) IS NULL OR (activated_at,id)<
            (SELECT activated_at,id FROM displayed WHERE id=:after)
          ORDER BY activated_at DESC,id DESC LIMIT :limit""",
-        {**params, "visible": await visible_mirrors(session, params["tenant"]), "after": after, "limit": limit + 1, "show_all": show_all_levels},
+        {**params, "visible": await visible_mirrors(session, params["tenant"]), "after": after, "limit": limit + 1, "show_all": show_all_levels,
+         "actor_labels": actor_labels},
     )
     return {
         "items": [incident_view(r, ack=can_ack) for r in rows[:limit]],
@@ -218,23 +227,42 @@ async def counts(session, tenant):
     )
 
 
-async def timeline(session, tenant, *, incident_id=None, after=None, limit=50):
+async def timeline(session, tenant, *, incident_id=None, after=None, limit=50, actor_labels=False):
+    # Resolve current labels and serving tokens only for the authorized page.
+    # A mirrored actor belongs to the originating installation, never the local directory.
     rows = await fetch_all(
         session,
-        """WITH allowed AS (SELECT a.id """
+        """WITH allowed AS (SELECT a.id,f.label AS origin_label """
         + _SCOPE
         + """), events AS (
-        SELECT t.id,t.origin_transition_id,t.incident_id,t.transition,t.origin_id,t.origin_epoch,t.sequence,t.occurred_at,t.received_at,t.actor,t.note,
-               a.source_id,a.source_kind,a.rule_name,a.severity,t.payload->'value' AS value,t.payload->>'quality' AS quality,
+            SELECT t.id,t.occurred_at,v.origin_label
+              FROM alarm_transitions t JOIN allowed v ON v.id=t.incident_id
+             WHERE t.tenant_id=:tenant AND (CAST(:iid AS uuid) IS NULL OR t.incident_id=:iid)
+        ), page AS (
+            SELECT * FROM events WHERE CAST(:after AS uuid) IS NULL OR (occurred_at,id)<
+                (SELECT occurred_at,id FROM events WHERE id=:after)
+             ORDER BY occurred_at DESC,id DESC LIMIT :limit
+        )
+        SELECT t.id,t.origin_transition_id,t.incident_id,t.transition,t.origin_id,t.origin_epoch,t.sequence,
+               t.occurred_at,t.received_at,t.actor,t.note,a.source_id,a.source_kind,a.rule_name,a.severity,
+               a.activated_at,a.source_label,a.replica,link.asset_id,link.asset_label,link.historian_token,
+               COALESCE(p.origin_label,(SELECT display_name FROM installation_profile
+                 WHERE installation_id=a.origin_id AND singleton_id=1),a.origin_id::text) AS origin_label,
+               CASE WHEN :actor_labels AND NOT a.replica AND t.actor IS NOT NULL THEN
+                   (SELECT concat_ws(' · ', NULLIF(trim(ac.full_name), ''), ac.login)
+                      FROM admin_accounts ac WHERE ac.tenant_id=t.tenant_id AND ac.id=t.actor)
+               END AS actor_label,
+               t.payload->'value' AS value,t.payload->>'quality' AS quality,
                t.payload->'threshold' AS threshold,t.payload->'clear_threshold' AS clear_threshold,
                t.payload->>'source_event_id' AS source_event_id,t.payload->>'source_at' AS source_at
-          FROM alarm_transitions t JOIN allowed v ON v.id=t.incident_id JOIN alarm_incidents a ON a.id=v.id
-         WHERE t.tenant_id=:tenant AND (CAST(:iid AS uuid) IS NULL OR t.incident_id=:iid)
-    ) SELECT * FROM events WHERE CAST(:after AS uuid) IS NULL OR (occurred_at,id)<
-         (SELECT occurred_at,id FROM events WHERE id=:after)
-      ORDER BY occurred_at DESC,id DESC LIMIT :limit""",
+          FROM page p JOIN alarm_transitions t ON t.id=p.id AND t.tenant_id=:tenant
+          JOIN alarm_incidents a ON a.id=t.incident_id AND a.tenant_id=t.tenant_id
+        """
+        + _POINT_LINKS
+        + " ORDER BY t.occurred_at DESC,t.id DESC",
         dict(
-            tenant=tenant, visible=await visible_mirrors(session, tenant), iid=incident_id, after=after, limit=limit + 1
+            tenant=tenant, visible=await visible_mirrors(session, tenant), iid=incident_id, after=after,
+            limit=limit + 1, actor_labels=actor_labels,
         ),
     )
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}

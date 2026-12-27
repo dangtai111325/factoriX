@@ -165,7 +165,7 @@ async def sources_by_machine(session: AsyncSession, tenant_id: UUID, *, search: 
                 body = None
             fresh = _freshness(m.get("sampled_at"), m.get("sample_ms"), now)
             fields = []
-            for leaf in SB.model_leaf_fields(m.get("spec_json")):
+            for leaf in SB.model_leaf_fields(m.get("spec_json"), include_generated=True):
                 if not match(leaf["path"], m["display_name"], g["resource"]["name"], g["resource"]["code"]):
                     continue
                 found, value = SB.extract_field(body, leaf["path"]) if body is not None else (False, None)
@@ -174,6 +174,7 @@ async def sources_by_machine(session: AsyncSession, tenant_id: UUID, *, search: 
                     "kind": "model_field", "token": f"mod:{mid}:{leaf['path']}", "key": leaf["key"],
                     "field_path": leaf["path"], "label": f"{m['display_name']} · {leaf['path']}",
                     "value_type": leaf["value_type"], "is_timestamp": leaf["is_timestamp"],
+                    "unit": leaf.get("unit"),
                     "freshness": fresh, "model_state": m.get("state"),
                     "quality": "BAD" if int(m.get("error_count") or 0) else ("GOOD" if m.get("sampled_at") else None),
                     "last_value": value if found else None, "has_last_value": bool(found),

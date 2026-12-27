@@ -474,18 +474,18 @@ mod tests {
         env.insert("FX_SITE_NETWORK".into(), "site-lan".into());
         assert!(SiteOverlay::parse(&env).is_err());
         env.insert("FX_SITE_NETWORK_ID".into(), "a".repeat(64));
-        env.insert("FX_SITE_ALIAS".into(), "edge-01".into());
+        env.insert("FX_SITE_ALIAS".into(), "acq-north".into());
         let site = SiteOverlay::parse(&env)?.unwrap();
         let doc: Value = serde_json::from_slice(&site.overlay()?)?;
         assert_eq!(doc["services"].as_object().unwrap().len(), 1);
-        assert_eq!(doc["services"]["app"]["networks"]["site-bridge"]["aliases"][0], "edge-01");
+        assert_eq!(doc["services"]["app"]["networks"]["site-bridge"]["aliases"][0], "acq-north");
         assert_eq!(doc["networks"]["site-bridge"]["external"], true);
         assert!(doc["services"]["app"].get("environment").is_none());
         let endpoints = "line-a:1102,line-b:5001";
         env.insert("FX_SITE_OT_ENDPOINTS".into(), endpoints.into());
         let doc: Value = serde_json::from_slice(&SiteOverlay::parse(&env)?.unwrap().overlay()?)?;
         assert_eq!(doc["services"]["app"]["environment"]["FACTORIX_OT_ALLOWLIST"], endpoints);
-        for bad in ["", "line-a:0", "line-a:65536", "line-a:1,", "$host:22", "postgres:5432", "edge-01:22", "127.0.0.1:1"] {
+        for bad in ["", "line-a:0", "line-a:65536", "line-a:1,", "$host:22", "postgres:5432", "acq-north:22", "127.0.0.1:1"] {
             env.insert("FX_SITE_OT_ENDPOINTS".into(), bad.into());
             assert!(SiteOverlay::parse(&env).is_err());
         }
@@ -507,7 +507,7 @@ mod tests {
         assert!(SiteOverlay::parse(&env).is_err());
         env.insert("FX_SITE_NETWORK".into(), "site-lan".into());
         env.insert("FX_SITE_NETWORK_ID".into(), "a".repeat(64));
-        env.insert("FX_SITE_ALIAS".into(), "edge-01".into());
+        env.insert("FX_SITE_ALIAS".into(), "acq-north".into());
         env.insert("FX_SITE_OT_ENDPOINTS".into(), "line-a:1102".into());
         let doc: Value = serde_json::from_slice(&SiteOverlay::parse(&env)?.unwrap().overlay()?)?;
         assert_eq!(doc["services"], serde_json::json!({"app": {
@@ -515,7 +515,7 @@ mod tests {
                 "FACTORIX_OT_ALLOWLIST": "line-a:1102",
                 "FACTORIX_INTEGRATION_LOOPBACK_RELAYS": "10.90.1.1"
             },
-            "networks": {"factorix-net": null, "site-bridge": {"aliases": ["edge-01"]}}
+            "networks": {"factorix-net": null, "site-bridge": {"aliases": ["acq-north"]}}
         }}));
         for key in ["FX_HTTP_BIND", "FX_HTTPS_BIND"] {
             env.remove(key);
@@ -538,7 +538,7 @@ mod tests {
     fn site_relay_must_match_the_managed_local_bridge_gateway() -> Result<()> {
         let site = SiteOverlay {
             bridge: SiteBridge {
-                name: "site-lan".into(), id: "a".repeat(64), alias: "edge-01".into(), ot_endpoints: None,
+                name: "site-lan".into(), id: "a".repeat(64), alias: "acq-north".into(), ot_endpoints: None,
             },
             local_relay: Some("10.90.1.1".parse()?),
         };

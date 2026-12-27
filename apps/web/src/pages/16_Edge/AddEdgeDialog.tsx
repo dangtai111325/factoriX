@@ -138,7 +138,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
                 <input id="edge-name"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="e.g. Site A"
+                  placeholder="e.g. Operations Edge"
                   className="fx-input w-full"
                   maxLength={100}
                 />

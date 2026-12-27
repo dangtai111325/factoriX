@@ -1,3 +1,6 @@
+import { useApp } from '../../store/AppContext';
+import { useInstallation } from '../../features/installation';
+import { resourceChoices, type ResourceOption } from '../../utils/resourceIdentity';
 import { ModelResources } from './ModelResources';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 // Catalog of Data Models: a grid of cards with a live mini preview, search and filters.
@@ -34,7 +37,7 @@ interface Props {
   selectedCache: React.MutableRefObject<Map<string, ModelListItem>>;
   query: ModelQuery;
   setQuery: React.Dispatch<React.SetStateAction<ModelQuery>>;
-  pageInfo: {offset:number;total:number;matched:number;running:number;machines:string[]};
+  pageInfo: {offset:number;total:number;matched:number;running:number;machines:string[];machineOptions?:ResourceOption[]};
   models: ModelListItem[];
   loading: boolean;
   loaded: boolean;
@@ -218,6 +221,21 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
 
 const selectCls = 'fx-input w-auto min-w-0 max-w-full';
 
+function ResourceFilter({ page, value, onChange }: { page: Props['pageInfo']; value: string; onChange: (value: string) => void }) {
+  const { resources } = useApp();
+  const { profile } = useInstallation();
+  const options = useMemo(() => page.machineOptions
+    ? resourceChoices(page.machineOptions, resources, profile?.display_name || 'Local')
+    : page.machines.map(name => ({ id: name, label: name })), [page, resources, profile?.display_name]);
+  const active = value && options.find(option => option.id === value);
+  return <select value={value} onChange={e => onChange(e.target.value)} className={selectCls + ' sm:!max-w-sm'}
+    aria-label="Filter by resource" title={active ? active.label : undefined}>
+    <option value="">All resources</option>
+    {value && !active && <option value={value}>Resource unavailable · {value}</option>}
+    {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+  </select>;
+}
+
 export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInfo, selectedCache, loading, loaded, error, onReload, onCreate, actions, bulk, busyIds, selection, onSelection }) => {
   const { q, machine, state } = query;
   const setQ = (q: string) => setQuery(prev => ({ ...prev, q, page: 0 }));
@@ -238,7 +256,6 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   }, [query]);
   const now = useNow(5000);
   const anchor = useRef<string | null>(null);
-  const machineOptions = pageInfo.machines;
   const filtered = models, visibleModels = models;
   const currentPage = Math.floor(pageInfo.offset / MODEL_PAGE_SIZE);
   const pageCount = Math.max(1, Math.ceil(pageInfo.matched / MODEL_PAGE_SIZE));
@@ -302,17 +319,10 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
       {(pageInfo.total > 0 || filtersActive) && (
         <div className="flex flex-wrap items-center gap-2 bg-white border border-[#CBD5E1] rounded-xl p-2.5">
           <div className="flex-1 min-w-[220px]">
-            <SearchField label="Search data models" placeholder="Search by name, description or resource"
+            <SearchField label="Search data models" placeholder="Model, description or device code"
               value={q} onChange={value => { setQ(value); setPage(0); }} />
           </div>
-          <select value={machine} onChange={(e) => { setMachine(e.target.value); setPage(0); }} className={selectCls} aria-label="Filter by resource">
-            <option value="">All resources</option>
-            {machineOptions.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
+          <ResourceFilter page={pageInfo} value={machine} onChange={setMachine} />
           <select value={state} onChange={(e) => { setState(e.target.value); setPage(0); }} className={selectCls} aria-label="Filter by state">
             <option value="">All states</option>
             <option value="RUNNING">Running</option>
@@ -383,7 +393,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
           ))}
         </div>
       ) : loaded && pageInfo.total === 0 ? (
-        <EmptyState />
+        <EmptyState canCreate={Boolean(onCreate)} />
       ) : filtered.length === 0 ? (
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>
       ) : (
@@ -401,7 +411,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   );
 };
 
-const EmptyState: React.FC = () => (
+export const EmptyState: React.FC<{ canCreate: boolean }> = ({ canCreate }) => (
   <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
     <div className="max-w-3xl mx-auto">
       <div>
@@ -409,6 +419,16 @@ const EmptyState: React.FC = () => (
           <Boxes className="w-6 h-6" />
         </div>
         <h2 className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
+        <p className="mt-2 text-sm text-[#334568]">A data model combines live signals and calculated fields into a reusable record for dashboards, reports and integrations.</p>
+        {canCreate ? (
+          <ol className="mt-4 space-y-2 list-decimal pl-5 text-sm text-[#334568]">
+            <li>Choose <strong>Create</strong>, name the model and set how often it should run.</li>
+            <li>In <strong>Body</strong>, search for a machine and select signals. For a first model, try speed and power. Add a rule if you need a calculation.</li>
+            <li>Check values and missing inputs in <strong>Review</strong>. Save paused to verify the setup before running it.</li>
+          </ol>
+        ) : (
+          <p className="mt-3 text-sm text-[#334568]">Ask a model editor to create a model for your equipment.</p>
+        )}
       </div>
     </div>
   </div>

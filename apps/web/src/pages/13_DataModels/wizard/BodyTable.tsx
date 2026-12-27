@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { CatalogIndex, missingLabel, signalRef, signalTooltip } from '../rules';
-import { FlatRow, flatten } from '../spec';
+import { FlatRow, fieldMessages, flatten } from '../spec';
 import { BodyNode, ContainerNode, FieldError, FieldNode, FieldQuality, ROUND_DIGITS_MAX, VALUE_TYPES, ValueType, isContainer } from '../types';
 import { Dialog, IconMenu, QualityDot } from '../ui';
 import { RuleText } from './RuleEditor';
@@ -422,6 +422,7 @@ export const BodyTable: React.FC<Props> = ({
               const hasError = rowErrors.some((e) => e.severity !== 'warning');
               const isSel = selected === uid;
               const val = values.get(uid);
+              const messages = fieldMessages(rowErrors, val?.error);
               const dropHere = drop?.uid === uid ? drop.place : null;
               const container = isContainer(n);
               const field = !container ? (n as FieldNode) : null;
@@ -619,12 +620,12 @@ export const BodyTable: React.FC<Props> = ({
                   </div>
                   <div className="min-w-0 flex items-center gap-1">
                     {hasError || val?.error ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-red-700 min-w-0" title={[...rowErrors.map((e) => e.message), val?.error].filter(Boolean).join('\n')}>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-red-700 min-w-0" title={messages.join('\n')}>
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{val?.error || rowErrors[0]?.message}</span>
+                        <span className="truncate">{messages[0]}</span>
                       </span>
                     ) : rowErrors.length ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 min-w-0" title={rowErrors.map((e) => e.message).join('\n')}>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 min-w-0" title={messages.join('\n')}>
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate font-mono">{val?.text ?? rowErrors[0].message}</span>
                       </span>

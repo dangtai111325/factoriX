@@ -848,7 +848,7 @@ fn start_core(
             m.alembic_head
         )
     })?;
-    crate::installation::cancel_boundary(root, j)?;
+    crate::installation::check_boundary(root, j, true)?;
     j.stage(root, "StartingApplication")?;
     timed_runtime_step(root, j, || d.compose(
         root,
@@ -1855,7 +1855,7 @@ mod tests {
         let mut attached = network.clone();
         attached["Containers"][&app_id] = json!({});
         let site = crate::docker::SiteBridge {
-            name: "site".into(), id: "5".repeat(64), alias: "edge-01".into(), ot_endpoints: None,
+            name: "site".into(), id: "5".repeat(64), alias: "acq-north".into(), ot_endpoints: None,
         };
         running["NetworkSettings"]["Networks"]["site"] =
             json!({"NetworkID": site.id, "Aliases": [site.alias]});

@@ -13,7 +13,6 @@ from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +29,7 @@ from factorix.application.fleet.progress import (
     fleet_sync_state as _fleet_sync_state,
     optional_nonneg_int as _optional_nonneg_int,
 )
-from factorix.application.installation import get_profile, require_capability
+from factorix.application.installation import get_profile
 from factorix.application.installation.service import validate_display_name
 from factorix.application.installation.tls_identity import ensure_tls_identity, read_tls_fingerprint
 from factorix.application.replication.peer_lock import lock_replica_peer, lock_replica_peer_for_fleet
@@ -2271,7 +2270,3 @@ async def mark_stale_edges_offline(session: AsyncSession) -> int:
         {"now": utcnow(), "cutoff": cutoff},
     )
     return len(rows)
-
-
-def _fleet_guard() -> Any:
-    return Depends(require_capability("can_manage_fleet"))

@@ -98,6 +98,8 @@ class HistoricalBucket:
     value: float | None
     good_count: int
     sample_count: int
+    observed_count: int
+    good_quality_count: int
 
 
 @dataclass(frozen=True, slots=True)

@@ -33,7 +33,7 @@
       "apps/center/tests/unit/test_live_freshness.py"
     ],
     "rule": "A signal becomes GOOD only because the server said so. The browser transport keeps a plain value cache, resubscribes after reconnect and asks for a resync, but it holds no interval table and no clock-based promotion rule, so a dropped frame degrades to the last received verdict rather than to an invented GOOD.",
-    "verification_gap": "The web client has a single test file (apps/web/tests/dashboardExtra.test.ts) which does not exercise liveStream.ts, so the no-client-GOOD property is currently enforced by review, not by an automated assertion."
+    "verification_gap": "See apps/web/tests/liveStreamResync.test.ts for live subscription coverage. Discovery of a test does not establish server-only quality decisions on every UI path."
   },
   {
     "id": "ack-after-durable-commit",
@@ -373,11 +373,14 @@
     ],
     "paths": [
       "apps/center/src/factorix/application/installation/service.py",
-      "apps/center/migrations/versions/0024_catalog_revision_allocator.py",
-      "infrastructure/distribution/clean-state-allowlist.json"
+      "apps/center/migrations/versions/0040_output_policy.py",
+      "infrastructure/distribution/clean-state-allowlist.json",
+      "tools/release/validation.py"
     ],
-    "tests": [],
-    "rule": "A first run may create only the documented system rows. The packaged allowlist names the baseline head `0024_catalog_revision_allocator`, allows exactly one `alembic_version` row before first run, and after first-run-before-login exactly one row each in `alembic_version`, `tenants`, `admin_accounts` and `installation_profile`, with non-empty system tables limited to `resource_types`, `relation_types`, `type_adjacency`, `audit_events` and `collector_runtime_status`, and requires `resource_types.is_system IS TRUE`. Every other public table, TDengine samples and snapshots, the RabbitMQ backlog and pending spool rows must be empty, so a new installation never carries factory or demo data. `installation/setup_installation` is the only path that creates the first profile and admin.",
+    "tests": [
+      "tests/distribution/test_distribution_contracts.py"
+    ],
+    "rule": "A first run may create only the documented system rows. The packaged allowlist names the baseline head `0040_output_policy`, allows one row each in alembic_version and archive_retention_state before first run, and after first-run-before-login exactly one row each in `alembic_version`, `tenants`, `admin_accounts`, archive_retention_state and installation_profile, with non-empty system tables limited to `resource_types`, `relation_types`, `type_adjacency`, `audit_events` and `collector_runtime_status`, and requires `resource_types.is_system IS TRUE`. Every other public table, TDengine samples and snapshots, the RabbitMQ backlog and pending spool rows must be empty, so a new installation never carries factory or demo data. `installation/setup_installation` is the only path that creates the first profile and admin.",
     "verification_gap": "The release acceptance runner reads the packaged allowlist and verifies clean-state counts. This is a qualification gate, not a runtime policy monitor."
   },
   {
@@ -771,7 +774,7 @@
     "tests": [
       "harness/tests/test_governance.py"
     ],
-    "rule": "Ask once if delivery is unspecified; VPS main and 8080 remain defaults, remote work opt-in."
+    "rule": "Ask once if delivery is unspecified; VPS iiot-platform is the base, test the approved endpoints, remote work opt-in."
   },
   {
     "id": "evidence-not-authority",

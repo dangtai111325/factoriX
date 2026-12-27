@@ -4,7 +4,7 @@ import { SharedSourcePicker } from '../../../features/dataSources/SharedSourcePi
 // "Map all" on a resource auto-maps everything below it; signals can be dragged onto body rows.
 import React, { useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, RefreshCw, Search, Wand2 } from 'lucide-react';
-import { buildResourceTree, resourceTreeMatches, resourceTypeGlyph, ResourceTreeNode } from '../../../components/tree/resourceTree';
+import { buildResourceTree, resourceTypeGlyph, ResourceTreeNode } from '../../../components/tree/resourceTree';
 import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, visibleEdgeBranch, EdgeBranchBadge } from '../../../components/tree/edgeBranchPresentation';
 import { useApp } from '../../../store/AppContext';
 import { useInstallation } from '../../../features/installation';
@@ -13,6 +13,7 @@ import { useLiveValues } from '../hooks';
 import { CatalogIndex, signalTooltip, signalsUnder } from '../rules';
 import type { CatalogResource, CatalogSignal } from '../types';
 import { Skeleton } from '../ui';
+import { modelSearchTerm, searchModelSources } from './modelSearch';
 
 export const SIGNAL_DRAG_TYPE = 'application/x-factorix-signal';
 
@@ -44,15 +45,13 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
   const [focusId, setFocusId] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement>(null);
 
-  const forest = useMemo(() => buildResourceTree(index.catalog.resources), [index]);
+  const roots = useMemo(() => buildResourceTree(index.catalog.resources), [index]);
+  const [searchCollapsed, setSearchCollapsed] = useState<Record<string, boolean>>({});
+  const hits = useMemo(() => searchModelSources(roots, index, query), [roots, index, query]);
+  const forest = hits.roots;
   const catalogResourceIds = useMemo(() => new Set(index.catalog.resources.map((resource) => resource.id)), [index]);
   const totals = useMemo(() => new Map(index.catalog.resources.map((r) => [r.id, signalsUnder(index, r.id).length])), [index]);
-  const q = query.trim().toLowerCase();
-
-  const signalMatches = (s: CatalogSignal) => !q || s.key.toLowerCase().includes(q) || s.name.toLowerCase().includes(q);
-  const subtreeHasSignalMatch = (node: ResourceTreeNode<CatalogResource>): boolean =>
-    (index.signalsOf.get(node.resource.id) || []).some(signalMatches) || node.children.some(subtreeHasSignalMatch);
-  const visibleNode = (node: ResourceTreeNode<CatalogResource>) => !q || resourceTreeMatches(node, q) || subtreeHasSignalMatch(node);
+  const q = modelSearchTerm(query);
 
   /** Leaf resources with signals start collapsed (except the first) so big plants stay readable. */
   const defaultCollapsed = useMemo(() => {
@@ -68,23 +67,23 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
     });
     return out;
   }, [index]);
-  const isCollapsed = (id: string) => (q ? false : collapsed[id] ?? defaultCollapsed[id] ?? false);
+  const isCollapsed = (id: string) => (q ? Boolean(searchCollapsed[id]) : collapsed[id] ?? defaultCollapsed[id] ?? false);
 
   // Live values only for the signal rows that are currently shown.
   const shownSignalIds = useMemo(() => {
     const ids: string[] = [];
     const walk = (node: ResourceTreeNode<CatalogResource>) => {
-      if (!visibleNode(node) || isCollapsed(node.resource.id)) return;
-      (index.signalsOf.get(node.resource.id) || []).filter(signalMatches).forEach((s) => ids.push(s.id));
+      if (isCollapsed(node.resource.id)) return;
+      (hits.signals.get(node.resource.id) || []).forEach((s) => ids.push(s.id));
       node.children.forEach(walk);
     };
     forest.forEach(walk);
     return ids.slice(0, 500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [forest, q, collapsed, defaultCollapsed, index]);
+  }, [forest, hits, q, collapsed, searchCollapsed, defaultCollapsed]);
   const live = useLiveValues(shownSignalIds);
 
-  const toggle = (id: string) => setCollapsed((prev) => ({ ...prev, [id]: !isCollapsed(id) }));
+  const toggle = (id: string) => (q ? setSearchCollapsed : setCollapsed)((prev) => ({ ...prev, [id]: !isCollapsed(id) }));
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const items = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') || []);
@@ -165,13 +164,12 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
   };
 
   const renderNode = (node: ResourceTreeNode<CatalogResource>, depth: number): React.ReactNode => {
-    if (!visibleNode(node)) return null;
     const r = node.resource;
     const branch = visibleEdgeBranch(
       edgeBranches.get(r.id),
       Boolean(r.parentId && catalogResourceIds.has(r.parentId)),
     );
-    const sigs = (index.signalsOf.get(r.id) || []).filter(signalMatches);
+    const sigs = hits.signals.get(r.id) || [];
     const hasContent = node.children.length > 0 || sigs.length > 0;
     const open = !isCollapsed(r.id);
     const total = totals.get(r.id) || 0;
@@ -252,7 +250,7 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
         <input
           type="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => { setQuery(e.target.value); setSearchCollapsed({}); setFocusId(null); }}
           placeholder="Search resources or signals…"
           aria-label="Search the data tree"
           className="w-full h-8 pl-8 pr-2 border border-[#D4DFEC] rounded-lg text-[12px] focus:outline-none focus:border-blue-500"
@@ -261,6 +259,16 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
       <p className="text-[11px] text-[#657794] mb-2">
         Click a signal to add it to <span className="font-semibold text-[#334568]">{targetLabel}</span>, or drag it onto a row. The <span className="inline-flex items-center gap-0.5 font-semibold text-[#134074] whitespace-nowrap"><Wand2 className="w-3 h-3" aria-hidden="true" />Map all</span> button next to a resource maps every signal under it.
       </p>
+      {q && !loading && !error && (
+        <div role="status" className="flex items-start justify-between gap-2 text-xs text-[#334568] mb-2">
+          <span>{hits.count === 0
+            ? 'No signals found. Try the equipment code, signal key or another spelling.'
+            : hits.count + (hits.count === 1 ? ' signal matches' : ' signals match') + (hits.count > 500 ? '. Live values refresh for up to 500 visible signals.' : '.')}</span>
+          <button type="button" className="text-[#134074] underline shrink-0" onClick={() => {
+            setQuery(''); setFocusId(null); setSearchCollapsed({});
+          }}>Clear search</button>
+        </div>
+      )}
       {error && <p className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1 mb-2">{error}</p>}
       <div
         ref={treeRef}
@@ -275,8 +283,10 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
               <Skeleton key={i} className={`h-4 ${i % 3 === 0 ? 'w-2/3' : 'w-5/6 ml-4'}`} />
             ))}
           </div>
-        ) : forest.length === 0 ? (
+        ) : roots.length === 0 ? (
           <div className="text-center py-8 px-3 text-[12px] text-slate-500">No resources with signals yet. Add data in the Data Collector first.</div>
+        ) : forest.length === 0 ? (
+          <p className="px-3 py-8 text-xs text-slate-600 text-center break-words">No match for “{query.trim()}”.</p>
         ) : (
           forest.map((root) => renderNode(root, 0))
         )}

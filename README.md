@@ -4,6 +4,14 @@ FactoriX thu thập dữ liệu thiết bị tại nhà máy, gắn tín hiệu 
 
 [Trang FactoriX](https://dangtai111325.github.io/factoriX/) · [Tải bản mới nhất](https://github.com/dangtai111325/factoriX/releases/latest) · [Hướng dẫn sử dụng](wiki/README.md) · [Lịch sử phát hành](https://github.com/dangtai111325/factoriX/releases)
 
+## Mã nguồn hiện hành
+
+Xem [kiến trúc, dữ liệu và điều kiện tương thích](docs/industrial-runtime.md) cùng [bảng tra biểu đồ](docs/dashboard-chart-reference.md) để hiểu cách hệ thống xử lý dữ liệu thiếu, quyền và khôi phục.
+
+- [Data Model](wiki/data-models.md) cho phép xem dữ liệu, kiểm kiểu và đánh giá ánh xạ trước khi nhân bản. [Dashboard Studio](wiki/thao-tac-web-console.md#tìm-và-dùng-ký-hiệu-trong-studio) có bảng lưới và canvas giám sát. Chọn nguồn theo quyền và cấu hình từng nơi.
+- [Output](wiki/outputs.md) có mẫu JSON dùng tại chỗ. Đối chiếu [hợp đồng v1](docs/output-v1.md) trước khi kết nối bên nhận qua HTTPS hoặc MQTT.
+- [Tiêu chí bàn giao](harness/rules/industrial-delivery.md) áp dụng cho từng thay đổi. Phiên bản ứng dụng đang chạy, mã Git và bộ cài đã phát hành được xác minh riêng. Các tính năng mô tả ở nhánh này có thể chưa có trong gói tải xuống.
+
 ## Tải bộ cài · Demo Preview
 
 Bản **1.1.2** dành cho đánh giá trên Windows và Linux x64. Đối chiếu phiên bản, commit và SHA-256 trên trang phát hành của gói bạn chọn.
@@ -32,7 +40,7 @@ Bản 1.0.0 khác schema nên không thể cập nhật trực tiếp theo cách
 
 - [Tạo cây tài sản, thêm kết nối và đọc tín hiệu đầu tiên](wiki/README.md#0-quickstart-từ-hệ-thống-trống). Dùng **View in graph** để định vị tín hiệu trên **Knowledge Graph**.
 - [Chọn giao thức và kiểm tra địa chỉ thiết bị](wiki/README.md#3-kết-nối-và-tín-hiệu). Xem mẫu đọc cho Modbus, OPC UA, MQTT, HTTP, WebSocket và các nguồn khác.
-- [Ghép hai Edge với một Center](wiki/van-hanh-edge-center.md). Kiểm tra fingerprint, giới hạn dữ liệu chia sẻ và xác minh nguồn trên dashboard.
+- [Ghép các Edge với một Center](wiki/van-hanh-edge-center.md). Kiểm tra fingerprint, giới hạn dữ liệu chia sẻ và xác minh nguồn trên dashboard.
 - [Thao tác trên Web Console](wiki/thao-tac-web-console.md) và [tích hợp dữ liệu, chuyển sự kiện, đối soát báo cáo](wiki/tich-hop-du-lieu.md).
 
 ## Kiến trúc và vận hành

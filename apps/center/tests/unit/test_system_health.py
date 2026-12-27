@@ -74,6 +74,19 @@ async def test_diagnostics_allowlist_and_admin_audit(monkeypatch):
     assert audit.await_args.kwargs["actor_id"] == actor and audit.await_args.kwargs["tenant_id"] == tenant
     assert audit.await_args.kwargs["event_type"] == "SYSTEM_DIAGNOSTICS_DOWNLOADED"
     assert secret not in repr(audit.await_args_list)
+    source["connections"].update(total=201, truncated=True)
+    source["peer_total"] = 102
+    source["integration"]["outputs"] *= 203
+    source["integration"]["channels"].append({"channel": secret, "category": secret})
+    bundle = routes._bundle(source, uuid4())
+    assert secret not in repr(bundle)
+    assert bundle["outputs_truncated"] and len(bundle["outputs"]) == 200
+    for group, expected in {"connections": (1, 201), "peers": (1, 102), "channels": (1, 2), "outputs": (200, 203)}.items():
+        scope = bundle["coverage"][group]
+        assert (scope["returned"], scope["total"]) == expected
+        assert scope["truncated"] and scope["scope"]
+    assert routes._coverage("tenant", 0, 0) == {"scope": "tenant", "total": 0, "returned": 0, "truncated": False}
+    assert routes._coverage("tenant", 0, secret)["total"] is None
     source.update(role=secret, version=secret, build=secret, protocol=[1, secret], at=secret)
     source["integration"].update(window_start=secret, generated_at=secret, window_minutes=secret)
     source["host"]["disk"]["free"] = float("inf")

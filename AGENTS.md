@@ -4,13 +4,12 @@ Start with [Harness](harness/START_HERE.md). The authoritative checkout is
 `/srv/dangtai/iiot-platform/repo` on the VPS; do not use a Windows mirror.
 A read-only question or a request for a plan does not authorize code changes.
 
-## Default workflow (VPS main, local-first)
+## Default workflow (VPS iiot-platform, local-first)
 
 For an implementation task, the default path is:
-identify source, contracts and impact → edit the existing VPS `main` worktree →
+identify source, contracts and impact → edit the existing VPS `iiot-platform` worktree →
 commit locally → run relevant local tests → for product changes, build that
-exact local commit, deploy only the app to the designated test instance at
-`localhost:8080` and exercise the changed UI journeys → fix and repeat if
+exact local commit, deploy only the app to each selected test installation using its verified endpoint and exercise the changed UI journeys → fix and repeat if
 needed → clean up task-created test items and hand off.
 
 Harness/docs-only changes and commit-only/no-deploy requests do not build or
@@ -21,8 +20,8 @@ restart the application.
 For an implementation request that does not already specify how to deliver,
 inspect read-only as needed and ask **once** before editing:
 
-> Dùng quy trình mặc định (sửa và commit local trên `main` VPS, deploy & test
-> bản thử `localhost:8080` nếu đổi ứng dụng), hay anh có thay đổi nào ngoài mặc
+> Dùng quy trình mặc định (sửa và commit local trên `iiot-platform` VPS, deploy & test
+> các bản thử đã chọn nếu đổi ứng dụng), hay anh có thay đổi nào ngoài mặc
 > định không (nhánh/worktree riêng, không deploy hoặc dùng lab, backup,
 > push/PR/CI/merge GitHub, hay giữ lại đồ thử)?
 
@@ -39,3 +38,7 @@ and [safety](harness/rules/safety.md). Protect existing work and data, respect
 real permissions, review affected wiki/knowledge/graph, distinguish verification,
 technical readiness and owner business acceptance, and report exact revision,
 observed results, cleanup and remaining blockers.
+
+## Industrial product and delivery
+
+Apply the [industrial delivery rules](harness/rules/industrial-delivery.md) in every implementation. Keep product logic, examples and tests independent of a particular customer or demonstration. Record the agreed scope and target inventory outside source control. Reconcile Git, running identities, tests, cleanup, architecture and documentation before claiming full delivery. Honor the owner's explicit exceptions for packaging or other delivery channels.

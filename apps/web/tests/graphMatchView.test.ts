@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assetViewport, graphMatchView } from '../src/pages/04_KnowledgeGraph/graphMatchView';
 
-const resource = { id: 'edge-02-sl-401' };
-const group = { id: 'telemetry-edge-02-sl-401' };
+const resource = { id: 'peer-asset' };
+const group = { id: 'telemetry-peer-asset' };
 const adjacent = { x: -200, y: 420, width: 560, height: 90 };
 
 test('graph search prioritizes the machine when the pair would center on empty space', () => {

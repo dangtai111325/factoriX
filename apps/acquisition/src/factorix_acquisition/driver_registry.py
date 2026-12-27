@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from factorix.domain.network import AllowedEndpoint, assert_allowed
 from factorix_acquisition.connectors.bacnet_ip import BacnetIpDriver
@@ -15,7 +15,7 @@ from factorix_acquisition.connectors.modbus import ModbusConnector
 from factorix_acquisition.connectors.mitsubishi_mc import MitsubishiMcDriver
 from factorix_acquisition.connectors.mqtt import MqttConnector
 from factorix_acquisition.connectors.omron_fins import OmronFinsDriver
-from factorix_acquisition.connectors.opcua import OpcUaConnector
+from factorix_acquisition.connectors.opcua import from_config as opc_from_config
 from factorix_acquisition.connectors.siemens_s7 import SiemensS7Driver
 from factorix_acquisition.connectors.sql_database import SqlDatabaseDriver
 from factorix_acquisition.connectors.ws import WebSocketConnector
@@ -25,6 +25,27 @@ from factorix_acquisition.jobs import http_headers
 if TYPE_CHECKING:
     from factorix_acquisition.jobs import JobSpec
     from factorix_acquisition.runtime import AcquisitionRuntime
+
+
+CaLookup = Callable[[str, str], Awaitable[str]]
+
+
+async def resolve_ca(
+    protocol: str, config: dict[str, Any], tenant_id: str, lookup: CaLookup | None,
+) -> str | None:
+    ref = config.get("ca_secret_ref")
+    if not ref:
+        return config.get("ca_pem") if protocol == "mqtt" else None
+    if protocol == "mqtt" and (not config.get("tls") or not config.get("tls_verify", True)):
+        raise ConnectorError("CONFIG", "A configured CA requires MQTT TLS with verification enabled.")
+    if protocol == "sql_database" and config.get("tls_mode") == "disable":
+        raise ConnectorError("CONFIG", "A configured CA requires SQL TLS verification.")
+    if not tenant_id or lookup is None:
+        raise ConnectorError("CONFIG", "A tenant-scoped CA certificate lookup is required.")
+    pem = await lookup(tenant_id, str(ref).strip())
+    if not pem or not pem.strip():
+        raise ConnectorError("CONFIG", "The configured CA certificate is unavailable.")
+    return pem
 
 
 async def _make_modbus_tcp(self: AcquisitionRuntime, spec: JobSpec) -> Any:
@@ -37,23 +58,11 @@ async def _make_modbus_tcp(self: AcquisitionRuntime, spec: JobSpec) -> Any:
 
 
 async def _make_opcua(self: AcquisitionRuntime, spec: JobSpec) -> Any:
-    config = spec.config
-    timeout_ms = int(config.get("timeout_ms") or 0)
-    connection = spec.connection
-    username = str(config.get("username") or "") or None
-    password = None
-    if username and not config.get("anonymous") and connection.get("secret_ref"):
-        password = await self.secret(str(connection["secret_ref"]))
-        self._baked_secrets[spec.connection_id] = (str(connection["secret_ref"]), password)
-    return OpcUaConnector(
-        str(config["endpoint"]),
-        self.allowlist,
-        timeout_s=max(timeout_ms or 4000, 200) / 1000,
-        security_mode=config.get("security_mode"),
-        security_policy=config.get("security_policy"),
-        username=username,
-        password=password,
-    )
+    secret = None
+    if ref := spec.connection.get("secret_ref"):
+        secret = await self.secret(str(ref))
+        self._baked_secrets[spec.connection_id] = (str(ref), secret)
+    return opc_from_config(spec.config, self.allowlist, secret)
 
 
 async def _make_mqtt(self: AcquisitionRuntime, spec: JobSpec) -> Any:
@@ -76,9 +85,10 @@ async def _make_mqtt(self: AcquisitionRuntime, spec: JobSpec) -> Any:
         # client reconnects). An explicit clean_session=true in the connection keeps the old way.
         clean_session=bool(config.get("clean_session", False)),
         tls=bool(config.get("tls", False)),
-        ca_pem=config.get("ca_pem"),
+        ca_pem=await resolve_ca("mqtt", config, spec.tenant_id, self.ca_certificate),
         tls_insecure=not bool(config.get("tls_verify", True)),
         protocol_version=str(config.get("protocol_version") or "3.1.1"),
+        store_events=self.mqtt_event_sink(spec.connection_id) if getattr(spec, "durable_mqtt", False) else None,
     )
     await mqtt.start()
     return mqtt
@@ -94,7 +104,11 @@ async def _make_http(self: AcquisitionRuntime, spec: JobSpec) -> Any:
         query=config.get("query") or None,
         rate_limit_per_min=config.get("rate_limit_per_min"),
     )
-    await http_conn.prewarm(ssl_always=False)
+    try:
+        await http_conn.prewarm(ssl_always=False)
+    except BaseException:
+        await http_conn.close()
+        raise
     return http_conn
 
 
@@ -113,7 +127,16 @@ async def _make_websocket(self: AcquisitionRuntime, spec: JobSpec) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class ReadOnlyFactory:
-    construct: Callable[[dict[str, Any], list[AllowedEndpoint], str | None], ProtocolDriver]
+    construct: Callable[..., ProtocolDriver]
+
+    async def build(
+        self, protocol: str, config: dict[str, Any], allowed: list[AllowedEndpoint],
+        credential: str | None, tenant_id: str, lookup: CaLookup | None,
+    ) -> ProtocolDriver:
+        if protocol == "sql_database":
+            ca = await resolve_ca(protocol, config, tenant_id, lookup)
+            return self.construct(config, allowed, credential, ca_pem=ca)
+        return self.construct(config, allowed, credential)
 
 
 DRIVERS = {
@@ -140,7 +163,7 @@ async def create_driver(runtime: AcquisitionRuntime, spec: JobSpec) -> Any:
         ref = spec.connection.get("secret_ref")
         credential = await runtime.secret(str(ref)) if ref else None
         allowed = runtime.allowlist_for(spec.protocol, spec.config)
-        return factory.construct(spec.config, allowed, credential)
+        return await factory.build(spec.protocol, spec.config, allowed, credential, spec.tenant_id, runtime.ca_certificate)
     return await factory(runtime, spec)
 
 

@@ -4,6 +4,9 @@
  */
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ImagePlus, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { parseEdgeList } from '../../../features/dashboard/numericEdges';
+import { RegionEditor } from './RegionEditor';
+import type { Region, RegionKind } from '../../../features/dashboard/regionGeometry';
 import { listDashboards } from '../../../features/dashboard/api';
 import { ResourceSelect } from '../../../features/dashboard/components/controls';
 import { PAGE_ROUTES } from '../../../features/dashboard/nav';
@@ -15,6 +18,7 @@ export interface OptionContext {
   variables: DashboardVariable[];
   resources: SourceResource[];
   dashboardId: string;
+  regionKind?: RegionKind;
 }
 
 const inputCls =
@@ -136,11 +140,12 @@ function renderEditor(spec: OptionSpec, value: unknown, onChange: (v: unknown) =
     case 'ranges':
       return <RangesEditor value={Array.isArray(value) ? (value as Array<{ from?: number | null; to?: number | null; label?: string; color: string }>) : []} onChange={onChange} />;
     case 'string_list':
-      return <ScalarListEditor mode="string" value={Array.isArray(value) ? value : []} onChange={onChange} />;
+      return <ScalarListEditor id={id} value={Array.isArray(value) ? value : []} onChange={onChange} />;
     case 'number_list':
-      return <ScalarListEditor mode="number" value={Array.isArray(value) ? value : []} onChange={onChange} />;
-    case 'columns':
+      return <EdgeListEditor id={id} magnitude={spec.key === 'magnitude_edges'} value={Array.isArray(value) ? value : []} onChange={onChange} />;
     case 'regions':
+      return <RegionEditor id={id} kind={ctx.regionKind || 'rectangle'} value={Array.isArray(value) ? value as Region[] : []} onChange={onChange} />;
+    case 'columns':
       return <JsonArrayEditor value={Array.isArray(value) ? value : []} onChange={onChange} />;
     default:
       return <p className="text-[11px] text-[#94A3B8]">This option type is not editable here.</p>;
@@ -697,7 +702,43 @@ const RangesEditor: React.FC<{
   </div>
 );
 
-const ScalarListEditor: React.FC<{ mode: 'string' | 'number'; value: unknown[]; onChange: (v: unknown[]) => void }> = ({ mode, value, onChange }) => {
+const EdgeListEditor: React.FC<{ id: string; magnitude: boolean; value: unknown[]; onChange: (v: number[]) => void }> = ({ id, magnitude, value, onChange }) => {
+  const committed = value.join(', ');
+  const [text, setText] = useState(committed);
+  useEffect(() => setText(committed), [committed]);
+  const { error, values } = parseEdgeList(text, magnitude);
+  const hint = magnitude
+    ? 'For bands 0 to <5, 5 to <10 and ≥10, enter 0, 5, 10. Leave blank for all magnitudes.'
+    : 'Enter three or more increasing edges, such as 0, 2.5, 5.';
+  return (
+    <>
+      <input
+        id={id}
+        className={inputCls}
+        value={text}
+        aria-invalid={!!error}
+        aria-describedby={id + '-hint'}
+        placeholder={magnitude ? '0, 5, 10' : '0, 2.5, 5'}
+        onChange={e => setText(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Escape') { e.stopPropagation(); setText(committed); }
+          if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+        }}
+        onBlur={() => {
+          if (values && text !== committed) {
+            setText(values.join(', '));
+            onChange(values);
+          }
+        }}
+      />
+      <p id={id + '-hint'} className={error ? 'mt-1 text-[11px] text-red-700' : 'mt-1 text-[11px] text-slate-600'}>
+        {error ? error + ' Previous values kept. Press Esc to restore.' : hint}
+      </p>
+    </>
+  );
+};
+
+const ScalarListEditor: React.FC<{ id: string; value: unknown[]; onChange: (v: unknown[]) => void }> = ({ id, value, onChange }) => {
   const [text, setText] = useState(() => value.join(', '));
   useEffect(() => {
     setText(value.join(', '));
@@ -706,14 +747,15 @@ const ScalarListEditor: React.FC<{ mode: 'string' | 'number'; value: unknown[]; 
     <input
       className={inputCls}
       value={text}
-      placeholder={mode === 'number' ? 'Comma-separated numbers…' : 'Comma-separated items…'}
+      id={id}
+      placeholder="Comma-separated items…"
       onChange={(e) => setText(e.target.value)}
       onBlur={() => {
         const parts = text
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean);
-        onChange(mode === 'number' ? parts.map(Number).filter(Number.isFinite) : parts);
+        onChange(parts);
       }}
     />
   );

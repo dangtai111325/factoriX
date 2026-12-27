@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
@@ -22,7 +23,7 @@ from factorix_acquisition.publisher import ObservationPublisher
 from factorix_acquisition.spool import AcquisitionSpool
 
 
-def _spec() -> tuple[Any, str, str]:
+def _spec(*, data_epoch: int = 1) -> tuple[Any, str, str]:
     tenant_id = str(uuid4())
     conn_id = str(uuid4())
     job_id = str(uuid4())
@@ -31,6 +32,7 @@ def _spec() -> tuple[Any, str, str]:
     res_id = str(uuid4())
     snap = {
         "revision": 3,
+        "tenant_epochs": {tenant_id: data_epoch},
         "connections": [
             {
                 "id": conn_id,
@@ -70,7 +72,7 @@ class RecordingBroker:
 
 @pytest.mark.asyncio
 async def test_fast_path_publishes_directly_without_writing_sqlite_and_redacts_provenance(tmp_path: Path) -> None:
-    spec, tenant_id, sig_id = _spec()
+    spec, tenant_id, sig_id = _spec(data_epoch=2)
     spool = AcquisitionSpool(tmp_path / "spool.sqlite")
     broker = RecordingBroker()
     pub = ObservationPublisher(broker, spool)
@@ -152,7 +154,9 @@ async def test_set_tenant_epochs_purges_old_epoch_in_ram_and_spool(tmp_path: Pat
 
     broker.down = False
     pub._broker_down = False
-    await pub.emit(spec, [Sample(field_id, 12.0, "GOOD")])  # epoch=2
+    assert await pub.emit(spec, [Sample(field_id, 11.5, "GOOD")]) == 0  # stale job
+    next_spec = replace(spec, data_epoch=2)
+    assert await pub.emit(next_spec, [Sample(field_id, 12.0, "GOOD")]) == 1
     sent, failed = await pub.flush_once()
     assert sent == 1 and failed is False
     assert [o.value for o in broker.published] == [12.0]
@@ -209,10 +213,10 @@ async def test_cancelled_emit_waits_for_spool_write_without_blocking_loop(
     loop = asyncio.get_running_loop()
     add_many = spool.add_many
 
-    def wait_then_write(rows):
+    def wait_then_write(rows, **limits):
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(timeout=5)
-        return add_many(rows)
+        return add_many(rows, **limits)
 
     monkeypatch.setattr(spool, "add_many", wait_then_write)
     emission = asyncio.create_task(publisher.emit(spec, [Sample(spec.fields[0]["id"], 20.0, "GOOD")]))
@@ -493,13 +497,13 @@ async def test_cancelled_flush_spill_preserves_exact_events_for_retry_or_persist
     original_add_many = spool.add_many
     calls: list[list[str]] = []
 
-    def controlled_write(rows: Any) -> int:
+    def controlled_write(rows: Any, **limits: int) -> int:
         calls.append([row[0] for row in rows])
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(timeout=5)
         if write_fails:
             raise sqlite3.OperationalError("synthetic write failure")
-        return original_add_many(rows)
+        return original_add_many(rows, **limits)
 
     monkeypatch.setattr(spool, "add_many", controlled_write)
     flush = asyncio.create_task(pub.flush_once())
@@ -550,7 +554,7 @@ async def test_drain_reports_incomplete_when_spool_failure_leaves_ram_events_und
     uids = await _queue_two_observations(pub, spec)
     pub.set_broker(None)
 
-    def fail_write(_rows: Any) -> int:
+    def fail_write(_rows: Any, **_limits: int) -> int:
         raise sqlite3.OperationalError("synthetic write failure")
 
     monkeypatch.setattr(spool, "add_many", fail_write)
@@ -589,7 +593,7 @@ async def test_drain_accepts_writable_spool_outage_and_reopen_preserves_exact_ev
 
 @pytest.mark.asyncio
 async def test_spill_or_restore_requeues_original_batch_when_spool_is_full(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     spec, tenant_id, _ = _spec()
     spool = AcquisitionSpool(tmp_path / "spool-full-requeue.sqlite")
@@ -597,10 +601,372 @@ async def test_spill_or_restore_requeues_original_batch_when_spool_is_full(
         pub = ObservationPublisher(RecordingBroker(), spool, background_replay=False)
         await pub.set_tenant_epochs({tenant_id: 1})
         uids = await _queue_two_observations(pub, spec)
-        monkeypatch.setattr(spool, "is_full", lambda *_args: True)
+        pub.max_pending = 1
+        spool.add("occupied", str(tenant_id), 1, "2026", b"x", 1, "2026")
+        assert spool.is_full(1, 0)
         await pub._spill_buffered()
         assert [obs.event_uid for obs in pub._fast_queue] == uids
-        assert pub.fast_buffered == 2 and pub.spilled == 0 and spool.pending_count() == 0
+        assert pub.fast_buffered == 2 and pub.spilled == 0 and spool.pending_count() == 1
+        assert [row["event_uid"] for row in spool.pending(10)] == ["occupied"]
         assert "spool full" in (pub.storage_error or "").lower()
     finally:
         spool.close()
+
+
+@pytest.mark.asyncio
+async def test_partial_admission_waits_for_suffix_and_counts_only_expired_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec, _, _ = _spec()
+    sample = Sample(spec.fields[0]["id"], 1.0, "GOOD")
+    spool = AcquisitionSpool(tmp_path / "partial.sqlite")
+    broker = RecordingBroker()
+    pub = ObservationPublisher(broker, spool, max_memory_queue=100, admission_wait_s=2)
+    monkeypatch.setattr(publisher_module, "BATCH_ROWS", 5)
+    try:
+        assert await pub.emit(spec, [sample] * 99) == 99
+        task = asyncio.create_task(pub.emit(spec, [sample] * 10))
+        await asyncio.sleep(0.1)
+        assert not task.done() and pub.fast_buffered == 100 and pub.gap_rejected == 0
+        assert await pub.flush_once(budget_s=0) == (20, False)
+        assert await asyncio.wait_for(task, 1) == 10
+        assert pub.fast_buffered == 89 and pub.admission_waits == 1
+        pub.admission_wait_s = 0.02
+        assert await pub.emit(spec, [sample] * 20) == 11
+        assert pub.fast_buffered == 100 and pub.gap_rejected == 9
+        assert pub.publish_metrics()["gap_rejected_by_protocol"] == {"mqtt": 9}
+        assert spool.pending_count() == 0
+        assert [o.source_sequence for o in [*broker.published, *pub._fast_queue]] == list(range(1, 121))
+    finally:
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_oversized_batches_share_capacity_and_preserve_uids(tmp_path: Path) -> None:
+    spec, _, _ = _spec()
+    sample = Sample(spec.fields[0]["id"], 1.0, "GOOD")
+    spool = AcquisitionSpool(tmp_path / "oversize.sqlite")
+    broker = RecordingBroker()
+    pub = ObservationPublisher(broker, spool, max_memory_queue=100, admission_wait_s=2)
+    jobs = [asyncio.create_task(pub.emit(spec, [sample] * n)) for n in (201, 125)]
+    try:
+        async with asyncio.timeout(3):
+            while pub.fast_buffered or not all(task.done() for task in jobs):
+                await asyncio.sleep(0)
+                assert pub.fast_buffered + pub.publish_metrics()["ram_reserved"] <= 100
+                await pub.flush_once(budget_s=0)
+        assert await asyncio.gather(*jobs) == [201, 125]
+        assert len({o.event_uid for o in broker.published}) == 326
+        assert pub.gap_rejected == 0 and pub.admission_waits == 2
+    finally:
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_inflight_nack_keeps_reserved_capacity_for_original_uids(tmp_path: Path) -> None:
+    from factorix.platform.broker import BrokerBackpressureError
+
+    spec, _, _ = _spec()
+    sample = Sample(spec.fields[0]["id"], 1.0, "GOOD")
+    spool = AcquisitionSpool(tmp_path / "reservation.sqlite")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class SlowNack:
+        async def publish_observations_partial(self, observations):
+            entered.set()
+            await release.wait()
+            raise BrokerBackpressureError("queue full")
+
+    pub = ObservationPublisher(SlowNack(), spool, max_memory_queue=100, admission_wait_s=2)
+    await pub.emit(spec, [sample] * 100)
+    original = [o.event_uid for o in pub._fast_queue]
+    flushing = asyncio.create_task(pub.flush_once())
+    await asyncio.wait_for(entered.wait(), 1)
+    emitting = asyncio.create_task(pub.emit(spec, [sample] * 20))
+    try:
+        await asyncio.sleep(0)
+        assert not emitting.done() and pub.publish_metrics()["ram_reserved"] == 100
+        release.set()
+        assert await flushing == (0, True)
+        assert pub.fast_buffered == 100 and not emitting.done()
+        assert [o.event_uid for o in pub._fast_queue] == original
+        broker = RecordingBroker()
+        pub.set_broker(broker)
+        assert await pub.flush_once() == (100, False)
+        assert await asyncio.wait_for(emitting, 1) == 20
+        assert [o.event_uid for o in broker.published] == original
+        assert pub.fast_buffered == 20 and pub.gap_rejected == 0
+        assert pub.publish_metrics()["ram_reserved"] == 0 and spool.pending_count() == 0
+    finally:
+        release.set()
+        emitting.cancel()
+        await asyncio.gather(flushing, emitting, return_exceptions=True)
+        spool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["exception", "missing", "wrong_id", "duplicate"])
+async def test_unknown_confirmation_retries_original_uids_after_reopen(tmp_path: Path, failure: str) -> None:
+    spec, _, _ = _spec()
+
+    class UncertainBroker:
+        async def publish_observations_partial(self, observations):
+            first = observations[0].event_uid
+            if failure == "missing":
+                return [first], []
+            if failure == "wrong_id":
+                return [first, "foreign"], []
+            if failure == "duplicate":
+                return [first, first], []
+            raise RuntimeError("unexpected after partial delivery")
+
+    db = tmp_path / "unknown.sqlite"
+    spool = AcquisitionSpool(db)
+    try:
+        pub = ObservationPublisher(UncertainBroker(), spool)
+        original = await _queue_two_observations(pub, spec)
+        assert await pub.flush_once() == (0, True)
+        assert pub.fast_buffered == 0 and pub.publish_failed == 2
+        assert pub.published_fast == 0 and pub.spilled == 2
+        assert pub.publish_metrics()["last_publish_failure"] == ("RuntimeError" if failure == "exception" else "ValueError")
+    finally:
+        spool.close()
+    reopened = AcquisitionSpool(db)
+    try:
+        broker = RecordingBroker()
+        pub = ObservationPublisher(broker, reopened)
+        assert await pub.flush_once() == (2, False)
+        assert {o.event_uid for o in broker.published} == set(original)
+        assert reopened.pending_count() == 0
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_encoding_failure_preserves_admitted_batch_in_ram(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec, _, _ = _spec()
+    spool = AcquisitionSpool(tmp_path / "encoding.sqlite")
+    broker = RecordingBroker()
+    broker.down = True
+    pub = ObservationPublisher(broker, spool)
+
+    def fail_encoding(*_args: Any) -> None:
+        raise ValueError("bad input content must not be logged")
+
+    try:
+        original = await _queue_two_observations(pub, spec)
+        monkeypatch.setattr(pub, "_to_spool_row", fail_encoding)
+        assert await pub.flush_once() == (0, True)
+        assert [o.event_uid for o in pub._fast_queue] == original
+        assert pub.storage_error == "Spool encoding failed: ValueError"
+        assert pub.publish_metrics()["ram_reserved"] == 0
+    finally:
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_epoch_fence_survives_ram_wait_and_old_snapshot(tmp_path: Path) -> None:
+    spec, tenant, _ = _spec()
+    sample = Sample(spec.fields[0]["id"], 18.0)
+    spool = AcquisitionSpool(tmp_path / "spool.sqlite")
+    broker = RecordingBroker()
+    pub = ObservationPublisher(broker, spool, max_memory_queue=100, admission_wait_s=2.0)
+    try:
+        assert await pub.emit(spec, [sample] * 100) == 100
+        pending = asyncio.create_task(pub.emit(spec, [sample]))
+        await asyncio.sleep(0)
+        assert pub.admission_waits == 1
+        await pub.set_tenant_epochs({tenant: 2})
+        assert await pending == 0
+        await pub.set_tenant_epochs({})
+        await pub.set_tenant_epochs({tenant: 1})
+        assert pub.active_epoch(tenant) == 2
+        assert await pub.emit(spec, [sample]) == 0
+        assert pub.fast_buffered == 0
+        assert pub.gap_rejected == 0  # a deliberate reset, not an admission timeout
+        assert await pub.emit(replace(spec, data_epoch=2), [sample]) == 1
+        await pub.flush_once()
+        assert [o.data_epoch for o in broker.published] == [2]
+    finally:
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_epoch_fence_survives_inflight_negative_confirm(tmp_path: Path) -> None:
+    from factorix.platform.broker import BrokerBackpressureError
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class PausedBroker:
+        async def publish_observations_partial(self, batch):
+            assert len(batch) == 1 and batch[0].data_epoch == 1
+            entered.set()
+            await release.wait()
+            raise BrokerBackpressureError("queue full")
+
+    spec, tenant, _ = _spec()
+    spool = AcquisitionSpool(tmp_path / "spool.sqlite")
+    pub = ObservationPublisher(PausedBroker(), spool)
+    try:
+        assert await pub.emit(spec, [Sample(spec.fields[0]["id"], 18.0)]) == 1
+        task = asyncio.create_task(pub.flush_once())
+        await asyncio.wait_for(entered.wait(), 2)
+        await pub.set_tenant_epochs({tenant: 2})
+        release.set()
+        await task
+        assert pub.fast_buffered == 0 and spool.pending_count() == 0
+        assert pub._ram_reserved == 0
+    finally:
+        release.set()
+        spool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_reset_fences_a_delayed_writer_even_when_spool_was_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: bool,
+) -> None:
+    spec, tenant, _ = _spec()
+    spool = AcquisitionSpool(tmp_path / "spool.sqlite")
+    pub = ObservationPublisher(None, spool)
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    add = spool.add_many
+
+    def delayed(rows, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(3.0)
+        if fail:
+            raise OSError("unavailable")
+        return add(rows, **kwargs)
+
+    monkeypatch.setattr(spool, "add_many", delayed)
+    task = asyncio.create_task(pub.emit(spec, [Sample(spec.fields[0]["id"], 83.0)]))
+    try:
+        await asyncio.wait_for(entered.wait(), 2.0)
+        assert await pub.set_tenant_epochs({tenant: 2}) == 0
+        release.set()
+        assert await task == 0
+        assert pub.fast_buffered == 0
+        assert spool.pending_count() == 0
+        assert not spool.latest_pending(1)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        spool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wake_after, admitted", [(0.099, 10), (0.101, 1)])
+async def test_admission_checks_absolute_deadline_even_if_space_event_wins_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wake_after: float, admitted: int,
+) -> None:
+    from types import SimpleNamespace
+
+    spec, _, _ = _spec()
+    sample = Sample(spec.fields[0]["id"], 1.0)
+    spool = AcquisitionSpool(tmp_path / "admission-deadline.sqlite")
+    broker = RecordingBroker()
+    pub = ObservationPublisher(broker, spool, max_memory_queue=100, admission_wait_s=0.1)
+    now = 100.0
+    monkeypatch.setattr(publisher_module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(publisher_module, "BATCH_ROWS", 5)
+    try:
+        assert await pub.emit(spec, [sample] * 99) == 99
+        writer = asyncio.create_task(pub.emit(spec, [sample] * 10))
+        await asyncio.sleep(0)
+        assert pub.fast_buffered == 100 and not writer.done()
+        now += wake_after
+        assert await pub.flush_once(budget_s=0) == (20, False)
+        assert await writer == admitted
+        assert pub.gap_rejected == 10 - admitted
+        assert len({row.event_uid for row in [*broker.published, *pub._fast_queue]}) == 99 + admitted
+    finally:
+        spool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ack", "down", "nack", "slow"])
+async def test_shutdown_paces_nack_and_preserves_exact_unconfirmed_uids(
+    tmp_path: Path, outcome: str,
+) -> None:
+    from factorix.platform.broker import BrokerBackpressureError
+
+    calls: list[tuple[float, list[str]]] = []
+    cancelled = asyncio.Event()
+
+    class Broker:
+        async def publish_observations_partial(self, rows):
+            calls.append((time.monotonic(), [row.event_uid for row in rows]))
+            if len(calls) == 1 or outcome == "nack":
+                return [], [(row, BrokerBackpressureError("full")) for row in rows]
+            if outcome == "down":
+                raise BrokerUnavailableError("disconnected")
+            if outcome == "slow":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return calls[-1][1], []
+
+    spec, _, _ = _spec()
+    path = tmp_path / "shutdown.sqlite"
+    pub = ObservationPublisher(Broker(), AcquisitionSpool(path))
+    expected = await _queue_two_observations(pub, spec)
+    # One shared budget. The initial 50 ms cooldown fits, a hot retry loop does not.
+    await asyncio.wait_for(pub.drain_and_close(timeout_s=0.35), 2)
+    assert 2 <= len(calls) <= 4
+    assert all(end[0] - start[0] >= 0.045 for start, end in zip(calls, calls[1:]))
+    assert all(uids == expected for _, uids in calls)
+    assert cancelled.is_set() == (outcome == "slow")
+    assert pub.fast_buffered == 0 and pub._ram_reserved == 0 and pub.gap_rejected == 0
+    assert pub.published_fast == (2 if outcome == "ack" else 0)
+    reopened = AcquisitionSpool(path)
+    try:
+        assert [r["event_uid"] for r in reopened.pending(10)] == ([] if outcome == "ack" else expected)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_rejects_unadmitted_suffix_instead_of_refilling_closed_queue(tmp_path: Path) -> None:
+    spec, _, _ = _spec()
+    sample = Sample(spec.fields[0]["id"], 1.0)
+    path = tmp_path / "shutdown-waiting.sqlite"
+    broker = RecordingBroker()
+    pub = ObservationPublisher(broker, AcquisitionSpool(path), max_memory_queue=100)
+    assert await pub.emit(spec, [sample] * 99) == 99
+    producer = asyncio.create_task(pub.emit(spec, [sample] * 10))
+    await asyncio.sleep(0)
+    assert pub.fast_buffered == 100 and not producer.done()
+    expected = [row.event_uid for row in pub._fast_queue]
+    await pub.drain_and_close(timeout_s=0.1)
+    assert await producer == 1
+    assert pub.gap_rejected == 9
+    assert [row.event_uid for row in broker.published] == expected
+    assert pub.fast_buffered == 0
+    with pytest.raises(RuntimeError, match="shutdown"):
+        await pub.persist_mqtt_events([(spec, [sample])])
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_shutdown_cooldown_keeps_original_uids(tmp_path: Path) -> None:
+    path = tmp_path / "cancel-cooldown.sqlite"
+    spec, _, _ = _spec()
+    pub = ObservationPublisher(RecordingBroker(), AcquisitionSpool(path))
+    expected = await _queue_two_observations(pub, spec)
+    pub._backpressure_until = time.monotonic() + 2.0
+    task = asyncio.create_task(pub.drain_and_close(timeout_s=4))
+    await asyncio.sleep(0)
+    assert pub._closing and not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    reopened = AcquisitionSpool(path)
+    try:
+        assert [row["event_uid"] for row in reopened.pending(10)] == expected
+    finally:
+        reopened.close()

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules.common import fetch_all, parse_uuid
 from factorix.platform.errors import AppError
+from factorix.platform.permissions import ADMINISTRATOR, legacy_0026_compat_enabled, principal_role
 from factorix.transport.http.routing import RouteTable
 from factorix.transport.http.deps import _ids, admin, db_session
 
@@ -53,12 +54,36 @@ def _timestamp(value: str) -> datetime:
     except ValueError as exc:
         raise AppError(422, "TIME_RANGE", "Use an ISO timestamp with a timezone.") from exc
 
+def _labels(principal: dict[str, Any]) -> tuple[str, str]:
+    """Only administrators may resolve current account and resource names.
+
+    Read labels from known tenant tables, never from the historic JSON.
+    """
+    if principal_role(principal) != ADMINISTRATOR:
+        return "NULL::text", "NULL::text"
+    actor = """(SELECT concat_ws(' · ', NULLIF(NULLIF(trim(a.full_name), ''), a.login), a.login)
+                FROM admin_accounts a WHERE a.tenant_id=:tenant_id AND a.id=e.actor_id)"""
+    names = """CASE
+        WHEN e.entity_type IN ('signal', 'signal_definition') THEN (
+            SELECT s.display_name FROM signal_definitions s WHERE s.tenant_id=:tenant_id AND s.id=e.entity_id)
+        WHEN e.entity_type IN ('resource', 'asset', 'machine') THEN (
+            SELECT r.name FROM resources r WHERE r.tenant_id=:tenant_id AND r.id=e.entity_id)
+        WHEN e.entity_type='connection' THEN (
+            SELECT c.name FROM connections c WHERE c.tenant_id=:tenant_id AND c.id=e.entity_id)
+    """
+    if not legacy_0026_compat_enabled():
+        names += """WHEN e.entity_type='integration_output' THEN (
+            SELECT o.name FROM integration_outputs o WHERE o.tenant_id=:tenant_id AND o.id=e.entity_id)
+        """
+    return actor, names + " END"
+
+
 @router.get("/api/v1/audit-events")
 async def audit_events(
     limit: int = 50, severity: str | None = None, entity_type: str | None = None,
     entity_id: UUID | None = None, actor_id: UUID | None = None, event_type: str | None = None,
     outcome: str | None = None, from_time: str | None = None, to_time: str | None = None,
-    cursor: str | None = None, principal: dict[str, Any] = Depends(admin),
+    q: str | None = None, cursor: str | None = None, principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
@@ -71,6 +96,25 @@ async def audit_events(
         if value is not None:
             clauses.append(f"{key} = :{key}")
             params[key] = value
+    actor_label, object_label = _labels(principal)
+    needle = (q or "").strip()
+    if needle:
+        if len(needle) > 120:
+            raise AppError(422, "AUDIT_QUERY", "Use up to 120 characters.")
+        # strpos matches literal underscores and percent signs. Only allowlisted columns
+        # are searched, with the same role policy used to display the current names.
+        clauses.append(f"""(
+            strpos(lower(event_type), lower(:needle)) > 0
+            OR strpos(lower(replace(event_type, '_', ' ')), lower(:needle)) > 0
+            OR strpos(lower(entity_type), lower(:needle)) > 0
+            OR strpos(lower(replace(entity_type, '_', ' ')), lower(:needle)) > 0
+            OR strpos(lower({actor_label}), lower(:needle)) > 0
+            OR strpos(lower({object_label}), lower(:needle)) > 0
+            OR CAST(entity_id AS text) = lower(:needle)
+            OR CAST(actor_id AS text) = lower(:needle)
+            OR CAST(id AS text) = lower(:needle)
+        )""")
+        params["needle"] = needle
     if outcome:
         if outcome not in {"SUCCESS", "FAILED", "UNKNOWN"}:
             raise AppError(422, "OUTCOME", "Invalid audit outcome.")
@@ -103,8 +147,9 @@ async def audit_events(
         params["cursor_at"] = at
     rows = await fetch_all(session, f"""
         SELECT id, event_type, actor_id, entity_type, entity_id, before_json, after_json,
-               correlation_id, occurred_at, severity, ({_RESULT_SQL}) AS outcome
-        FROM audit_events WHERE {" AND ".join(clauses)}
+               correlation_id, occurred_at, severity, ({_RESULT_SQL}) AS outcome,
+               {actor_label} AS actor_label, {object_label} AS object_label
+        FROM audit_events e WHERE {" AND ".join(clauses)}
         ORDER BY occurred_at DESC, id DESC LIMIT :limit
     """, params)
     has_more = len(rows) > limit

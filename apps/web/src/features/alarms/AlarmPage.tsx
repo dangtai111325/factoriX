@@ -19,7 +19,7 @@ import { serverNowMs } from '../../lib/serverClock';
 import { alarmGet, alarmUrl, alarmWrite, useAlarmAccess, type Incident, type Page, type Rule, type Severity, type Transition } from './alarmApi';
 import { alarmSourceLabels, alarmStateLabel, conditionLabels, qualityLabel, severityLabels, transitionLabel } from './alarmLabels';
 import { RuleEditor } from './RuleEditor';
-import { incidentHistoryUrl } from './alarmNavigation';
+import { ActorLabel, AlarmClockGuide, IncidentTrend, TransitionTimes, TrendLink } from './IncidentEvidence';
 import { ruleInitial, rulePayload } from './ruleModel';
 
 const severities = Object.keys(severityLabels) as Severity[];
@@ -126,16 +126,18 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
         <Badge>{alarmStateLabel(item.state)}</Badge>{item.link_state && <Badge variant="info">{alarmStateLabel(item.link_state)}</Badge>}</div>
       <dl className="grid gap-2 sm:grid-cols-2">
         {[
-          ['Source', item.source_label + ' · ' + item.source_id], ['Origin', item.origin_id], ['Incident', item.id],
+          ['Asset', item.asset_label || '—'], ['Source', item.source_label], ['Origin', item.origin_label || item.origin_id],
+          ['Incident', item.id], ['Source ID', item.source_id],
           ['Rule revision', item.rule_revision], ['Condition', conditionLabels[item.condition]], ['Value / quality', JSON.stringify(item.value) + ' · ' + qualityLabel(item.quality)],
-          ['Activated', time(item.activated_at)], ['Cleared', time(item.cleared_at)], ['Acknowledged', time(item.acked_at) + ' · ' + (item.ack_by || '—')],
+          ['Activated', time(item.activated_at)], ['Cleared', time(item.cleared_at)], ['Acknowledged', time(item.acked_at) + ' · ' + (item.ack_by_label || item.ack_by || '—')],
         ].map(([label, value]) => <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
       <div className="flex flex-wrap items-center gap-3">
         {item.asset_id && <Link className="text-fx-primary underline" to={'/factory/graph?resourceId=' + encodeURIComponent(item.asset_id)}>
           Open asset{item.asset_label ? ' · ' + item.asset_label : ''}</Link>}
-        {incidentHistoryUrl(item) && <Link className="text-fx-primary underline" to={incidentHistoryUrl(item)!}>Open Historian around incident</Link>}
+        <TrendLink item={item} />
       </div>
+      <IncidentTrend item={item} />
       {item.serving_point_id && (item.source_kind === 'signal' || item.source_kind === 'model_field') &&
         <Button icon={<Search size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setInspectId(item.serving_point_id)}>Inspect data</Button>}
       {inspectId && <SourceInspector pointId={inspectId} onClose={() => setInspectId(null)} />}
@@ -148,11 +150,12 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
       </div>}
       {!item.can_ack && <p className="text-xs text-fx-muted">ACK is unavailable for this incident or account.</p>}
       <h4 className="font-bold">Transition timeline</h4>
+      <AlarmClockGuide />
       {history.error && <InlineNotice className="my-2">{history.error}</InlineNotice>}
       {history.loading && <RemoteLoadingState subject="timeline" className="!py-5" />}
       <ol className="divide-y divide-fx-border">{history.page?.items.map(row => <li key={row.id} className="py-2">
-        <strong>{transitionLabel(row.transition)}</strong> · {time(row.occurred_at)}
-        <p className="text-xs text-fx-muted">Received {time(row.received_at)} · {row.actor || 'System'} · sequence {row.sequence}</p>
+        <strong>{transitionLabel(row.transition)}</strong> · <ActorLabel row={row} /> · sequence {row.sequence}
+        <TransitionTimes row={row} />
         {row.note && <p>{row.note}</p>}
       </li>)}</ol>
       {history.page?.next_cursor && <Link className="text-blue-700 underline" to={'/alarms/history?incident_id=' + encodeURIComponent(id)}>Open full history</Link>}
@@ -198,18 +201,18 @@ function Incidents() {
     return <li key={item.id} className="grid min-w-0 gap-2 border-b border-fx-border px-3 py-2.5 text-[13px] sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)]">
       <div className="min-w-0">
         <button type="button" className="break-words text-left font-bold text-blue-700 hover:underline" onClick={() => setSelected(item.id)}>{item.rule_name}</button>
-        <p className="break-words text-xs text-fx-muted">{item.source_label} · {conditionLabels[item.condition]} · {JSON.stringify(item.value)} · {qualityLabel(item.quality)}</p>
+        <p className="break-words text-xs text-fx-muted">{item.asset_label && item.asset_label + ' / '}{item.source_label} · {conditionLabels[item.condition]} · {JSON.stringify(item.value)} · {qualityLabel(item.quality)}</p>
         <p className="mt-1 text-xs text-fx-muted">{item.origin_label || 'Unknown origin'} · {item.link_state ? alarmStateLabel(item.link_state) : 'Unknown link state'}</p>
       </div>
       <div><div className="flex flex-wrap gap-1"><Badge variant={severityStyle[item.severity]}>{severityLabels[item.severity]}</Badge><Badge>{alarmStateLabel(item.state)}</Badge></div>
-        <p className="mt-1 text-xs text-fx-muted">{item.acked_at ? 'Acknowledged' : 'Unacknowledged'}</p>
+        <p className="mt-1 text-xs text-fx-muted">{item.acked_at ? 'Acknowledged' + (item.ack_by_label ? ' · ' + item.ack_by_label : '') : 'Unacknowledged'}</p>
       </div>
       <div className="tabular-nums"><time dateTime={item.activated_at}>{time(item.activated_at)}</time>
         <p className="text-xs text-fx-muted">{item.cleared_at ? 'Duration ' + age(item.activated_at, new Date(item.cleared_at).getTime()) : age(item.activated_at, now) + ' elapsed'}</p></div>
     </li>;
   }
   return <div className="space-y-4">
-    {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
+    {selected && <IncidentDetail key={selected} id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
     <Card title="Active Alarms" subtitle="Active incidents and cleared incidents that still need acknowledgement."
       action={<Link to="/alarms/history" className={buttonClassName('outline', 'sm')}>
         <HistoryIcon size={14} aria-hidden="true" />Alarm History
@@ -270,20 +273,32 @@ function History() {
   const cursor = cursors[cursors.length - 1];
   const { page, loading, error } = usePage<Transition>(alarmUrl('/history', { incident_id: incident.trim(), limit: '50', cursor }), refresh);
   return <div className="space-y-4">
-    {selected && <IncidentDetail id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
-    <Card title="Alarm history" subtitle="Incident transitions retain their original and received times.">
+    {selected && <IncidentDetail key={selected} id={selected} onClose={() => setSelected('')} onChanged={() => setRefresh(n => n + 1)} />}
+    <Card title="Alarm history" subtitle="Open a rule to inspect its incident. Trends use the original activation time.">
+      <div className="mb-3"><AlarmClockGuide /></div>
       <div className="mb-3 flex flex-wrap items-end gap-2"><label className="fx-field-label min-w-0 max-w-md flex-1 basis-48">Incident ID (optional)<TextInput className="mt-1" value={incident}
         onChange={e => { setIncident(e.target.value); setCursors([null]); }} /></label>
+        {incident && <Button size="sm" variant="outline" onClick={() => { setIncident(''); setCursors([null]); }}>All incidents</Button>}
         <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
       </div>
       {loading && <RemoteLoadingState subject="history" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
       {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No transitions match this incident filter.</p>}
       {!!page?.items.length && <DataTable label="Alarm history" minWidth={720} rows={page.items} rowKey={row => row.id} columns={[
         { key: 'transition', label: 'Transition', render: row => <><Badge>{transitionLabel(row.transition)}</Badge><p className="mt-1 break-words text-xs text-fx-muted">{row.note}</p></> },
-        { key: 'times', label: 'Occurred / received (local)', render: row => <div className="tabular-nums"><time dateTime={row.occurred_at}>{time(row.occurred_at)}</time><p className="text-xs text-fx-muted">{time(row.received_at)}</p></div> },
-        { key: 'actor', label: 'Actor / origin', render: row => <div className="max-w-56 break-all">{row.actor || 'System'}<p className="text-xs text-fx-muted">{row.origin_id}</p></div> },
+        { key: 'times', label: 'Local times', render: row => <TransitionTimes row={row} /> },
+        { key: 'actor', label: 'Actor / origin', render: row => <div className="max-w-56 break-words"><ActorLabel row={row} />
+          <p title={row.origin_id} className="text-xs text-fx-muted">{row.origin_label || row.origin_id}</p></div> },
         { key: 'sequence', label: 'Sequence', className: 'text-right tabular-nums', render: row => row.sequence },
-        { key: 'incident', label: 'Incident', render: row => <button type="button" className="max-w-44 break-all text-left text-xs text-blue-700 hover:underline" onClick={() => setSelected(row.incident_id)}>{row.incident_id}</button> },
+        { key: 'incident', label: 'Rule / source', render: row => <div className="max-w-60 break-words">
+          <button type="button" title={row.incident_id} className="text-left font-semibold text-blue-700 hover:underline"
+            onClick={() => setSelected(row.incident_id)}>{row.rule_name || row.incident_id}</button>
+          <p className="text-xs text-fx-muted">{[row.asset_label, row.source_label].filter(Boolean).join(' / ')}</p>
+          <div className="mt-1 flex flex-wrap gap-2 text-xs">
+            <TrendLink item={row} />
+            {incident !== row.incident_id && <button type="button" className="text-fx-primary underline"
+              onClick={() => { setIncident(row.incident_id); setCursors([null]); }}>Only this incident</button>}
+          </div>
+        </div> },
       ]} />}
       <Pages count={cursors.length} next={page?.next_cursor || null} onPrevious={() => setCursors(old => old.slice(0, -1))}
         onNext={() => { if (page?.next_cursor) setCursors(old => [...old, page.next_cursor!]); }} />

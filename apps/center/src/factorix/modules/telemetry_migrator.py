@@ -37,7 +37,7 @@ from factorix.modules.common import (
     jsonb,
     utcnow,
 )
-from factorix.modules.history_repository import TDengineModelSnapshotProvider
+from factorix.modules.history_repository import TDengineModelSnapshotProvider, snapshot_errors
 from factorix.modules.live_state import _canonical_equal, _decode_td_value
 from factorix.modules.providers import ModelSnapshotRecord
 from factorix.platform.tdengine import (
@@ -135,6 +135,17 @@ def ensure_deterministic_event_uid(
         sequence_or_key=row_id or 0,
         data_epoch=eff_epoch,
     )
+
+
+def _snapshot_cursor(at: datetime | None, row_id: int | None) -> dict[str, Any] | None:
+    if at is None or row_id is None:
+        return None
+    cursor: dict[str, Any] = {"sampled_at": iso_ms(at), "id": row_id}
+    # Keep the public millisecond timestamp. A paused chunk must resume from the
+    # precise PostgreSQL key, or it also replays and recounts the last good row.
+    if at.microsecond % 1000:
+        cursor["sampled_at_exact"] = at.isoformat()
+    return cursor
 
 
 def _chunk_digest(ids: Sequence[Any]) -> str:
@@ -318,17 +329,7 @@ class TelemetryMigrator:
         """Convert a PG ``model_snapshots`` row into a ``ModelSnapshotRecord``."""
         sampled_at = _utc(row["sampled_at"])
         assert sampled_at is not None
-        raw_errs = row.get("errors_json")
-        if isinstance(raw_errs, str):
-            try:
-                parsed = json.loads(raw_errs) if raw_errs.strip() else []
-                errs = list(parsed) if isinstance(parsed, list) else []
-            except json.JSONDecodeError:
-                errs = []
-        elif isinstance(raw_errs, Sequence) and not isinstance(raw_errs, (bytes, bytearray, str)):
-            errs = list(raw_errs)
-        else:
-            errs = []
+        errs = snapshot_errors(row.get("errors_json", []), require_lossless=True)
         data_epoch = max(1, int(row.get("data_epoch") or default_epoch))
         return ModelSnapshotRecord(
             group_id=as_uuid(row["group_id"]),
@@ -532,7 +533,7 @@ class TelemetryMigrator:
                 obs_cursor_id = as_uuid(last_obs["id"])
             last_snap = saved_state.get("last_snapshot_cursor")
             if isinstance(last_snap, Mapping) and last_snap.get("sampled_at") and last_snap.get("id") is not None:
-                snap_cursor_time = _utc(last_snap["sampled_at"])
+                snap_cursor_time = _utc(last_snap.get("sampled_at_exact") or last_snap["sampled_at"])
                 snap_cursor_id = int(last_snap["id"])
             if isinstance(saved_state.get("chunk_checksums"), list):
                 chunk_checksums = [str(c) for c in saved_state["chunk_checksums"]]
@@ -618,11 +619,7 @@ class TelemetryMigrator:
                         "event_time": iso_ms(obs_cursor_time),
                         "id": str(obs_cursor_id),
                     },
-                    "last_snapshot_cursor": (
-                        {"sampled_at": iso_ms(snap_cursor_time), "id": snap_cursor_id}
-                        if snap_cursor_time is not None and snap_cursor_id is not None
-                        else None
-                    ),
+                    "last_snapshot_cursor": _snapshot_cursor(snap_cursor_time, snap_cursor_id),
                     "chunk_checksums": chunk_checksums[-64:],
                     "updated_at": iso_ms(utcnow()),
                 }
@@ -653,7 +650,7 @@ class TelemetryMigrator:
                     self.transform_snapshot_row(r, default_epoch=default_epoch)
                     for r in snap_rows
                 ]
-                await self._snapshot_provider.append_snapshots_batch(tid, snap_records)
+                await self._snapshot_provider.append_snapshots_batch(tid, snap_records, require_lossless=True)
 
                 last_snap_row = snap_rows[-1]
                 snap_cursor_time = _utc(last_snap_row["sampled_at"])
@@ -675,10 +672,7 @@ class TelemetryMigrator:
                         if obs_cursor_time is not None and obs_cursor_id is not None
                         else None
                     ),
-                    "last_snapshot_cursor": {
-                        "sampled_at": iso_ms(snap_cursor_time),
-                        "id": snap_cursor_id,
-                    },
+                    "last_snapshot_cursor": _snapshot_cursor(snap_cursor_time, snap_cursor_id),
                     "chunk_checksums": chunk_checksums[-64:],
                     "updated_at": iso_ms(utcnow()),
                 }
@@ -704,11 +698,7 @@ class TelemetryMigrator:
                 if obs_cursor_time is not None and obs_cursor_id is not None
                 else None
             )
-            final_snap_cursor = (
-                {"sampled_at": iso_ms(snap_cursor_time), "id": snap_cursor_id}
-                if snap_cursor_time is not None and snap_cursor_id is not None
-                else None
-            )
+            final_snap_cursor = _snapshot_cursor(snap_cursor_time, snap_cursor_id)
             final_state = {
                 "kind": MIGRATION_KIND,
                 "phase": "COMPLETED",
@@ -763,11 +753,7 @@ class TelemetryMigrator:
                     if obs_cursor_time is not None and obs_cursor_id is not None
                     else None
                 ),
-                "last_snapshot_cursor": (
-                    {"sampled_at": iso_ms(snap_cursor_time), "id": snap_cursor_id}
-                    if snap_cursor_time is not None and snap_cursor_id is not None
-                    else None
-                ),
+                "last_snapshot_cursor": _snapshot_cursor(snap_cursor_time, snap_cursor_id),
                 "chunk_checksums": chunk_checksums[-64:],
                 "failed_at": iso_ms(fail_at),
             }

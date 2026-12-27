@@ -1,10 +1,11 @@
-// React controls for creating/editing a strict two-Edge summary model in the Data Model wizard.
+// React controls for creating/editing a strict multi-Edge summary model in the Data Model wizard.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { readStrictCatalog, STRICT_MIRROR_CONCURRENCY } from './strictCatalog';
 import { Button } from '../../../components/common/Button';
 import { errorText } from '../api';
 import { getFleetEdgeMirrors, listFleetEdges } from '../../../features/edge/api';
 import type { FleetEdgeItem } from '../../../features/edge/types';
-import type { StrictSpec } from '../types';
+import { STRICT_MAX_ORIGINS, STRICT_MIN_ORIGINS, type StrictSpec } from '../types';
 import { Banner, fieldCls, labelCls } from '../ui';
 import type {
   StrictDraft,
@@ -17,6 +18,8 @@ import type {
   StrictUnitField,
 } from './strictModel';
 import {
+  addStrictOrigin,
+  removeStrictOrigin,
   confirmedOriginOptions,
   draftFromStrict,
   eligibleMirrorSignals,
@@ -48,6 +51,8 @@ export interface StrictControls {
   mirrorErrors: Record<string, string>;
   setEnabled: (enabled: boolean) => void;
   setUnit: (field: StrictUnitField, value: string) => void;
+  addOrigin: () => void;
+  removeOrigin: (index: number) => void;
   setFactoryKey: (index: number, key: string) => void;
   setOrigin: (index: number, originId: string) => void;
   setSignal: (index: number, role: StrictSignalRole, signalId: string) => void;
@@ -100,7 +105,7 @@ export function useStrictModelControls(opts: UseStrictModelControlsOptions): Str
       const edges: FleetEdgeItem[] = [];
       let offset = 0;
       for (let page = 0; page < 5; page += 1) {
-        const res = await listFleetEdges({ limit: 200, offset });
+        const res = await readStrictCatalog(signal => listFleetEdges({ limit: 200, offset }, signal));
         const items = Array.isArray(res?.items) ? res.items : [];
         edges.push(...items);
         const total = typeof res?.total === 'number' ? res.total : edges.length;
@@ -131,7 +136,7 @@ export function useStrictModelControls(opts: UseStrictModelControlsOptions): Str
       return next;
     });
     try {
-      const raw = await getFleetEdgeMirrors(edge.edgeId);
+      const raw = await readStrictCatalog(signal => getFleetEdgeMirrors(edge.edgeId, signal));
       const snapshot = normalizeMirrorResponse(raw);
       if (snapshot.originInstallationId !== id) {
         throw new Error('Mirrored signals response belongs to a different Edge origin.');
@@ -165,10 +170,17 @@ export function useStrictModelControls(opts: UseStrictModelControlsOptions): Str
           .filter((id) => isStrictUuid(id)),
       ),
     );
-    ids.forEach((id) => {
-      if (mirrors[id] || mirrorErrors[id] || mirrorLoading[id]) return;
+    // Drop deselected snapshots, including responses that arrived after removal.
+    if (Object.keys(mirrors).some(id => !ids.includes(id))) {
+      setMirrors(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.includes(id))));
+    }
+    // Opening a saved summary should not issue a fleet-wide burst.
+    // Each completed fetch updates mirrorLoading and schedules the next.
+    for (const id of ids) {
+      if (mirrorInFlightRef.current.size >= STRICT_MIRROR_CONCURRENCY) break;
+      if (mirrors[id] || mirrorErrors[id] || mirrorLoading[id]) continue;
       void loadMirror(id);
-    });
+    }
   }, [draft.enabled, draft.factories, originsLoading, originsError, mirrors, mirrorErrors, mirrorLoading, loadMirror]);
 
   const validation = useMemo(
@@ -210,6 +222,8 @@ export function useStrictModelControls(opts: UseStrictModelControlsOptions): Str
   const setUnit = useCallback((field: StrictUnitField, value: string) => {
     setDraft((prev) => ({ ...prev, [field]: value }));
   }, []);
+  const addOrigin = useCallback(() => setDraft(addStrictOrigin), []);
+  const removeOrigin = useCallback((index: number) => setDraft(prev => removeStrictOrigin(prev, index)), []);
   const setFactoryKey = useCallback((index: number, key: string) => {
     setDraft((prev) => ({
       ...prev,
@@ -225,12 +239,14 @@ export function useStrictModelControls(opts: UseStrictModelControlsOptions): Str
   const retryOrigins = useCallback(() => {
     void loadOrigins(true);
   }, [loadOrigins]);
-  const retryMirror = useCallback(
-    (originId: string) => {
-      void loadMirror(originId);
-    },
-    [loadMirror],
-  );
+  const retryMirror = useCallback((originId: string) => {
+    // Re-enter the same bounded queue as an initial read.
+    setMirrorErrors(prev => {
+      const next = { ...prev };
+      delete next[originId];
+      return next;
+    });
+  }, []);
 
   return {
     draft,
@@ -243,6 +259,8 @@ export function useStrictModelControls(opts: UseStrictModelControlsOptions): Str
     mirrorErrors,
     setEnabled,
     setUnit,
+    addOrigin,
+    removeOrigin,
     setFactoryKey,
     setOrigin,
     setSignal,
@@ -278,6 +296,8 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
     mirrorLoading,
     mirrorErrors,
     setUnit,
+    addOrigin,
+    removeOrigin,
     setFactoryKey,
     setOrigin,
     setSignal,
@@ -360,7 +380,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
   };
 
   return (
-    <section aria-label="Strict two-Edge summary" className="space-y-3 border-t border-slate-100 pt-4">
+    <section aria-label="Strict multi-Edge summary" className="space-y-3 border-t border-slate-100 pt-4">
       <label className="flex cursor-pointer items-start gap-2.5">
         <input
           type="checkbox"
@@ -369,9 +389,10 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
           className="mt-0.5 h-4 w-4 accent-[#111B37]"
         />
         <span className="min-w-0">
-          <span className="block text-[13px] font-bold text-[#111B37]">Strict two-Edge summary</span>
+          <span className="block text-[13px] font-bold text-[#111B37]">Strict multi-Edge summary</span>
           <span className="block text-[12px] leading-relaxed text-[#657794]">
-            Evaluate two confirmed Edge origins from mirrored replica signals only, every second including unchanged data. Any
+            Combine {STRICT_MIN_ORIGINS}–{STRICT_MAX_ORIGINS} confirmed Edge origins. Each origin supplies production rate and power.
+            The summary uses mirrored signals every second, even when values stay constant. Any
             missing, inactive, unauthorized, stale or skewed source returns null with a reason and coverage. Legacy models stay
             unchanged unless this option is enabled.
           </span>
@@ -397,7 +418,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
               Loading confirmed Edge origins…
             </p>
           )}
-          {!originsLoading && !originsError && origins.length < 2 && (
+          {!originsLoading && !originsError && origins.length < STRICT_MIN_ORIGINS && (
             <Banner tone="warning">
               At least two confirmed Edge origins are required. Confirm Edge installations before creating a strict summary model.
             </Banner>
@@ -415,7 +436,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
                   value={draft.productionUnit}
                   maxLength={32}
                   onChange={(e) => setUnit('productionUnit', e.target.value)}
-                  placeholder="t/h"
+                  placeholder="units/h"
                   className={fieldCls}
                 />
               </div>
@@ -441,18 +462,18 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
                   value={draft.specificEnergyUnit}
                   maxLength={32}
                   onChange={(e) => setUnit('specificEnergyUnit', e.target.value)}
-                  placeholder="kWh/t"
+                  placeholder="kWh/unit"
                   className={fieldCls}
                 />
               </div>
             </div>
-            <p className="mt-1 text-[11px] text-[#657794]">Each bound signal must report exactly this unit; units are never converted.</p>
+            <p className="mt-1 text-[11px] text-[#657794]">Signal units must match exactly. Check the ratio unit yourself. No unit conversion is applied.</p>
             <IssueList issues={unitIssues} />
           </fieldset>
 
-          {draft.factories.slice(0, 2).map((factory, index) => {
+          {draft.factories.map((factory, index) => {
             const originId = normalizeStrictId(factory.originId);
-            const otherOrigin = normalizeStrictId(draft.factories[1 - index]?.originId);
+            const otherOrigins = new Set(draft.factories.filter((_, i) => i !== index).map(f => normalizeStrictId(f.originId)));
             const originKnown = origins.some((o) => o.originInstallationId === originId);
             const originOption = origins.find((o) => o.originInstallationId === originId);
             const mirror = originId ? mirrors[originId] : undefined;
@@ -462,11 +483,17 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
             const powerOptions = eligibleMirrorSignals(mirror, originId, draft.powerUnit);
             return (
               <div key={index} className="space-y-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <h3 className="text-[12px] font-bold text-[#111B37]">Factory source {index + 1}</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[12px] font-bold text-[#111B37]">Edge origin {index + 1}</h3>
+                  {draft.factories.length > STRICT_MIN_ORIGINS && (
+                    <button type="button" className="text-xs font-semibold text-red-800 hover:underline"
+                      aria-label={`Remove Edge origin ${index + 1}`} onClick={() => removeOrigin(index)}>Remove</button>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div>
                     <label htmlFor={`dm-strict-key-${index}`} className={labelCls}>
-                      Factory key <span className="text-red-600">*</span>
+                      Output prefix <span className="text-red-600">*</span>
                     </label>
                     <input
                       id={`dm-strict-key-${index}`}
@@ -475,10 +502,10 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
                       spellCheck={false}
                       aria-invalid={issueFor(index, 'key').length > 0}
                       onChange={(e) => setFactoryKey(index, e.target.value)}
-                      placeholder={index === 0 ? 'line_a' : 'line_b'}
+                      placeholder={`source_${index + 1}`}
                       className={`${fieldCls} font-mono ${issueFor(index, 'key').length ? 'border-red-400' : ''}`}
                     />
-                    <p className="mt-1 text-[10px] text-[#657794]">Prefixes {factory.key.trim() || 'this factory'}_production_rate and _power.</p>
+                    <p className="mt-1 text-[10px] text-[#657794]">Generates {factory.key.trim() || 'prefix'}_production_rate and {factory.key.trim() || 'prefix'}_power.</p>
                     <IssueList issues={issueFor(index, 'key')} />
                   </div>
                   <div>
@@ -498,7 +525,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
                         <option
                           key={o.originInstallationId}
                           value={o.originInstallationId}
-                          disabled={Boolean(otherOrigin) && o.originInstallationId === otherOrigin}
+                          disabled={otherOrigins.has(o.originInstallationId)}
                         >
                           {o.label || 'Edge'} — {o.linkStatus || 'UNKNOWN'} · {o.originInstallationId}
                         </option>
@@ -560,6 +587,10 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
             );
           })}
 
+          <Button variant="outline" size="sm" onClick={addOrigin}
+            disabled={draft.factories.length >= STRICT_MAX_ORIGINS || draft.factories.length >= origins.length}>
+            Add Edge origin
+          </Button>
           <IssueList issues={globalIssues} />
           {validation.pending && (
             <p className="text-[12px] text-[#657794]" role="status">
@@ -576,7 +607,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
             <div className="rounded-lg border border-[#E2E8F0] bg-white p-3">
               <h3 className="text-[12px] font-bold text-[#111B37]">Generated body output fields</h3>
               <p className="mt-0.5 text-[11px] text-[#657794]">
-                Created or updated in Body for this strict model. Per-factory fields use your factory keys; totals, ratio, status
+                Created or updated in Body for this strict model. Each origin uses your chosen output prefix. Totals, ratio, status
                 and metadata use the strict evaluator output contract.
               </p>
               <ul className="mt-2 flex flex-wrap gap-1.5">

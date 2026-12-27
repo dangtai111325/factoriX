@@ -44,3 +44,5 @@ Getting observations from the Edge into the broker without losing them: the publ
 
 - The spool is for broker unavailability only. Entering it on a slow confirm turns a latency blip into disk growth.
 - Spool overflow is reported as a gap; it must never be a silent drop.
+
+For admission, replay and graceful stop use [runtime boundaries](../../../docs/industrial-runtime.md). Check batch deadlines, recovery after a broker rejection and storage accounting with retained WAL. A brief successful broker connection does not prove backlog progress.

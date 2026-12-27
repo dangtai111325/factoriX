@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from factorix.application.data_api.contracts_v1 import (
     LatestBatch, LatestBatchRequest, PointCapabilities, PointMetadata,
@@ -117,6 +118,35 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
     assert {"text/csv", "application/pdf"} <= download["content"].keys()
 
 
+def test_all_public_operations_document_their_request_ids_and_error_headers():
+    for methods in api.public_schema()["paths"].values():
+        for operation in methods.values():
+            responses = operation["responses"]
+            for status, response in responses.items():
+                headers = response["headers"]
+                assert headers["X-Request-ID"]["schema"]["format"] == "uuid"
+                assert ("Retry-After" in headers) == (status in {"429", "503"})
+                if status != "200":
+                    assert response["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
+            assert "500" in responses
+            assert responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
+
+
+@pytest.mark.parametrize(("failure", "status", "code"), [
+    (SQLAlchemyError("private-marker"), 503, "PROVIDER_UNAVAILABLE"),
+    (RuntimeError("private-marker"), 500, "INTERNAL_ERROR"),
+])
+def test_documented_data_api_provider_errors_match_wire(environment, monkeypatch, failure, status, code):
+    client, _ = environment
+    monkeypatch.setattr(api.PointReader, "latest", AsyncMock(side_effect=failure))
+    response = client.post("/points/latest", json={"point_ids": ["sample"]})
+    assert response.status_code == status and "private-marker" not in response.text
+    body = api.ErrorResponse.model_validate(response.json())
+    assert body.error.code == code and body.error.retryable == (status == 503)
+    assert str(UUID(body.request_id)) == response.headers["X-Request-ID"]
+    assert response.headers.get("Retry-After") == ("1" if status == 503 else None)
+
+
 def test_list_cursor_is_bound_to_caller_filters_route_and_revision(environment, monkeypatch):
     client, ctx = environment
     records = [point(1), point(2)]
@@ -193,6 +223,30 @@ async def test_history_uses_same_grants_and_snapshot_for_preview_and_wire(enviro
     assert client.post("/history/query", json={**body, "limit": 1001}).status_code == 422
     monkeypatch.setattr(paging, "catalog_snapshot", AsyncMock(side_effect=["revision1", "revision2"]))
     assert client.post("/history/query", json=body).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_history_wire_preserves_int64_and_text_in_http_and_explorer(environment, monkeypatch):
+    client, ctx = environment
+    sid = str(uuid4())
+    start, end = "2026-12-24T00:00:00Z", "2026-12-24T00:01:00Z"
+    body = {"series": [{"point_id": sid, "mode": "operational"}], "from": start, "to": end}
+    values = [2**53 - 1, 2**53 + 1, -(2**63), "0012", False]
+    result = api.HistoryResponse(series=[dict(
+        point_id=sid, origin_id=str(ctx.principal.installation_id), epoch=1, mode="operational",
+        fidelity="operational_full", unit=None, page_from=start, page_to=end, good_count=len(values),
+        points=[dict(id=str(i), value=v, timestamp=start, quality="GOOD", source_time=None, unit=None)
+                for i, v in enumerate(values)],
+        gaps=dict(gap_count=0, longest_gap_ms=0, max_silence_ms=1, coverage_pct=100, threshold_ms=1000),
+        next_cursor=None,
+    )])
+    monkeypatch.setattr(api.HistoryReader, "query", AsyncMock(return_value=result))
+    response = client.post("/history/query", json=body)
+    preview = await api.preview(ctx.session, ctx.access, ctx.principal, "POST", "/history/query", {}, body)
+    assert response.status_code == 200 and response.json() == preview
+    assert [p["value"] for p in preview["series"][0]["points"]] == [
+        9007199254740991, "9007199254740993", "-9223372036854775808", "0012", False,
+    ]
 
 
 def test_scoped_asset_paths_cannot_be_redirected_by_query(environment, monkeypatch):

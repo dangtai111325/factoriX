@@ -84,6 +84,26 @@ def test_contract_accepts_utc_windows_and_rejects_ambiguous_or_unbounded():
 
 
 @pytest.mark.asyncio
+async def test_int64_and_text_history_change_type_only_when_serialized(history):
+    boundaries = [2**53 - 1, 2**53, 2**53 + 1, 2**63 - 1]
+    values = [*boundaries, *(-n for n in boundaries), -(2**63)]
+    history.rows[SID]["data_type"] = "int64"
+    history.provider.query_raw.return_value = HistoricalPage(
+        [replace(point(i, value=value), value_type="int64") for i, value in enumerate(values)], None,
+    )
+    series = (await history.service.query(PRINCIPAL, request(SID, limit=len(values)))).series[0]
+    assert [p.value for p in series.points] == values and all(type(p.value) is int for p in series.points)
+    assert [p["value"] for p in series.model_dump(mode="json")["points"]] == [
+        str(v) if abs(v) >= 2**53 else v for v in values
+    ]
+    for value in ("0012", "9007199254740993", False, None):
+        sample = h.HistoryPoint(id="sample", timestamp=START, source_time=None, value=value, quality="GOOD", unit=None)
+        assert sample.value == value and sample.model_dump(mode="json")["value"] == value
+    with pytest.raises(ValidationError):
+        h.HistoryPoint(id="sample", timestamp=START, source_time=None, value=float("inf"), quality="GOOD", unit=None)
+
+
+@pytest.mark.asyncio
 async def test_local_quality_gap_and_pagination(history):
     history.provider.query_raw.side_effect = [
         HistoricalPage([point(1, value=0.0), point(13, quality="BAD"), point(35)], None),

@@ -33,10 +33,13 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
                 "INSERT INTO resource_types(id,tenant_id,key,name,category) VALUES(:type,:tenant,'machine','Machine','ASSET')"
             )
             await sql(
-                "INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at) VALUES(:asset,:tenant,:type,'K','Kiln',now(),now())"
+                "INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at) VALUES(:asset,:tenant,:type,'K','Equipment',now(),now())"
             )
             await sql("""INSERT INTO signal_definitions(id,tenant_id,resource_id,key,display_name,data_type,category,status,version,created_at,updated_at)
                 VALUES(:signal,:tenant,:asset,'t','Temperature','float64','COLLECTED','ACTIVE',1,now(),now())""")
+            await sql("""INSERT INTO admin_accounts(id,tenant_id,login,email,password_hash,full_name,role,created_at)
+                VALUES(:actor,:tenant,'alarm-lab','alarm-lab@example.invalid','synthetic-unused',
+                       'Fixture Operator','ADMINISTRATOR',now())""")
             draft = RuleDraft(
                 name="High",
                 source_kind="signal",
@@ -100,6 +103,20 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             )
             journal = (await views.timeline(s, p["tenant"]))["items"]
             assert sorted(j["sequence"] for j in journal) == [1, 2, 3, 4, 5]
+            assert all(item["actor_label"] is None for item in journal)
+            assert all(item["asset_label"] == "Equipment" and item["source_label"] for item in journal)
+            assert all(item["historian_token"] == str(p["signal"]) for item in journal)
+            privileged = (await views.timeline(s, p["tenant"], incident_id=old["id"], actor_labels=True))["items"]
+            receipt = next(item for item in privileged if item["transition"] == "ACK")
+            assert receipt["actor_label"] == "Fixture Operator · alarm-lab"
+            # PG now() is the transaction start. ACK time comes from a later application clock read.
+            assert receipt["received_at"] == (await sql("SELECT transaction_timestamp()")).scalar_one()
+            assert receipt["received_at"] < receipt["occurred_at"]
+            detail = await views.incidents(s, views.args(p["tenant"], incident_id=old["id"]), actor_labels=True)
+            assert detail["items"][0]["ack_by_label"] == receipt["actor_label"]
+            page1 = await views.timeline(s, p["tenant"], limit=2)
+            page2 = await views.timeline(s, p["tenant"], limit=3, after=page1["next_cursor"])
+            assert page1["items"] + page2["items"] == journal
             assert [j["transition"] for j in sorted(journal, key=lambda j: j["sequence"])] == [
                 "ACTIVATE",
                 "CLEAR",
@@ -181,7 +198,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             assert packet and len(packet.changes) == 7 and packet.through == packet.head
             await sql("UPDATE installation_profile SET installation_id=:center,role='CENTER' WHERE singleton_id=1")
             await sql("""INSERT INTO fleet_installations(id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,
-                tls_fingerprint,enrollment_state,link_status,last_seen_at) VALUES(:fleet,:ct,:node,:tenant,'E01','https://fixture.invalid',
+                tls_fingerprint,enrollment_state,link_status,last_seen_at) VALUES(:fleet,:ct,:node,:tenant,'Node Alpha','https://fixture.invalid',
                 'fixture','CONFIRMED','ONLINE',now())""")
             await sql(
                 """INSERT INTO peer_trust(id,tenant_id,fleet_installation_id,direction,peer_installation_id,peer_tenant_id,peer_role,
@@ -205,7 +222,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
                     mapped=mapped,
                 )
             await sql("""INSERT INTO replica_resources(center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
-                VALUES(:remote_asset,:ct,:node,:asset,'machine','K','Kiln')""")
+                VALUES(:remote_asset,:ct,:node,:asset,'machine','K','Equipment')""")
             await sql("""INSERT INTO replica_signals(center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type)
                 VALUES(:remote_signal,:ct,:node,:signal,:remote_asset,'t','Temperature','float64')""")
             peer = dict(
@@ -224,7 +241,9 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             rest = packet.model_copy(update={"after": 3, "changes": packet.changes[3:]})
             assert (await receive(s, peer, rest))["ready"]
             assert (await receive(s, peer, rest))["through"] == 7
-            assert len((await views.timeline(s, p["ct"]))["items"]) == 7
+            mirrored = (await views.timeline(s, p["ct"], actor_labels=True))["items"]
+            assert len(mirrored) == 7
+            assert all(row["replica"] and row["actor_label"] is None for row in mirrored)
             assert (await sql("SELECT count(*) FROM alarm_delivery_intents WHERE tenant_id=:ct")).scalar_one() == 0
             copied = (await views.incidents(s, views.args(p["ct"]), can_ack=True))["items"]
             assert len(copied) == 3 and all(not i["can_ack"] for i in copied)
@@ -240,7 +259,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             linked = (await views.incidents(s, views.args(p["ct"])))["items"]
             assert all(x["factory_id"] == replica_site for x in linked), [(x["factory_id"],x["asset_id"]) for x in linked]
             assert len(linked) == 3, linked
-            assert all(x["origin_label"] == "E01" for x in linked)
+            assert all(x["origin_label"] == "Node Alpha" for x in linked)
             assert len((await views.incidents(s, views.args(p["ct"], origin_id=p["node"])))["items"]) == 3, [(x["origin_id"], p["node"]) for x in linked]
             assert len((await views.incidents(s, views.args(p["ct"], factory_id=replica_site)))["items"]) == 3
             assert len((await views.incidents(s, views.args(p["ct"], asset_id=p["remote_asset"])))["items"]) == 3
@@ -248,7 +267,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
                 factory_id=replica_site, asset_id=p["remote_asset"]))
             assert len(filtered["items"]) == 3
             assert (await views.filter_options(s, p["ct"], "asset", origin_id=p["node"],
-                factory_id=replica_site))["items"] == [{"id":p["remote_asset"],"label":"Kiln"}]
+                factory_id=replica_site))["items"] == [{"id":p["remote_asset"],"label":"Equipment"}]
             assert (await views.filter_options(s, p["ct"], "factory"))["items"] == [
                 {"id":replica_site,"label":"Factory"}]
             assert not (await views.incidents(s, views.args(p["ct"], asset_id=uuid4())))["items"]
@@ -270,7 +289,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             await sql("UPDATE installation_profile SET installation_id=:node,role='EDGE'")
             for name,bound,kind in (("H",1500,"HIGH"),("HH",1600,"HIGH_HIGH")):
                 group=draft.model_copy(update={"name":name,"condition":kind,"threshold":bound,"clear_threshold":bound-10,
-                    "activation_delay_ms":0,"clear_delay_ms":0,"group":"kiln-group","group_mode":"HIGHEST"})
+                    "activation_delay_ms":0,"clear_delay_ms":0,"group":"equipment-group","group_mode":"HIGHEST"})
                 rr=await service.save_rule(s,p["tenant"],p["actor"],group)
                 record=await service.rule_record(s,p["tenant"],rr["id"],lock=True)
                 await service.process_rule(s,record,Sample(at=t,value=1650,quality="GOOD",freshness="FRESH"),1,p["worker"])

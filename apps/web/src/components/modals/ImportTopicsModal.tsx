@@ -22,8 +22,8 @@ interface PreviewRow {
 const DEFAULT_LEVEL_TYPES = ['enterprise', 'site', 'area', 'zone', 'line', 'machine'];
 
 const EXAMPLE = [
-  'uns/Acme/Operations/Zone-A/Asset-01/state',
-  'uns/Acme/Operations/Zone-A/Asset-02/state',
+  'uns/Company/Site/Area/Zone/Line/Unit-Primary/state',
+  'uns/Company/Site/Area/Zone/Line/Unit-Backup/state',
 ].join('\n');
 
 function topicLines(text: string): string[] {
@@ -242,7 +242,7 @@ export const ImportTopicsModal: React.FC<ImportTopicsModalProps> = ({ isOpen, on
               <p className="mt-1.5 text-[11px] text-slate-500">
                 Comma separated. Level 1 of the topic (after the skipped prefix) gets the first type. Use the key of a
                 resource type (built-in or your own), for example{' '}
-                <span className="font-mono">zone</span> or <span className="font-mono">storage_tank</span>.
+                <span className="font-mono">zone</span> or <span className="font-mono">process_unit</span>.
               </p>
             </div>
 

@@ -24,3 +24,15 @@ test('a revoked input points to source permissions and clears after recovery', (
   assert.equal(strictHealth(body('VALID', '2/2'), now).text, 'Valid · 2/2');
   assert.match(strictHealth(body('INCOMPLETE', '2/2', 'INVALID_DENOMINATOR'), now).text, /flow rate/);
 });
+
+test('coverage must match the active model as well as its numerator', () => {
+  for (const count of [2, 3, 5, 16]) {
+    const complete = body('VALID', `${count}/${count}`);
+    assert.ok(strictHealth(complete, now, count).valid);
+    assert.ok(!strictHealth(complete, now, count + 1).valid);
+    assert.ok(!strictHealth(body('VALID', `${count - 1}/${count}`), now, count).valid);
+  }
+  for (const text of ['1/1', '0/0', '17/17', '3/3 extra', '3 / 3', '2/02']) {
+    assert.ok(!strictHealth(body('VALID', text), now).valid);
+  }
+});

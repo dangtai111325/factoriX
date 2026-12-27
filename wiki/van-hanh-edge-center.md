@@ -13,13 +13,13 @@ Một Edge đại diện cho nơi thu thập dữ liệu. Khi đường truyền
 | Dashboard và mô hình | Bản do nơi khác chia sẻ chỉ đọc | Tạo nội dung riêng ở từng node | Sửa bản nháp ở nơi sở hữu | Gỡ nội dung cục bộ không làm mất dữ liệu gốc ở nơi khác |
 | Lịch sử và kho lưu | Theo nguồn, quyền hiện hành và loại lịch sử | Mỗi node ghi vào kho do mình quản lý | Chọn chu kỳ và lưu giữ tại node đó | Kiểm tra phụ thuộc trước khi dọn. Không thao tác trực tiếp bảng hệ thống |
 
-## Gắn hai nhà máy dưới cùng một khu vực
+## Gắn các cơ sở dưới cùng một khu vực
 
 1. Trên từng Edge, kiểm tra đường dẫn trong **Asset Hierarchy**. Nếu cần thêm một tầng ở trên, chọn **More actions → Insert parent above…**. Đọc bản xem trước và kiểm tra chuyển loại Site thành Plant nếu được đề nghị.
-2. Tại Center, tạo Enterprise và Area chung. Trong **Edge Instances**, chọn đúng Edge, xem trước nhánh và gắn **Plant** vào Area đó. Làm tương tự cho Edge còn lại. Kiểm tra tên Edge ở đầu nhánh cùng dải màu kéo xuống các con. Màu hỗ trợ đọc nhanh. Dùng tên, đường dẫn và định danh khi có nhiều máy cùng tên.
+2. Tại Center, tạo Enterprise và Area chung. Trong **Edge Instances**, chọn đúng Edge, xem trước nhánh và gắn **Plant** vào Area đó. Lặp lại cho từng Edge cần gắn. Kiểm tra tên Edge ở đầu nhánh cùng dải màu kéo xuống các con. Màu hỗ trợ đọc nhanh. Dùng tên, đường dẫn và định danh khi có nhiều máy cùng tên.
 3. So sánh số tín hiệu của từng nhà máy trong **Signals** và mở một máy mẫu. Các phím chỉnh sửa trên nhánh Edge bị chặn. Muốn tạo thêm một nút cục bộ, hãy chọn cha cục bộ trước.
 
-Ví dụ doanh nghiệp tạo Bình Dương trên Center, còn mỗi nhà máy cũng có một Area Bình Dương. Ba tài sản này có ba ID. Nếu nhà máy 1 bỏ tầng Area của mình và giữ Plant, Center vẫn gắn được Plant đó tại Bình Dương chung. Cây của nhà máy 2 giữ nguyên. Nếu nhà máy 1 archive một máy, Center phải bỏ riêng máy đó và các tín hiệu thuộc máy. Một máy mới cùng tên không tự thay nguồn trên Dashboard.
+Các Area cùng tên ở Center và trên mỗi Edge vẫn có ID riêng. Kiểm tra đường dẫn của nhánh cần gắn, quan hệ cha con hợp lệ và các nguồn sẽ bị ảnh hưởng. Việc thay đổi một nhánh không làm thay đổi các nhánh khác. Một máy mới cùng tên không tự thay nguồn trên Dashboard.
 
 ## Thay đổi cây và khôi phục
 
@@ -48,17 +48,17 @@ Khi đang offline, Center có thể còn thấy cấu hình cũ. Sau khi kết n
 
 Trong Studio, chọn **Latest values**, gắn tín hiệu thật của các Edge và bật **Edge status and freshness for bound signals**. Mỗi Edge được tính một lần. Tử số đếm nguồn vừa GOOD vừa FRESH trên tổng tín hiệu thấy được của Edge, kể cả những nguồn ngoài widget. **Oldest reading** là tuổi lần thu cũ nhất có thời điểm. Chỉ số này gồm cả thời gian chờ lấy mẫu. Thanh **Data fresh** phía trên đếm nguồn Dashboard theo cách riêng và có thể gộp nhiều trường của cùng một mô hình.
 
-Để so sánh hai nhà máy, chọn **Time series** và gắn hai nguồn có lịch sử cùng đơn vị. Sau khi chọn nguồn trong danh sách phải bấm **Add to selected widget**. Dùng **Operational** cho lịch sử thu thập và **Recorded** cho trường đã có liên kết ghi. **Preview → Validate → Save → Publish** tạo phiên bản cho Viewer. Mở từ danh sách, tải lại và so sánh với Historian ở cùng khoảng thời gian.
+Để so sánh các cơ sở, chọn **Time series** và gắn các nguồn có lịch sử cùng đơn vị. Sau khi chọn nguồn trong danh sách phải bấm **Add to selected widget**. Dùng **Operational** cho lịch sử thu thập và **Recorded** cho trường đã có liên kết ghi. **Preview → Validate → Save → Publish** tạo phiên bản cho Viewer. Mở từ danh sách, tải lại và so sánh với Historian ở cùng khoảng thời gian.
 
-Khi dùng mô hình tổng hợp hai nhà máy, xem đồng thời độ phủ, trạng thái và lý do. Đủ 2/2 vẫn có thể lệch thời gian. Khi tổng không hợp lệ, giữ ô trống. Chất lượng Good của trường trạng thái chỉ cho biết đã nhận được thông tin chẩn đoán. Không diễn giải số cũ hoặc dấu gạch ngang thành sản lượng bằng 0.
+Khi dùng mô hình tổng hợp nhiều nguồn, xem đồng thời độ phủ, trạng thái và lý do. Đủ mọi nguồn vẫn có thể lệch thời gian. Khi tổng không hợp lệ, giữ ô trống. Chất lượng Good của trường trạng thái chỉ cho biết đã nhận được thông tin chẩn đoán. Không diễn giải số cũ hoặc dấu gạch ngang thành sản lượng bằng 0.
 
 | Dấu hiệu | Kiểm tra tiếp |
 |---|---|
 | ONLINE nhưng dữ liệu cũ | Xem Local Paused, Center Paused, Security Suspended và thời điểm thu tại Edge. Heartbeat vẫn có thể đến khi truyền dữ liệu tạm dừng |
 | Mất liên lạc với Center | Giá trị cũ có thể còn trên màn hình. Chờ trạng thái mới trước khi sử dụng. Kiểm tra Edge tại chỗ |
 | UNAUTHORIZED hoặc thiếu liên kết | Kiểm tra chia sẻ ở Edge và chính sách tại Center. Chỉ thay liên kết sau khi xác nhận đúng thiết bị và ID |
-| TIME_SKEW | Hai nguồn cách nhau quá 2 giây. Đối chiếu đồng hồ, chu kỳ lấy mẫu và thời gian vận chuyển |
-| AGE_EXCEEDED | Đầu vào quá 5 giây. Xem tuổi mẫu và thời điểm ghi mới nhất từng nguồn |
+| TIME_SKEW | Khoảng lệch giữa các nguồn vượt ngưỡng cho phép. Đối chiếu đồng hồ, chu kỳ lấy mẫu và thời gian vận chuyển |
+| AGE_EXCEEDED | Có đầu vào quá hạn. Xem tuổi mẫu và thời điểm ghi mới nhất từng nguồn |
 | Lịch sử bị đứt đoạn | Kiểm tra mode và tiến độ bù. Khi Center ngừng chạy, mô hình tính tại Center không tạo mẫu dù Edge vẫn thu. Giữ khoảng trống này |
 
 Xem thêm [hướng dẫn sử dụng](README.md), [thao tác trên Web Console](thao-tac-web-console.md) và [cấu hình vận hành](cau-hinh-va-van-hanh.md).
@@ -67,7 +67,7 @@ Xem thêm [hướng dẫn sử dụng](README.md), [thao tác trên Web Console]
 
 - Trong **Add Data**, nhập đơn vị ở cột **Unit (optional)** của từng tín hiệu. Để trống nếu không có đơn vị. Tên, địa chỉ PLC và hậu tố của mã tín hiệu không quyết định đơn vị. **Unit ID** của Modbus là địa chỉ thiết bị.
 - Tại Edge sở hữu tín hiệu, dùng **Signals** để sửa đơn vị. Khi sửa hàng loạt, đánh dấu thay đổi đơn vị và xóa nội dung nếu muốn bỏ nhãn. Kiểm tra đồng bộ catalog ở Center và các widget có nhãn riêng. Thay nhãn không đổi giá trị số hay tự quy đổi lịch sử.
-- Khi tạo mô hình tổng hợp hai Edge, nhập ba đơn vị cho lưu lượng, công suất và suất tiêu hao. Chọn tín hiệu có đơn vị khớp chính xác. Người cấu hình chịu trách nhiệm về tính tương thích của phép chia. Các chữ mờ trong ô nhập chỉ là ví dụ. Không chọn đơn vị thay cho dữ liệu đầu vào còn thiếu.
+- Khi dùng mẫu tổng hợp sản lượng và năng lượng của nhiều Edge, nhập ba đơn vị cho lưu lượng, công suất và suất tiêu hao. Chọn tín hiệu có đơn vị khớp chính xác. Người cấu hình chịu trách nhiệm về tính tương thích của phép chia. Các chữ mờ trong ô nhập chỉ là ví dụ. Không chọn đơn vị thay cho dữ liệu đầu vào còn thiếu.
 
 ## Chọn nhiều nguồn trong Dashboard Studio
 
@@ -77,7 +77,7 @@ Trong cùng phiên sửa dashboard, mở **Data**, mở tới máy cần dùng r
 
 Nếu lọc theo nhà máy có dữ liệu nhưng lọc theo kết nối lại trống, kiểm tra bộ lọc còn lại và phạm vi chia sẻ. Tại Edge đang hoạt động, mở **Center Connection → Sync Catalog Now**. Đợi Center xác nhận, rồi kiểm lại tên kết nối và số tín hiệu ở đúng nhà máy. Việc gửi lại danh mục không sửa giá trị đo, quyền chia sẻ hay chính sách lịch sử. Edge tự gửi lại danh mục khi tiến trình đồng bộ khởi động để đối chiếu cả các liên kết có thể thiếu sau khi nâng cấp.
 
-## So sánh tín hiệu giữa hai nhà máy
+## So sánh tín hiệu giữa các cơ sở
 
 Trong **Signals → Live**, chọn **Trend** trên tối đa bốn thẻ. Có thể đổi trang để chọn tín hiệu khác. Mỗi nhãn cho biết nguồn và máy khi có thông tin. Bấm vào nhãn để bỏ một đường, hoặc **Clear all** để bỏ toàn bộ. Chọn **15m**, **1h** hay **6h**. Kéo một khoảng trên biểu đồ để phóng to, dùng **Reset zoom** để trở về cửa sổ trượt. Khi chọn một điểm, kiểm tra cả thời gian, đơn vị và chất lượng.
 
@@ -117,17 +117,15 @@ Edge Instances, chi tiết Edge, Center Connection, tiến độ đồng bộ, d
 
 ### Tìm đúng máy khi nhiều nhà máy dùng chung mã
 
-Dùng Ctrl+K, nhập mã và tên Edge, ví dụ **SL-401 Edge 02**. Kết quả hiển thị nguồn trước khi mở máy hoặc tín hiệu. Trong Knowledge Graph, Enter đưa máy và nhóm tín hiệu vào tầm đọc. Nhấn tiếp để tới kết quả kế tiếp. Shift+Enter quay lại. Dùng hai nút mũi tên nếu thao tác bằng chuột. Fit the graph trở về toàn cảnh. Màu và tên Edge trên thẻ máy tương ứng với nhánh trong cây tài sản.
+Dùng Ctrl+K, nhập mã và tên Edge, ví dụ **PT-17 North** nếu Edge có tên North. Kết quả hiển thị nguồn trước khi mở máy hoặc tín hiệu. Trong Knowledge Graph, Enter đưa máy và nhóm tín hiệu vào tầm đọc. Nhấn tiếp để tới kết quả kế tiếp. Shift+Enter quay lại. Dùng hai nút mũi tên nếu thao tác bằng chuột. Fit the graph trở về toàn cảnh. Màu và tên Edge trên thẻ máy tương ứng với nhánh trong cây tài sản.
 
 ### Đối chiếu trong Historian
 
 Dải Live stream (Raw) và danh sách đã chọn hiển thị cùng nhãn nguồn. Khi hai nhà máy có cùng mã máy, kiểm tra tên Edge trước khi so giá trị. Số trên tab Records là số hàng có trong bảng trước khi lọc. Mỗi khoảng tổng hợp là một hàng. Khi xuất, số lần đọc gốc trong các khoảng có thể lớn hơn số hàng trên tab. Luồng Live không cộng mẫu vào số hàng lịch sử.
 
-### Mốc kiểm tra ngày 22/12/2026
+### Xác nhận phạm vi lịch sử
 
-Bản ứng dụng 634c2fc chạy trên cùng VPS trong hai giờ, mỗi nhà máy có 450 tín hiệu hoạt động. Mỗi Edge chia sẻ 448 nguồn ở Latest và hai nguồn RM-201 ở Full history. Việc cấp lịch sử là lựa chọn riêng trong demo. Center không tự nhận lịch sử của toàn bộ 900 tín hiệu.
-
-Trong lần đo này, 28.790 sự kiện lịch sử ở Edge khớp cả sổ nhận và kho vật lý Center. Mốc lý tưởng một mẫu mỗi giây là 28.800. Khi thấy thiếu mẫu, cần so sự kiện thật ở Edge, giờ nguồn và giờ thu trước khi yêu cầu backfill. Không tự tạo số liệu để lấp khoảng trống. P95 hiển thị tại hai Edge vẫn có lượt trên 2 giây. Đọc [phạm vi và giới hạn phép đo](../harness/runbooks/edge-center-acceptance.md#reference-run-on-the-two-plant-demo) trước khi dùng kết quả.
+Kiểm chính sách từng nguồn. Chỉ chia sẻ giá trị mới nhất sẽ không tự cấp quyền đọc toàn bộ lịch sử. Đối soát cùng khoảng thời gian trên Edge, sổ nhận và kho vật lý của Center theo định danh, thời điểm và chất lượng. Khi thấy thiếu mẫu, so giờ nguồn và giờ thu trước khi yêu cầu backfill. Dùng [quy trình nghiệm thu liên kết](../harness/runbooks/edge-center-acceptance.md#use-a-site-independent-baseline) để tự đo trên cấu hình thực tế.
 
 ### Kiểm tra khi dữ liệu đứng yên
 

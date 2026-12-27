@@ -1,3 +1,4 @@
+import { displayTimeZone, displayTimestamp } from '../../lib/displayFormat';
 /**
  * View mode (/dashboards/:dashboardId): the published revision, read-only. Variables and the time range
  * are kept in the URL (`?var-<id>=<uuid>&range=1h` or `from`/`to`), validated against the document and
@@ -10,18 +11,18 @@ import { Archive, ArrowLeft, LayoutDashboard, Lock, Maximize, Minimize, Pencil }
 import { useDashboardWrite } from '../../features/dashboard/useDashboardWrite';
 import { Button } from '../../components/common/Button';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
-import { useNow } from '../13_DataModels/ui';
+import { DashboardHeading, DashboardHistoryNotice, DashboardSampleTime } from '../../features/dashboard/components/DashboardHeading';
 import { EmptyState, ErrorBanner, LoadingBlock } from '../historian/hsUi';
 import { errorInfo, getDashboard, getPublished, getRemoteDashboard } from '../../features/dashboard/api';
 import { DashboardCanvas } from '../../features/dashboard/components/DashboardCanvas';
-import { PopupTrendDialog } from '../../features/dashboard/components/PopupTrendDialog';
+import { LazyTrendDialog } from '../../features/dashboard/components/LazyTrendDialog';
 import { DataFreshnessIndicator, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../features/dashboard/components/controls';
 import { MissingBindingsBanner } from '../../features/dashboard/components/MissingBindingsBanner';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../features/dashboard/components/WidgetDialogs';
 import { normalizeDocument } from '../../features/dashboard/document';
 import { isUuid, navUrl } from '../../features/dashboard/nav';
 import { useThemePresets, useWidgetRegistry } from '../../features/dashboard/registry';
-import { DashboardRuntimeProvider, useRuntimeFreshness, useRuntimeStatus } from '../../features/dashboard/runtime/RuntimeProvider';
+import { DashboardRuntimeProvider, useRuntimeFreshness, useRuntimeHistoryNotice, useRuntimeStatus } from '../../features/dashboard/runtime/RuntimeProvider';
 import { useSourceCatalog } from '../../features/dashboard/sources';
 import { resolveTheme } from '../../features/dashboard/theme';
 import { isRefreshPolicy, rangeFromParams, sameRange, writeRangeParams } from '../../features/dashboard/timeRange';
@@ -192,7 +193,7 @@ const RemoteMetadataView: React.FC<{ remote: RemoteDashboardDetail }> = ({ remot
           <h1 className="text-[20px] font-bold text-[#111B37] leading-tight break-words">{remote.name}</h1>
           {remote.description && <p className="text-[13px] text-[#657794] mt-0.5">{remote.description}</p>}
           <p className="text-[11px] text-[#94A3B8] mt-0.5">
-            Edge: {origin} · Revision {remote.revision} · mirrored {remote.updated_at ? new Date(remote.updated_at).toLocaleString() : '—'}
+            Edge: {origin} · Revision {remote.revision} · mirrored {remote.updated_at ? displayTimestamp(remote.updated_at, false) + ' ' + displayTimeZone() : '—'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -218,7 +219,7 @@ const RemoteMetadataView: React.FC<{ remote: RemoteDashboardDetail }> = ({ remot
           <div><span className="font-semibold">Origin Edge:</span> {origin}</div>
           <div><span className="font-semibold">Link status:</span> {remote.link_status || 'UNKNOWN'}</div>
           <div><span className="font-semibold">Published revision:</span> r{remote.published_revision}</div>
-          <div><span className="font-semibold">Last mirrored update:</span> {remote.updated_at ? new Date(remote.updated_at).toLocaleString() : '—'}</div>
+          <div><span className="font-semibold">Last mirrored update:</span> {remote.updated_at ? displayTimestamp(remote.updated_at, false) + ' ' + displayTimeZone() : '—'}</div>
           <div><span className="font-semibold">Source ID:</span> <span className="font-mono text-[11px]">{remote.id}</span></div>
           <div><span className="font-semibold">Origin installation:</span> <span className="font-mono text-[11px]">{remote.origin_installation_id || '—'}</span></div>
           <div><span className="font-semibold">Permissions:</span> {remote.read_only ? 'Read-only (viewer)' : 'Read-only'}</div>
@@ -339,7 +340,7 @@ const PublishedView: React.FC<{ dashboardId: string; dash: PublishedDashboard; d
         onNavigate={onNavigate}
         canvasBg={theme.canvas}
       />
-      <PopupTrendDialog open={!!popupTrend} series={popupTrend?.series || []} title={popupTrend?.title} onClose={() => setPopupTrend(null)} />
+      <LazyTrendDialog open={!!popupTrend} series={popupTrend?.series || []} title={popupTrend?.title} onClose={() => setPopupTrend(null)} />
       <ActionToast toast={toast} onDismiss={dismiss} />
     </DashboardRuntimeProvider>
   );
@@ -366,7 +367,7 @@ const ViewBody: React.FC<{
 }> = ({ dashboardId, dash, doc, remote, kiosk, setKiosk, timeRange, setTimeRange, refresh, setRefresh, variables, setVariable, resources, catalogItems, resourcesLoading, onNavigate, canvasBg }) => {
   const status = useRuntimeStatus();
   const freshness = useRuntimeFreshness();
-  const now = useNow(5000);
+  const historyNotice = useRuntimeHistoryNotice();
   const [dataWidget, setDataWidget] = useState<DashboardWidget | null>(null);
   const [fullWidget, setFullWidget] = useState<DashboardWidget | null>(null);
   const kioskRef = useRef<HTMLDivElement>(null);
@@ -404,22 +405,19 @@ const ViewBody: React.FC<{
     else void kioskRef.current?.requestFullscreen?.().catch(() => undefined);
   };
 
-  const published = new Date(dash.published_at);
-  const remoteOrigin = remote ? remote.origin_label || remote.origin_installation_id || 'Edge' : null;
-  const meta = remote
-    ? `Read-only Edge mirror · ${remoteOrigin} · Revision ${dash.revision} · mirrored ${remote.updated_at ? new Date(remote.updated_at).toLocaleString() : '—'}`
-    : `Revision ${dash.revision} · published ${Number.isFinite(published.getTime()) ? published.toLocaleString() : '—'}`;
   const hasDataBindings = useMemo(
     () => doc.widgets.some((w) => w.bindings.length > 0) || (doc.objects || []).some((o) => o.bindings.length > 0),
     [doc.widgets, doc.objects],
   );
 
   const controls = hasDataBindings ? (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 lg:gap-2">
+      <LiveIndicator stream={status.stream} />
+      <DataFreshnessIndicator freshness={freshness} />
+      <DashboardHistoryNotice message={historyNotice} />
+      <DashboardSampleTime at={status.lastUpdateAt} />
       <TimeRangePicker value={timeRange} onChange={setTimeRange} ariaLabel="Dashboard time range" />
       <RefreshSelect value={refresh} onChange={setRefresh} onRefreshNow={status.refresh} busy={status.pending > 0} />
-      <LiveIndicator stream={status.stream} lastUpdateAt={status.lastUpdateAt} now={now} />
-      <DataFreshnessIndicator freshness={hasDataBindings ? freshness : null} />
     </div>
   ) : (
     <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-[#475569] border border-[#D4DFEC]">
@@ -469,8 +467,8 @@ const ViewBody: React.FC<{
   if (kiosk) {
     return (
       <div ref={kioskRef} className="fixed inset-0 z-[55] overflow-y-auto" style={{ background: canvasBg }} role="region" aria-label={`${dash.name} (kiosk)`}>
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 px-3 py-2 bg-white/90 backdrop-blur border-b border-[#E3EAF3]">
-          <h1 className="text-[15px] font-bold text-[#111B37] truncate mr-auto">{dash.name}</h1>
+        <div className="lg:sticky top-0 z-10 flex flex-wrap items-center gap-2 px-3 py-2 bg-white/90 backdrop-blur border-b border-[#E3EAF3]">
+          <h1 className="text-[15px] font-bold text-[#111B37] [overflow-wrap:anywhere] mr-auto">{dash.name}</h1>
           {doc.variables.length > 0 && <VariableBar variables={doc.variables} values={variables} onChange={setVariable} resources={resources} loading={resourcesLoading} />}
           {controls}
           <Button size="sm" variant="outline" icon={isFull ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />} onClick={toggleBrowserFullscreen}>
@@ -487,53 +485,25 @@ const ViewBody: React.FC<{
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-        <div className="min-w-0">
-          <BackLink />
-          <h1 className="mt-1 text-[20px] font-bold text-[#111B37] leading-tight break-words">{dash.name}</h1>
-          {dash.description && <p className="text-[13px] text-[#657794] mt-0.5">{dash.description}</p>}
-          <p className="text-[11px] text-[#94A3B8] mt-0.5 flex flex-wrap items-center gap-1.5">
-            {remote && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[10px] font-semibold text-indigo-900">
-                <Lock className="w-3 h-3" aria-hidden="true" /> Read-only Edge mirror
-              </span>
-            )}
-            {meta}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button variant="outline" icon={<Maximize className="w-4 h-4" />} onClick={() => setKiosk(true)} title="Show only the dashboard (kiosk)">
+    <div className="space-y-2 lg:space-y-3">
+      <DashboardHeading dash={dash} remote={remote} back={<BackLink />} actions={(
+        <>
+          <Button size="sm" variant="outline" icon={<Maximize className="w-4 h-4" />} onClick={() => setKiosk(true)} title="Show only the dashboard (kiosk)">
             Kiosk
           </Button>
-          {remote ? (
-            <span
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-indigo-200 bg-indigo-50 text-[12px] font-semibold text-indigo-900"
-              title={`Mirrored read-only from Edge “${remoteOrigin}” (link ${remote.link_status || 'UNKNOWN'}). Center does not keep an editable local copy.`}
-            >
-              <Lock className="w-3.5 h-3.5" aria-hidden="true" /> Read-only remote
-            </span>
-          ) : editable && (
+          {!remote && editable && (
             <Link to={`/dashboards/${dashboardId}/edit`} className="fx-btn fx-btn-secondary">
               <Pencil className="w-4 h-4" aria-hidden="true" /> Edit
             </Link>
           )}
-        </div>
-      </div>
-      {remote && (
-        <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[12px] text-indigo-950">
-          Mirrored read-only from Edge “{remoteOrigin}” · origin installation{' '}
-          <span className="font-mono text-[11px]">{remote.origin_installation_id || '—'}</span> · link {remote.link_status || 'UNKNOWN'} · capability {remote.capability}.
-          This is a mirrored published revision, not a local editable dashboard; changes must be made on the Edge and republished. Values shown from mirrored
-          sources are the last synchronized snapshots.
-        </div>
-      )}
+        </>
+      )} />
       <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-[#CBD5E1] rounded-xl p-2.5">
         {doc.variables.length > 0 ? (
           <VariableBar variables={doc.variables} values={variables} onChange={setVariable} resources={resources} loading={resourcesLoading} />
         ) : (
-          <span className="text-[12px] text-[#657794]">
-            {hasDataBindings ? 'Live values update as they arrive; history follows the refresh setting.' : 'Static layout — no live data bindings configured.'}
+          <span className="hidden lg:inline text-[12px] text-fx-muted">
+            {hasDataBindings ? 'Live values update as they arrive. History follows the refresh setting.' : 'Static layout — no live data bindings configured.'}
           </span>
         )}
         {controls}

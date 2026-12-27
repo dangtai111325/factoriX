@@ -31,6 +31,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.domain.signal_state import canonical_stale_after_ms
+from factorix.modules.history_budget import MAX_ROWS, validate_aggregate
 from factorix.modules.live_state import _decode_td_value
 from factorix.modules.providers import (
     HistoricalBucket,
@@ -39,6 +40,7 @@ from factorix.modules.providers import (
     ModelSnapshotRecord,
 )
 from factorix.platform.errors import AppError
+from factorix.platform import operational_v2 as op2
 from factorix.platform.tdengine import (
     MODEL_SNAPSHOTS_STABLE,
     OP_STABLE_COL_TYPES,
@@ -51,6 +53,7 @@ from factorix.platform.tdengine import (
     op_subtable_name,
     quote_fq_table,
     quote_ident,
+    quote_str,
     replica_subtable_name,
     tenant_database_name,
     to_td_timestamp_us,
@@ -109,39 +112,76 @@ def _is_missing_td_object(exc: TDEngineError) -> bool:
     )
 
 
-def _truncate_utf8(text: str, max_bytes: int) -> str:
-    raw = text.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return text
-    return raw[:max_bytes].decode("utf-8", errors="ignore")
+def _finite_snapshot_number(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite snapshot number.")
+    return number
 
 
-def _safe_errors_json(raw: Any, max_bytes: int = _MAX_ERRORS_BYTES) -> tuple[str, int]:
-    parsed: list[Any]
-    if isinstance(raw, str):
+def _snapshot_json(raw: str) -> Any:
+    if not raw.isascii():
+        raw.encode("utf-8")
+    decoded = json.loads(raw, parse_constant=_finite_snapshot_number, parse_float=_finite_snapshot_number)
+    # A UTF-8 JSON text may still contain a standalone surrogate via an escape.
+    if "\\u" in raw:
+        json.dumps(decoded, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return decoded
+
+
+def _body_issue(body: Any, *, writing: bool) -> dict[str, str] | None:
+    """Check the whole object without normalizing text attested by the PG receipt."""
+    try:
+        if isinstance(body, str):
+            if writing and (len(body) > _MAX_BODY_BYTES or len(body.encode("utf-8")) > _MAX_BODY_BYTES):
+                return {"code": "SNAPSHOT_BODY_TOO_LARGE", "message": f"Snapshot omitted above {_MAX_BODY_BYTES} UTF-8 bytes."}
+            if isinstance(_snapshot_json(body), dict):
+                return None
+    except (ValueError, RecursionError, OverflowError):
+        pass
+    return {"code": "SNAPSHOT_BODY_INVALID", "message": "Snapshot omitted: expected a complete JSON object."}
+
+
+def snapshot_errors(raw: Any, *, require_lossless: bool = False) -> list[dict[str, Any]]:
+    """Accept a native array from PG or serialized diagnostics from TDengine."""
+    try:
+        parsed = _snapshot_json(raw) if isinstance(raw, str) else raw
+        if isinstance(parsed, (list, tuple)) and all(isinstance(item, dict) for item in parsed):
+            return list(parsed)
+    except (ValueError, RecursionError, OverflowError):
+        pass
+    if require_lossless:
+        raise TDEngineError("SNAPSHOT_ERRORS_INVALID", "Expected a JSON array of snapshot diagnostics.")
+    return [{"code": "SNAPSHOT_ERRORS_INVALID", "message": "Snapshot diagnostics are invalid."}]
+
+
+def _safe_errors_json(
+    errors: list[dict[str, Any]], *, require_lossless: bool,
+) -> str:
+    """Keep whole diagnostics. Encode each at most once and reserve space for a marker."""
+    parts: list[str] = []
+    size = 2  # []
+    for error in errors:
         try:
-            loaded = json.loads(raw) if raw.strip() else []
-            parsed = loaded if isinstance(loaded, list) else [loaded]
-        except json.JSONDecodeError:
-            parsed = []
-    elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray, str)):
-        parsed = list(raw)
-    else:
-        parsed = []
-
-    count = len(parsed)
-    encoded = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) <= max_bytes:
-        return encoded, count
-
-    trimmed = list(parsed)
-    while trimmed:
-        trimmed.pop()
-        cand = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
-        if len(cand.encode("utf-8")) <= max_bytes - 128:
-            trimmed.append({"code": "TRUNCATED", "message": f"{count - len(trimmed)} error(s) truncated"})
-            return json.dumps(trimmed, ensure_ascii=False, separators=(",", ":")), count
-    return '[{"code":"TRUNCATED","message":"Errors truncated to fit buffer"}]', count
+            part = json.dumps(error, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            size += len(part.encode("utf-8")) + bool(parts)
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            if require_lossless:
+                raise TDEngineError("SNAPSHOT_ERRORS_INVALID", "Invalid snapshot diagnostic.") from None
+            part = '{"code":"SNAPSHOT_ERRORS_INVALID","message":"Invalid snapshot diagnostic."}'
+            size += len(part) + bool(parts)
+        if size > _MAX_ERRORS_BYTES:
+            if require_lossless:
+                raise TDEngineError("SNAPSHOT_ERRORS_TOO_LARGE", f"Diagnostics exceed {_MAX_ERRORS_BYTES} UTF-8 bytes.")
+            # Remove only whole errors, keeping any body failure first in the list.
+            size = len(("[" + ",".join(parts) + "]").encode("utf-8"))
+            while parts and size + 128 > _MAX_ERRORS_BYTES:
+                size -= len(parts.pop().encode("utf-8")) + bool(parts)
+            omitted = len(errors) - len(parts)
+            parts.append(f'{{"code":"TRUNCATED","message":"{omitted} error(s) truncated"}}')
+            break
+        parts.append(part)
+    return "[" + ",".join(parts) + "]"
 
 
 def _synthetic_point_id(signal_id: UUID, ts_us: int, event_uid: str) -> str:
@@ -153,7 +193,7 @@ def _format_cursor(ts: datetime, point_id: str) -> str:
     return f"{moment.isoformat().replace('+00:00', 'Z')}|{point_id}"
 
 
-def _parse_cursor(cursor: str | None) -> tuple[int, str] | None:
+def _parse_cursor(cursor: str | None, *, composite: bool = False) -> tuple[int, str] | None:
     if not cursor:
         return None
     moment_text, sep, id_text = cursor.partition("|")
@@ -163,8 +203,8 @@ def _parse_cursor(cursor: str | None) -> tuple[int, str] | None:
         parsed_dt = datetime.fromisoformat(moment_text.strip().replace("Z", "+00:00"))
         if parsed_dt.tzinfo is None:
             parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
-        uid_norm = str(UUID(id_text.strip()))
-    except (ValueError, TypeError) as exc:
+        uid_norm = op2.parse_key(id_text) if composite else str(UUID(id_text.strip()))
+    except (ValueError, TypeError, op2.PilotError) as exc:
         raise AppError(422, "INVALID_CURSOR", "Invalid pagination cursor.") from exc
     return to_td_timestamp_us(parsed_dt), uid_norm
 
@@ -205,7 +245,10 @@ class TDengineModelSnapshotProvider:
     async def append_snapshot(self, tenant_id: UUID, record: ModelSnapshotRecord) -> None:
         await self.append_snapshots_batch(tenant_id, [record])
 
-    async def append_snapshots_batch(self, tenant_id: UUID, records: Sequence[ModelSnapshotRecord]) -> None:
+    async def append_snapshots_batch(
+        self, tenant_id: UUID, records: Sequence[ModelSnapshotRecord], *, require_lossless: bool = False,
+    ) -> None:
+        """Runtime isolates bad samples. PG migration must preflight the entire chunk before any write."""
         if not records:
             return
         db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
@@ -220,9 +263,16 @@ class TDengineModelSnapshotProvider:
                 ts_us += 1
             used.add(ts_us)
             safe_ts = to_utc_datetime(ts_us)
-            body_safe = _truncate_utf8(str(rec.body or ""), _MAX_BODY_BYTES)
-            err_json_safe, err_count = _safe_errors_json(rec.errors)
-            eff_count = max(int(rec.error_count or 0), err_count)
+            issue = _body_issue(rec.body, writing=True)
+            if issue and require_lossless:
+                raise TDEngineError(issue["code"], issue["message"])
+            body_safe = "{}" if issue else rec.body
+            errors = snapshot_errors(rec.errors, require_lossless=require_lossless)
+            eff_count = max(int(rec.error_count or 0), len(errors))
+            if issue:
+                errors.insert(0, issue)
+                eff_count += 1
+            err_json_safe = _safe_errors_json(errors, require_lossless=require_lossless)
             items.append(
                 SubtableWriteItem(
                     item_id=f"{rec.group_id}:{ts_us}",
@@ -342,25 +392,22 @@ class TDengineModelSnapshotProvider:
             sampled_at = _utc(row.get("ts"))
             if sampled_at is None:
                 continue
-            raw_errs = row.get("errors_json")
-            parsed_errs: list[dict[str, Any]]
-            if isinstance(raw_errs, str):
-                try:
-                    loaded = json.loads(raw_errs) if raw_errs.strip() else []
-                    parsed_errs = loaded if isinstance(loaded, list) else []
-                except json.JSONDecodeError:
-                    parsed_errs = []
-            elif isinstance(raw_errs, list):
-                parsed_errs = list(raw_errs)
-            else:
-                parsed_errs = []
+            body = row.get("body_text")
+            issue = _body_issue(body, writing=False)
+            parsed_errs = snapshot_errors(row.get("errors_json", []))
+            count = max(int(row.get("error_count") or 0), len(parsed_errs))
+            if issue:
+                # Old rows may hold a clipped prefix. Never pass that text to model export/backfill.
+                body = "{}"
+                parsed_errs.insert(0, issue)
+                count += 1
             out.append(
                 ModelSnapshotRecord(
                     group_id=group_id,
                     sampled_at=sampled_at,
-                    body=str(row.get("body_text") or ""),
+                    body=body,
                     errors=parsed_errs,
-                    error_count=int(row.get("error_count") or len(parsed_errs)),
+                    error_count=count,
                     data_epoch=int(row.get("data_epoch") or 1),
                 )
             )
@@ -432,8 +479,9 @@ class TDengineModelSnapshotProvider:
 class TDengineHistoryRepository:
     """``HistoricalValueProvider`` backed by TDengine Operational & Managed History."""
 
-    def __init__(self, client: TDEngineClient) -> None:
+    def __init__(self, client: TDEngineClient | op2.OfflineOperationalV2) -> None:
         self._client = client
+        self.operational_v2 = isinstance(client, op2.OfflineOperationalV2)
 
     @property
     def client(self) -> TDEngineClient:
@@ -616,20 +664,27 @@ class TDengineHistoryRepository:
         """Rows of the window in ascending order. ``newest=True`` (no cursor) returns the most recent
         ``limit`` rows instead of the oldest ones (R1-A P1-10: a sparkline must end at "now")."""
         db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
-        subtable = op_subtable_name(signal_id, value_type)
+        subtable = (op2.table_name if self.operational_v2 else op_subtable_name)(signal_id, value_type)
         fq = quote_fq_table(db, subtable)
         start_us = to_td_timestamp_us(start)
         end_us = to_td_timestamp_us(end)
-        epoch_op = "=" if strict_epoch else ">="
+        epoch_op = "=" if strict_epoch or self.operational_v2 else ">="
         where = f"`ts` >= {start_us} AND `ts` < {end_us} AND `data_epoch` {epoch_op} {int(active_epoch)}"
         if cursor_tuple is not None:
-            where += f" AND `ts` >= {cursor_tuple[0]}"
+            if self.operational_v2:
+                stamp, key = cursor_tuple
+                # parse_key accepts only the canonical, lossless ASCII epoch/UID encoding.
+                where += f" AND (`ts` > {stamp} OR (`ts` = {stamp} AND `op_key` > {quote_str(op2.parse_key(key))}))"
+            else:
+                where += f" AND `ts` >= {cursor_tuple[0]}"
+        direction = "DESC" if newest and cursor_tuple is None else "ASC"
+        order = f"`ts` {direction}" + (f", `op_key` {direction}" if self.operational_v2 else "")
         fetch_cap = min(limit + 8, 10_000)
         try:
             rows = await self._client.query_rows(
                 f"SELECT `ts`, `val`, `acquired_at`, `source_time`, `raw_quality`, `reason_code`, "
                 f"`origin`, `unit`, `event_uid`, `config_rev`, `data_epoch`, `record_kind` "
-                f"FROM {fq} WHERE {where} ORDER BY `ts` {'DESC' if newest and cursor_tuple is None else 'ASC'} LIMIT {fetch_cap}"
+                f"FROM {fq} WHERE {where} ORDER BY {order} LIMIT {fetch_cap}"
             )
         except TDEngineError as exc:
             if _is_missing_td_object(exc):
@@ -643,8 +698,9 @@ class TDengineHistoryRepository:
                 continue
             ts_us = to_td_timestamp_us(ts_dt)
             ev_uid = str(r.get("event_uid") or "")
-            pt_id = _synthetic_point_id(signal_id, ts_us, ev_uid)
-            if cursor_tuple is not None and (ts_us, pt_id) <= cursor_tuple:
+            identity = op2.event_key(r["data_epoch"], ev_uid) if self.operational_v2 else ev_uid
+            pt_id = _synthetic_point_id(signal_id, ts_us, identity)
+            if cursor_tuple is not None and not self.operational_v2 and (ts_us, pt_id) <= cursor_tuple:
                 continue
             acq_dt = _utc(r.get("acquired_at")) or ts_dt
             src_dt = _utc(r.get("source_time"))
@@ -670,7 +726,10 @@ class TDengineHistoryRepository:
                     dataset_id=None,
                 )
             )
-        points.sort(key=lambda p: (to_td_timestamp_us(p.event_time), p.id))
+        if self.operational_v2:
+            points.sort(key=lambda p: (p.event_time, p.data_epoch, p.event_uid))
+        else:
+            points.sort(key=lambda p: (to_td_timestamp_us(p.event_time), p.id))
         if newest and cursor_tuple is None:
             return points[-limit:]
         return points[:limit]
@@ -914,15 +973,19 @@ class TDengineHistoryRepository:
         if start_utc is None or end_utc is None or end_utc <= start_utc:
             raise AppError(422, "RANGE", "Invalid time range.")
         if end_utc - start_utc > timedelta(days=31):
-            raise AppError(422, "RANGE", "Query window is limited to 31 days. Narrow the range or use aggregation.")
+            raise AppError(422, "RANGE", "Split the range into windows of at most 31 days.")
 
         bounded_limit = min(max(int(limit), 1), 2000)
-        cursor_tuple = _parse_cursor(cursor)
+        if self.operational_v2 and (
+            mode != "operational" or not value_type or active_epoch is None or tenant_id != self._client.tenant_id
+        ):
+            raise op2.PilotError("UNSUPPORTED_SHADOW_QUERY")
+        cursor_tuple = _parse_cursor(cursor, composite=self.operational_v2)
         eff_epoch = active_epoch if active_epoch is not None else await _active_epoch_for(session, tenant_id)
 
         # External readers have already resolved the exact tenant, signal and type.
         # Avoid a redundant metadata lookup and its legacy TDengine subtable discovery.
-        if strict_epoch and mode == "operational" and value_type:
+        if (strict_epoch or self.operational_v2) and mode == "operational" and value_type:
             sig_meta = {}
         else:
             meta_map = await self._signal_meta_map(session, tenant_id, [signal_id])
@@ -955,7 +1018,8 @@ class TDengineHistoryRepository:
                     notes.append(f"Showing the most recent {bounded_limit} rows of the window.")
                 else:
                     last_pt = pts[bounded_limit - 1]
-                    next_cur = _format_cursor(last_pt.event_time, last_pt.id)
+                    position = op2.event_key(last_pt.data_epoch, last_pt.event_uid) if self.operational_v2 else last_pt.id
+                    next_cur = _format_cursor(last_pt.event_time, position)
                     pts = pts[:bounded_limit]
             return HistoricalPage(items=pts, next_cursor=next_cur, downsampled=False, fidelity="operational_full",
                                   coverage_notes=notes)
@@ -1228,16 +1292,11 @@ class TDengineHistoryRepository:
         session: AsyncSession | None = None,
         active_epoch: int | None = None,
     ) -> list[HistoricalBucket]:
-        if fn not in {"min", "max", "avg", "count", "sum"}:
-            raise AppError(422, "AGGREGATE", "Unsupported aggregate function.")
-        if bucket_ms < 1000 or bucket_ms > 86_400_000:
-            raise AppError(422, "BUCKET", "Bucket must be between 1 second and 1 day.")
-        if len(signal_ids) > 20:
-            raise AppError(422, "LIMIT", "At most 20 signals per aggregation query.")
         start_utc = _utc(start)
         end_utc = _utc(end)
-        if start_utc is None or end_utc is None or end_utc <= start_utc:
+        if start_utc is None or end_utc is None:
             raise AppError(422, "RANGE", "Invalid time range.")
+        validate_aggregate(signal_ids, start_utc, end_utc, bucket_ms, fn)
         if not signal_ids:
             return []
 
@@ -1246,7 +1305,10 @@ class TDengineHistoryRepository:
         db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
         start_us = to_td_timestamp_us(start_utc)
         end_us = to_td_timestamp_us(end_utc)
-        fn_sql = f"{fn.upper()}(`val`)"
+        # Keep the denominator in the same snapshot as the GOOD_ONLY
+        # result. Filtering the entire query would erase BAD and null rows.
+        eligible = "CASE WHEN `raw_quality` = 'GOOD' AND `val` IS NOT NULL THEN `val` END"
+        fn_sql = f"{fn.upper()}({eligible})"
 
         buckets: list[HistoricalBucket] = []
         for sid in sorted(dict.fromkeys(signal_ids), key=str):
@@ -1256,18 +1318,21 @@ class TDengineHistoryRepository:
             fq = quote_fq_table(db, op_subtable_name(sid, vtype))
             try:
                 rows = await self._client.query_rows(
-                    f"SELECT _WSTART AS `bucket`, {fn_sql} AS `value`, COUNT(`val`) AS `sample_count` "
+                    f"SELECT _WSTART AS `bucket`, {fn_sql} AS `value`, COUNT({eligible}) AS `sample_count`, "
+                    "COUNT(*) AS `observed_count`, "
+                    "COUNT(CASE WHEN `raw_quality` = 'GOOD' THEN 1 END) AS `good_quality_count` "
                     f"FROM {fq} "
                     f"WHERE `ts` >= {start_us} AND `ts` < {end_us} "
                     f"AND `data_epoch` >= {int(eff_epoch)} "
-                    f"AND `raw_quality` = 'GOOD' AND `val` IS NOT NULL "
-                    f"INTERVAL({int(bucket_ms)}a) FILL(NONE) ORDER BY `bucket` ASC"
+                    f"INTERVAL({int(bucket_ms)}a) FILL(NONE) ORDER BY `bucket` ASC LIMIT {MAX_ROWS - len(buckets) + 1}"
                 )
             except TDEngineError as exc:
                 if _is_missing_td_object(exc):
                     continue
                 raise
 
+            if len(rows) + len(buckets) > MAX_ROWS:
+                raise AppError(422, "HISTORY_TOO_LARGE", "Increase bucket_ms or use a shorter window.")
             for r in rows:
                 b_dt = _utc(r.get("bucket"))
                 if b_dt is None:
@@ -1285,6 +1350,8 @@ class TDengineHistoryRepository:
                         value=val_f,
                         good_count=cnt,
                         sample_count=cnt,
+                        observed_count=int(r["observed_count"]),
+                        good_quality_count=int(r["good_quality_count"]),
                     )
                 )
 
@@ -1604,18 +1671,21 @@ class TDengineHistoryRepository:
     async def query_replica_buckets(
         self, tenant_id: UUID, *, mapped_source_id: UUID, stream_kind: str, value_type: str,
         active_epoch: int, start_dt: datetime, end_dt: datetime, bucket_ms: int, max_points: int,
+        strict_epoch: bool = False,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Bounded numeric series across the requested window, preserving empty intervals."""
         if stream_kind not in {"signal_operational", "signal_recorded"} or value_type not in {"float64", "int64"}:
             raise ValueError("Expected a numeric replica signal")
         db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
         fq = quote_fq_table(db, replica_subtable_name(stream_kind, value_type, mapped_source_id))
+        epoch_op = "=" if strict_epoch else ">="
         limit = max(1, int(max_points))
         try:
             result = await self._client.query_rows(
                 f"SELECT _WSTART AS bucket, AVG(val) AS mean_v, MIN(val) AS low_v, MAX(val) AS high_v, "
-                f"COUNT(val) AS num_v, LAST(val) AS last_v FROM {fq} "
-                f"WHERE origin_epoch >= {max(1, int(active_epoch))} "
+                f"COUNT(val) AS num_v, FIRST(val) AS first_v, LAST(val) AS last_v, "
+                f"FIRST(ts) AS first_ts, LAST(ts) AS last_ts FROM {fq} "
+                f"WHERE origin_epoch {epoch_op} {max(1, int(active_epoch))} "
                 f"AND ts >= {to_td_timestamp_us(start_dt)} AND ts < {to_td_timestamp_us(end_dt)} "
                 f"AND raw_quality IN ('GOOD', 'UNCERTAIN') AND val IS NOT NULL "
                 f"INTERVAL({max(1000, int(bucket_ms))}a) FILL(NONE) ORDER BY bucket ASC LIMIT {limit + 1}"
@@ -1632,7 +1702,8 @@ class TDengineHistoryRepository:
             rows.append({
                 "event_time": max(stamp, start_dt), "stream_kind": stream_kind,
                 "value": row["mean_v"], "min": row["low_v"], "max": row["high_v"],
-                "count": int(row["num_v"]), "last": row["last_v"],
+                "count": int(row["num_v"]), "first": row.get("first_v"), "last": row["last_v"],
+                "first_ts": _utc(row.get("first_ts")), "last_ts": _utc(row.get("last_ts")),
             })
         return rows, len(result) > limit
 
@@ -1649,6 +1720,7 @@ class TDengineHistoryRepository:
         max_points: int,
         strict_epoch: bool = False,
         newest: bool = False,
+        at_offset: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Query Central TDengine replicated subtables (`rep_*`) for Historian/Dashboard (EDGE-004).
 
@@ -1668,6 +1740,9 @@ class TDengineHistoryRepository:
         else:
             candidate_vts = ["float64", "int64", "bool", "string", "json"]
 
+        if at_offset and (newest or len(stream_kinds) != 1 or len(candidate_vts) != 1):
+            raise AppError(422, "INVALID_CURSOR", "A replica cursor requires one typed, ascending stream.")
+        offset_sql = f" OFFSET {int(at_offset)}" if at_offset else ""
         collected: list[dict[str, Any]] = []
         seen_subtables: set[str] = set()
         for skind in stream_kinds:
@@ -1686,7 +1761,7 @@ class TDengineHistoryRepository:
                         f"FROM {fq} "
                         f"WHERE `origin_epoch` {epoch_op} {max(1, int(active_epoch))} "
                         f"AND `ts` >= {start_us} AND `ts` < {end_us} "
-                        f"ORDER BY `ts` {direction}, `event_key` {direction} LIMIT {limit_plus}"
+                        f"ORDER BY `ts` {direction}, `event_key` {direction} LIMIT {limit_plus}{offset_sql}"
                     )
                 except TDEngineError as exc:
                     if not _is_missing_td_object(exc):
@@ -1697,7 +1772,7 @@ class TDengineHistoryRepository:
                             f"FROM {fq} "
                             f"WHERE `origin_epoch` {epoch_op} {max(1, int(active_epoch))} "
                             f"AND `ts` >= {start_us} AND `ts` < {end_us} "
-                            f"ORDER BY `ts` {direction}, `event_key` {direction} LIMIT {limit_plus}"
+                            f"ORDER BY `ts` {direction}, `event_key` {direction} LIMIT {limit_plus}{offset_sql}"
                         )
                     except TDEngineError as inner:
                         if _is_missing_td_object(inner):

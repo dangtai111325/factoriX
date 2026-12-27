@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import UUID, uuid4
 
@@ -41,16 +41,23 @@ def _unwrap_v(raw: Any) -> Any:
     return parsed.get("v") if isinstance(parsed, dict) and "v" in parsed else parsed
 
 
-async def _safe_all(session: AsyncSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Run a replica SQL query safely without aborting an active transaction on partial test schemas."""
+async def _optional_rows(
+    session: AsyncSession, sql: str, params: dict[str, Any],
+) -> list[dict[str, Any]] | None:
+    """Isolate optional replica reads. A failed read is different from a successful empty result."""
     if not isinstance(session, AsyncSession):
-        return []
+        return None
     try:
         async with session.begin_nested():
             res = await session.execute(text(sql), params)
             return [dict(r) for r in res.mappings().all()]
     except SQLAlchemyError:
-        return []
+        return None
+
+
+async def _safe_all(session: AsyncSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Allow partial test schemas for surfaces where a missing projection can be omitted."""
+    return await _optional_rows(session, sql, params) or []
 
 
 async def _safe_one(session: AsyncSession, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
@@ -132,6 +139,7 @@ def _extract_model_leaves(row: dict[str, Any]) -> list[dict[str, Any]]:
                     "key": path.split(".")[-1],
                     "value_type": dt,
                     "data_type": dt,
+                    "unit": item.get("unit") if isinstance(item.get("unit"), str) else None,
                     "is_timestamp": dt == "timestamp",
                 }
             )
@@ -391,6 +399,7 @@ async def load_replica_catalog_groups(
                         "field_path": leaf["path"],
                         "label": f"{m['name']} \u00b7 {leaf['path']}",
                         "value_type": leaf["value_type"],
+                        "unit": leaf.get("unit"),
                         "is_timestamp": bool(leaf.get("is_timestamp")),
                         "freshness": fresh,
                         "model_state": m.get("status"),
@@ -691,7 +700,7 @@ async def load_replica_strict_inputs(
 
     Canonical observed time is ``replica_latest.event_time`` (persisted ``sample.acquired_at``);
     ``source_time`` and ``center_received_at`` are deliberately never used for strict age/skew.
-    Strict two-origin mode accepts only CONFIRMED Edge origins and never falls back to local signals.
+    Strict multi-origin mode accepts only CONFIRMED Edge origins and never falls back to local signals.
     Unauthorized/inactive/unconfirmed rows return no value or status detail.
     """
     if not signal_ids:
@@ -766,14 +775,18 @@ async def strict_origin_issues(
     tenant_id: UUID,
     strict: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    """Validate strict two-origin config against confirmed Edge replicas (no local fallback)."""
+    """Validate the complete strict source set with one batched read and grant check."""
+    from factorix.domain.strict_model import STRICT_MAX_ORIGINS, STRICT_MIN_ORIGINS
+
     factories = strict.get("factories")
-    if not isinstance(factories, list) or len(factories) != 2:
-        return [{"path": "/strict/factories", "severity": "error", "code": "STRICT_TWO_ORIGINS", "message": "Strict two-origin mode requires exactly two factories."}]
+    if not isinstance(factories, list) or len(factories) < STRICT_MIN_ORIGINS:
+        return [{"path": "/strict/factories", "severity": "error", "code": "STRICT_TWO_ORIGINS", "message": "Select at least two distinct Edge origins."}]
+    if len(factories) > STRICT_MAX_ORIGINS:
+        return [{"path": "/strict/factories", "severity": "error", "code": "STRICT_ORIGIN_LIMIT", "message": f"Choose at most {STRICT_MAX_ORIGINS} Edge origins."}]
     issues: list[dict[str, Any]] = []
     origins = [str(factory.get("origin_installation_id") or "").lower() for factory in factories if isinstance(factory, Mapping)]
-    if len(origins) != 2 or not all(origins) or len(set(origins)) != 2:
-        issues.append({"path": "/strict/factories", "severity": "error", "code": "STRICT_DUPLICATE_ORIGIN", "message": "Strict factories must reference distinct confirmed Edge origins."})
+    if len(origins) != len(factories) or not all(origins) or len(set(origins)) != len(factories):
+        issues.append({"path": "/strict/factories", "severity": "error", "code": "STRICT_DUPLICATE_ORIGIN", "message": "Each source must reference a distinct confirmed Edge origin."})
     signal_ids: list[UUID] = []
     for factory in factories:
         if not isinstance(factory, Mapping):
@@ -813,7 +826,7 @@ async def strict_origin_issues(
                 continue
             row = by_id.get(str(raw_sid).lower())
             if row is None:
-                issues.append({"path": path, "severity": "error", "code": "STRICT_LOCAL_ORIGIN_SOURCE", "message": "Strict two-origin mode requires an Edge replica signal; local signals are not allowed."})
+                issues.append({"path": path, "severity": "error", "code": "STRICT_LOCAL_ORIGIN_SOURCE", "message": "Select a mirrored signal from a confirmed Edge origin."})
                 continue
             actual_origin = str(row.get("origin_installation_id") or "").lower()
             if origin and actual_origin != origin:
@@ -879,6 +892,7 @@ async def enrich_replica_historian_sources(
                 src.notes.append("Model field is outside the current shared catalog.")
                 continue
             src.value_type = leaf.get("data_type")
+            src.unit = leaf.get("unit")
             src.resource_id = str(m["resource_id"]) if m.get("resource_id") else None
             res_info = res_index.get(src.resource_id or "")
             src.resource_name = res_info["name"] if res_info else None
@@ -896,10 +910,10 @@ async def enrich_replica_historian_sources(
     return replica_meta
 
 
-def _unavailable_history() -> dict[str, Any]:
+def _unavailable_history(reason: str = "Source is not currently shared.") -> dict[str, Any]:
     return {
         "status": "NO_DATA", "points": [], "times": [], "total": 0, "truncated": False,
-        "coverage": "UNAVAILABLE", "gap_ranges": [], "notes": ["Source is not currently shared."],
+        "coverage": "UNAVAILABLE", "gap_ranges": [], "notes": [reason],
     }
 
 
@@ -915,6 +929,8 @@ async def query_replica_history(
     *,
     resolution: str = "raw",
     bucket_ms: int | None = None,
+    after: datetime | None = None,
+    at_offset: int = 0,
     _request_grants: dict[UUID, ReadGrant | None] | None = None,
 ) -> dict[str, Any]:
     """Query Central TDengine replicated history (EDGE-004) with accurate coverage semantics (EDGE-010).
@@ -923,7 +939,7 @@ async def query_replica_history(
     a recorded query reads only recorded streams, so a point is never mislabelled by omission.
     """
     from factorix.modules.history_repository import get_history_provider
-    from factorix.modules.historian_sources import choose_bucket_ms
+    from factorix.modules.historian_sources import choose_bucket_ms, sample_timestamp
 
     mapped_id: UUID = meta["mapped_source_id"]
     oiid: UUID = meta["origin_installation_id"]
@@ -941,19 +957,29 @@ async def query_replica_history(
     epoch_row = await _safe_one(
         session,
         """
-        SELECT current_epoch FROM replica_origin_epochs
-        WHERE tenant_id = :tid AND origin_installation_id = :oiid
-        ORDER BY updated_at DESC LIMIT 1
+        SELECT COALESCE(ep.current_epoch, 1) AS current_epoch,
+               m.origin_id AS source_id, resource.origin_id AS resource_id
+        FROM replica_identity_map m
+        LEFT JOIN replica_origin_epochs ep ON ep.tenant_id=m.tenant_id
+          AND ep.origin_installation_id=m.origin_installation_id AND ep.origin_tenant_id=m.origin_tenant_id
+        LEFT JOIN replica_signals s ON m.kind='signal' AND s.tenant_id=m.tenant_id
+          AND s.center_id=m.center_id AND s.origin_installation_id=m.origin_installation_id
+          AND s.origin_id=m.origin_id
+        LEFT JOIN replica_identity_map resource ON resource.tenant_id=m.tenant_id
+          AND resource.origin_installation_id=m.origin_installation_id AND resource.origin_tenant_id=m.origin_tenant_id
+          AND resource.kind='resource' AND resource.center_id=s.mapped_resource_id
+        WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.center_id=:msid AND m.kind=:kind
         """,
-        {"tid": tenant_id, "oiid": oiid},
+        {"tid": tenant_id, "oiid": oiid, "msid": mapped_id, "kind": grant.kind},
     )
-    active_epoch = int((epoch_row or {}).get("current_epoch") or 1)
+    if not epoch_row:
+        return _unavailable_history("The current origin and epoch could not be verified.")
+    active_epoch = int(epoch_row["current_epoch"])
 
     cap_row = await _safe_one(
         session,
         """
-        SELECT effective_mode, policy_excluded, coverage_start, coverage_end,
-               edge_retained_from, edge_retained_to, replicated_from, replicated_to
+        SELECT effective_mode, policy_excluded
         FROM replica_source_capabilities
         WHERE tenant_id = :tid AND mapped_source_id = :msid
         """,
@@ -990,17 +1016,19 @@ async def query_replica_history(
         if not (can_bucket and resolution == "bucket"):
             rows, truncated = await hp.query_replica_history(
                 tenant_id, mapped_source_id=mapped_id, stream_kinds=stream_kinds, value_type=td_value_type,
-                active_epoch=active_epoch, start_dt=start_dt, end_dt=end_dt, max_points=max_points,
+                active_epoch=active_epoch, strict_epoch=True, start_dt=after or start_dt, end_dt=end_dt,
+                max_points=max_points, at_offset=at_offset,
             )
         if can_bucket and (resolution == "bucket" or (resolution == "auto" and truncated)):
             # Allow for a partial bucket at each window boundary. Raw exports keep event-level fidelity.
             interval = bucket_ms or choose_bucket_ms(start_dt, end_dt, max(1, max_points - 1))
             rows, truncated = await hp.query_replica_buckets(
                 tenant_id, mapped_source_id=mapped_id, stream_kind=stream_kinds[0], value_type=td_value_type,
-                active_epoch=active_epoch, start_dt=start_dt, end_dt=end_dt, max_points=max_points, bucket_ms=interval,
+                active_epoch=active_epoch, strict_epoch=True, start_dt=start_dt, end_dt=end_dt,
+                max_points=max_points, bucket_ms=interval,
             )
     else:
-        raw_pg = await _safe_all(
+        raw_pg = await _optional_rows(
             session,
             """
             SELECT event_time, source_time, value_json, source_quality, quality_reason, is_null, stream_kind
@@ -1008,22 +1036,27 @@ async def query_replica_history(
             WHERE tenant_id = :tid
               AND mapped_source_id = :msid
               AND stream_kind = ANY(CAST(:kinds AS text[]))
-              AND origin_epoch >= :epoch
+              AND origin_installation_id = :oiid
+              AND origin_epoch = :epoch
               AND event_time >= :start_dt
               AND event_time < :end_dt
-            ORDER BY event_time ASC
-            LIMIT :lim
+            ORDER BY event_time ASC, event_key ASC
+            LIMIT :lim OFFSET :at_offset
             """,
             {
                 "tid": tenant_id,
                 "msid": mapped_id,
+                "oiid": oiid,
                 "epoch": active_epoch,
-                "start_dt": start_dt,
+                "start_dt": after or start_dt,
                 "end_dt": end_dt,
+                "at_offset": at_offset,
                 "lim": max_points + 1,
                 "kinds": list(stream_kinds),
             },
         )
+        if raw_pg is None:
+            raise AppError(503, "REPLICA_HISTORY_UNAVAILABLE", "Replicated history could not be read.")
         truncated = len(raw_pg) > max_points
         for r in raw_pg[:max_points]:
             rows.append(
@@ -1038,39 +1071,63 @@ async def query_replica_history(
                 }
             )
 
-    gaps = await _safe_all(
+    # The source table sorts equal times by event_key. Consume the
+    # prefix of this timestamp before extracting fields or filtering quality.
+    next_cursor = None
+    if truncated and rows and resolution == "raw" and len(stream_kinds) == 1:
+        last = rows[-1]["event_time"]
+        consumed = sum(row["event_time"] == last for row in rows) + (at_offset if after == last else 0)
+        next_cursor = f"{sample_timestamp(last)}#{consumed}"
+
+    field_path = meta.get("field_path")
+    window = {
+        "tid": tenant_id, "oiid": oiid, "start_dt": start_dt, "end_dt": end_dt, "kinds": list(stream_kinds),
+    }
+    gaps = await _optional_rows(
         session,
         """
         SELECT id, stream_kind, from_ts, to_ts, reason, estimated_count, resolution
         FROM replication_gap_ranges
         WHERE tenant_id = :tid
           AND origin_installation_id = :oiid
+          AND source_epoch = :epoch
+          AND stream_kind = ANY(CAST(:kinds AS text[]))
           AND (mapped_source_id IS NULL OR mapped_source_id = :msid)
           AND resolution IN ('UNRESOLVED', 'PERMANENTLY_UNAVAILABLE')
           AND (from_ts IS NULL OR from_ts < :end_dt)
           AND (to_ts IS NULL OR to_ts >= :start_dt)
-        ORDER BY from_ts ASC NULLS LAST
+        ORDER BY from_ts ASC NULLS LAST, id
         """,
-        {"tid": tenant_id, "oiid": oiid, "msid": mapped_id, "start_dt": start_dt, "end_dt": end_dt},
+        {**window, "msid": mapped_id, "epoch": active_epoch},
     )
 
-    active_backfills = await _safe_all(
+    # Jobs address original Edge IDs and half-open windows. An unrestricted
+    # selector applies to the entire representation, a restricted one must
+    # match every dimension including the exact (model, field) pair.
+    source_id = str(epoch_row.get("source_id"))
+    active_backfills = await _optional_rows(
         session,
         """
-        SELECT id, status, from_ts, to_ts
+        SELECT id
         FROM replication_backfill_jobs
         WHERE tenant_id = :tid
           AND origin_installation_id = :oiid
+          AND history_mode = ANY(CAST(:kinds AS text[]))
           AND status IN ('QUEUED', 'RUNNING', 'PAUSED')
           AND from_ts < :end_dt
-          AND to_ts >= :start_dt
+          AND to_ts > :start_dt
+          AND (NOT jsonb_exists(selector_json, 'signal_ids') OR jsonb_exists(selector_json->'signal_ids', :source))
+          AND (NOT jsonb_exists(selector_json, 'model_ids') OR jsonb_exists(selector_json->'model_ids', :source))
+          AND (NOT jsonb_exists(selector_json, 'resource_ids') OR jsonb_exists(selector_json->'resource_ids', :resource))
+          AND (NOT jsonb_exists(selector_json, 'model_fields') OR selector_json->'model_fields' @> CAST(:fields AS jsonb))
+        LIMIT 1
         """,
-        {"tid": tenant_id, "oiid": oiid, "start_dt": start_dt, "end_dt": end_dt},
+        {**window, "source": source_id, "resource": str(epoch_row.get("resource_id")),
+         "fields": json.dumps([{"model_id": source_id, "field_path": field_path}])},
     )
 
     points: list[dict[str, Any]] = []
     times: list[datetime] = []
-    field_path = meta.get("field_path")
     for r in rows:
         et = r.get("event_time")
         if not isinstance(et, datetime):
@@ -1087,13 +1144,17 @@ async def query_replica_history(
         if field_path:
             if not isinstance(raw_val, dict):
                 continue
-            found, extracted = SB.extract_field(raw_val, field_path)
-            val = extracted if found else None
+            found, val = SB.extract_field(raw_val, field_path)
+            if not found:
+                # An unrelated field's sample cannot establish even a null
+                # observation for the requested path. Explicit null is kept.
+                continue
         else:
             val = raw_val
         skind = str(r.get("stream_kind") or "signal_operational")
         pt: dict[str, Any] = {
-            "ts": iso_ms(et),
+            "ts": sample_timestamp(et),
+            "data_epoch": active_epoch,
             "value": val,
             "quality": str(r.get("source_quality") or "UNKNOWN").upper(),
             "record_kind": "REPLICATED_RECORDED" if skind.endswith("_recorded") else "REPLICATED_OPERATIONAL",
@@ -1101,9 +1162,12 @@ async def query_replica_history(
         }
         if interval is not None:
             pt.update(record_kind="AGGREGATE", quality=None, min=r["min"], max=r["max"],
-                      count=r["count"], last=r["last"])
+                      count=r["count"], first=r.get("first"), last=r["last"])
+            for key in ("first_ts", "last_ts"):
+                if r.get(key) is not None:
+                    pt[key] = iso_ms(r[key])
         if r.get("source_time") is not None:
-            pt["source_time"] = iso_ms(r["source_time"])
+            pt["source_time"] = sample_timestamp(r["source_time"])
         if r.get("quality_reason"):
             pt["quality_reason"] = str(r["quality_reason"])
         if r.get("is_null") is not None:
@@ -1121,50 +1185,39 @@ async def query_replica_history(
             "estimated_count": g.get("estimated_count"),
             "resolution": str(g["resolution"]),
         }
-        for g in gaps
+        for g in gaps or []
     ]
 
-    rep_from = (cap_row or {}).get("replicated_from") or (cap_row or {}).get("coverage_start")
-    rep_to = (cap_row or {}).get("replicated_to") or (cap_row or {}).get("coverage_end")
-    ret_from = (cap_row or {}).get("edge_retained_from")
-
+    # Capabilities combine modes and epochs. Even the extrema of the right
+    # stream do not prove every required event between them arrived. Keep
+    # the wire enum stable and distinguish uncertainty from observed gaps.
     notes: list[str] = []
+    coverage = "PARTIAL" if points or gap_items or active_backfills or truncated else "UNAVAILABLE"
     if eff_mode != "FULL_HISTORY" and not points:
-        coverage = "UNAVAILABLE"
-        notes.append("Edge replication mode is LATEST; historical series is not replicated to Center.")
-    elif gap_items:
-        coverage = "PARTIAL"
-        notes.append(f"{len(gap_items)} replication gap range(s) intersect this window; values are not interpolated.")
-    elif active_backfills:
-        coverage = "PARTIAL"
-        notes.append("Historical backfill is still in progress for this time window.")
-    elif truncated:
-        coverage = "PARTIAL"
-        notes.append(f"Result truncated at max_points={max_points}; query a narrower window.")
-    elif rep_from is None or rep_to is None:
-        coverage = "PARTIAL" if points else "UNAVAILABLE"
-        notes.append("Confirmed replicated coverage range is not yet established.")
-    else:
-        eff_start = max(start_dt, ret_from) if ret_from is not None else start_dt
-        # Tolerance of 2s at window boundaries
-        covers_start = rep_from <= eff_start + timedelta(seconds=2)
-        covers_end = rep_to >= end_dt - timedelta(seconds=2)
-        if not (covers_start and covers_end):
-            coverage = "PARTIAL"
-            notes.append(
-                f"Confirmed replicated range ({iso_ms(rep_from)} .. {iso_ms(rep_to)}) does not cover full requested window."
-            )
-        else:
-            coverage = "COMPLETE"
+        notes.append("Edge replication mode is LATEST. Historical series are not currently replicated to Center.")
+    if gaps is None or active_backfills is None:
+        notes.append("Replication gap or backfill evidence could not be read. Coverage is unverified.")
+    if gap_items:
+        notes.append(f"{len(gap_items)} replication gap range(s) overlap this window. Values are not interpolated.")
+    if active_backfills:
+        notes.append("Historical backfill is still in progress for this source and time window.")
+    if truncated:
+        notes.append(f"Result truncated at max_points={max_points}. Query a narrower window.")
+    if not gap_items and not truncated and (points or eff_mode == "FULL_HISTORY"):
+        notes.append("Coverage UNKNOWN. Continuous coverage for this stream and epoch is unverified. "
+                     "This does not establish data loss.")
 
     return {
         "status": "OK" if points else "NO_DATA",
         "points": points,
         "times": times,
         "total": sum(p["count"] for p in points) if interval is not None else len(points),
+        "scanned": len(rows),
         "downsampled": interval is not None,
         "bucket_ms": interval,
         "truncated": truncated,
+        "next_cursor": next_cursor,
+        "data_epoch": active_epoch,
         "fidelity": prov.get("fidelity") or ("operational_full" if eff_mode == "FULL_HISTORY" else "latest_only"),
         "coverage": coverage,
         "gap_ranges": gap_items,

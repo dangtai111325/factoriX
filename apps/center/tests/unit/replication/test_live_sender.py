@@ -1163,6 +1163,59 @@ async def test_session_snapshot_negotiation_pending_ack_and_manifest() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("offered", "accepted"), [
+    (("live-v1",), ("live-v1",)),
+    (("live-v1", "future-v2"), ("live-v1",)),
+    (("live-v1",), ("live-v1", "future-v2")),
+    (("live-v1", "future-v2"), ("live-v1", "future-v2")),
+])
+async def test_mutual_live_v1_keeps_v1_frames_and_starts_a_fresh_snapshot(offered, accepted):
+    ctx = _context()
+    stop = asyncio.Event()
+    applied = []
+
+    async def on_snapshot(_context, ack):
+        applied.append(ack.session)
+        stop.set()
+
+    sender = LS.EdgeLiveSender(_callbacks(ctx, on_snapshot_applied=on_snapshot),
+                               config=_config(capabilities=offered), stop_event=stop)
+    for session in ("one", "two"):
+        stop.clear()
+        center = ScriptedCenter(session=session, accept_capabilities=accepted if session == "one" else ("live-v1",))
+        await asyncio.wait_for(sender.run_session(center.ws, ctx), timeout=2)
+        assert [type(frame) for frame in center.frames] == [Hello, SnapshotBegin, SnapshotChunk, SnapshotEnd]
+        assert center.frames[0].capabilities == offered
+        assert all(frame.version == 1 for frame in center.frames)
+    assert applied == ["one", "two"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["LIVE_HELLO_REQUIRED", "UNSUPPORTED_PROTOCOL_VERSION", "UNKNOWN_FIELD", "POLICY_CHANGED"])
+async def test_handshake_rejection_is_not_an_ack_or_a_successful_session(reason):
+    ctx = _context()
+    sender = LS.EdgeLiveSender(_callbacks(ctx), config=_config())
+    socket = FakeWS()
+    socket.incoming.put_nowait(encode_live_message(ResyncRequired(SESSION, reason, {"action": "snapshot"})))
+    with pytest.raises(LS.LiveSenderError) as exc:
+        await asyncio.wait_for(sender.run_session(socket, ctx), timeout=2)
+    assert exc.value.code == ("REMOTE_RESYNC" if reason == "POLICY_CHANGED" else "INCOMPATIBLE_CAPABILITIES")
+    assert sender.stats.successful_handshakes == sender.stats.snapshots_sent == sender.stats.frames_applied == 0
+    assert len(socket.sent) == 1 and isinstance(decode_live_message(socket.sent[0]), Hello)
+
+
+@pytest.mark.asyncio
+async def test_accept_cannot_enable_live_v1_without_a_matching_offer():
+    ctx = _context()
+    sender = LS.EdgeLiveSender(_callbacks(ctx), config=_config(capabilities=("future-v2",)))
+    center = ScriptedCenter()
+    with pytest.raises(LS.LiveSenderError) as exc:
+        await asyncio.wait_for(sender.run_session(center.ws, ctx), timeout=2)
+    assert exc.value.code == "INCOMPATIBLE_CAPABILITIES"
+    assert len(center.frames) == 1 and sender.stats.snapshots_sent == 0
+
+
+@pytest.mark.asyncio
 async def test_session_rejects_mismatched_snapshot_ack_and_capabilities() -> None:
     ctx = _context()
     stop = asyncio.Event()

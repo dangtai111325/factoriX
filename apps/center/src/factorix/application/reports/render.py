@@ -141,7 +141,10 @@ def _lines(value, width: float, size: float) -> list[str]:
 
 
 def _format(value, decimals: int) -> str:
-    if type(value) in (float, int):
+    if type(value) is int:
+        # Fixed-point formatting of an int converts through binary64.
+        return str(value) + ("." + "0" * decimals if decimals else "")
+    if type(value) is float:
         return f"{value:.{decimals}f}"
     return _text(value)
 

@@ -6,8 +6,8 @@ import type { EdgeMirrorTabsResponse } from '../src/features/edge/types';
 const catalog = {
   origin_installation_id: 'east', models: [],
   resources: [
-    { name: 'Plant 1', code: 'P1', center_id: 'root', origin_id: 'orig1', status: 'ACTIVE' },
-    { name: 'Mill', code: 'RM-201', center_id: 'machine', mapped_parent_id: 'root', origin_id: 'orig2', status: 'ACTIVE' },
+    { name: 'Operations', code: 'OPS', center_id: 'root', origin_id: 'orig1', status: 'ACTIVE' },
+    { name: 'Unit', code: 'UNIT-MAIN', center_id: 'machine', mapped_parent_id: 'root', origin_id: 'orig2', status: 'ACTIVE' },
   ],
   signals: [
     { key: 'power', mapped_resource_id: 'machine', origin_id: 'source', center_id: 'mirror', unit: 'kW', history_capable: true, status: 'ACTIVE' },
@@ -18,8 +18,8 @@ const catalog = {
 test('reject stale origin and show complete paths using mapped IDs but submit only source IDs', () => {
   assert.throws(() => mirrorOptions(catalog, 'west'));
   const options = mirrorOptions(catalog, 'east');
-  assert.deepEqual(options.signal, [{ id: 'source', canHistory: true, label: 'Plant 1 (P1) / Mill (RM-201) / power · kW' }]);
-  assert.ok(sourceMatches(options.signal[0], 'rm-201 POWER'));
+  assert.deepEqual(options.signal, [{ id: 'source', canHistory: true, label: 'Operations (OPS) / Unit (UNIT-MAIN) / power · kW' }]);
+  assert.ok(sourceMatches(options.signal[0], 'unit-main POWER'));
   assert.ok(sourceMatches(options.signal[0], 'source'));
   assert.ok(!sourceMatches(options.signal[0], 'mirror'));
 });

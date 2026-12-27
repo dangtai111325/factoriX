@@ -388,6 +388,9 @@ WORKERS=()
 watch_role_and_supervise &
 WORKERS+=($!)
 
+# Both listeners use one private, container-local probe snapshot. Nothing persists to /data.
+FACTORIX_PROBE_DIR=$(mktemp -d /dev/shm/factorix-probes.XXXXXXXX 2>/dev/null || mktemp -d)
+export FACTORIX_PROBE_DIR
 FACTORIX_RUN_BACKGROUND_WORKERS=true python /opt/factorix/infrastructure/docker/serve.py --port 8080 &
 APP_PID=$!
 
@@ -408,6 +411,8 @@ stop() {
   if [ "$#" -gt 0 ]; then
     terminate_and_wait "$@" || rc=$?
   fi
+  rm -f -- "$FACTORIX_PROBE_DIR/broker.json" "$FACTORIX_PROBE_DIR/broker.tmp" || true
+  rmdir -- "$FACTORIX_PROBE_DIR" 2>/dev/null || true
   if [ "$USE_EXTERNAL_PG" = false ]; then
     su postgres -c "$PG_BIN/pg_ctl -D $PGDATA -m fast -w stop" || {
       child_rc=$?
@@ -425,11 +430,23 @@ on_signal() {
 }
 trap on_signal TERM INT
 app_rc=0
-wait "$APP_PID" || app_rc=$?
+# Neither API listener can leave its sibling serving a half-working appliance.
+exited_pid=""
+wait -n -p exited_pid "$APP_PID" "$HTTPS_PID" || app_rc=$?
 trap '' TERM INT
+other_pid=$HTTPS_PID
+listener=HTTP
+if [ "${exited_pid:-}" = "$HTTPS_PID" ]; then
+  listener=HTTPS
+  other_pid=$APP_PID
+fi
+echo "$listener listener exited unexpectedly (rc=$app_rc). Stopping remaining processes." >&2
 cleanup_rc=0
-stop "$HTTPS_PID" "${WORKERS[@]}" || cleanup_rc=$?
+stop "$other_pid" "${WORKERS[@]}" || cleanup_rc=$?
 if [ "$app_rc" -ne 0 ]; then
   exit "$app_rc"
 fi
-exit "$cleanup_rc"
+if [ "$cleanup_rc" -ne 0 ]; then
+  exit "$cleanup_rc"
+fi
+exit 1

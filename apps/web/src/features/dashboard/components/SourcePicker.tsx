@@ -14,8 +14,9 @@ import { buildResourceTree, resourceTypeGlyph, type ResourceTreeNode } from '../
 import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, visibleEdgeBranch, EdgeBranchBadge, type EdgeBranchPresentation } from '../../../components/tree/edgeBranchPresentation';
 import { useInstallation } from '../../installation';
 import { useApp } from '../../../store/AppContext';
-import { subscribeSignals, type LatestMsg } from '../../../lib/liveStream';
-import { batchCandidates, matchesSource, normalizeSearch, sourcePath, type Usage } from '../sourceSearch';
+import { Dialog } from '../../../pages/13_DataModels/ui';
+import { subscribeSignals, useStreamStatus, type LatestMsg } from '../../../lib/liveStream';
+import { batchCandidates, dashboardSelection, matchesSource, normalizeSearch, sourcePath, type Usage } from '../sourceSearch';
 import { qualityDot } from '../../../pages/historian/SeriesPicker';
 import { SearchInput, Segmented } from '../../../pages/historian/hsUi';
 import { getModelLatest } from '../api';
@@ -189,11 +190,12 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
     });
 
   const candidate = selectedToken ? byToken.get(selectedToken) : undefined;
-  const selected = candidate && kindAccepted(itemKind(candidate), acceptKinds) ? candidate : null;
+  const compatible = candidate && !error && kindAccepted(itemKind(candidate), acceptKinds)
+    && (kind === 'all' || kind === itemKind(candidate));
 
   const leaf = (it: SourceItem, depth: number, fieldMode?: 'mapping' | 'calculated' | null, branch?: EdgeBranchPresentation) => {
     const itemKind = itemKind_(it);
-    const ok = kindAccepted(itemKind, acceptKinds);
+    const ok = !error && kindAccepted(itemKind, acceptKinds);
     const on = it.token === selectedToken;
     const dot = qualityDot(it.quality, it.freshness);
     const used = usedTokens?.has(it.token);
@@ -212,7 +214,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
         aria-disabled={!ok}
         aria-label={branch ? `${name}, origin Edge: ${branch.label}` : undefined}
         title={`${ok ? `${it.label}${sub ? ` · ${sub}` : ''} · ${dot.title}${badgeTitle}` : `Not accepted by this widget (${itemKind} value).`}${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
-        onClick={() => onSelect(on ? null : it)}
+        onClick={() => ok && onSelect(on ? null : it)}
         onDoubleClick={() => ok && onPick?.(it)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && ok && onPick) {
@@ -316,11 +318,17 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
           [m.display_name, m.description, f.label, f.field_path].join(' '))) continue;
         fields.push(item);
       }
-      if (!fields.length && words.length) continue;
+      if (!fields.length && (words.length || kind !== 'all')) continue;
       out.push({ model: m, fields });
     }
     return out.sort((a, b) => a.model.display_name.localeCompare(b.model.display_name, undefined, { numeric: true, sensitivity: 'base' }));
   }, [models, byToken, words.join(' '), kind, resourceById, usage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const selected = compatible && (tab === 'model'
+    ? modelList.some(({ fields }) => fields.some(f => f.token === candidate.token))
+    : candidate.kind === 'signal' && (!words.length || matchesSource(candidate,
+      candidate.resource_id ? resourceById.get(candidate.resource_id) : undefined, words, usage)))
+    ? candidate : null;
 
   const modeOf = (token: string): 'mapping' | 'calculated' | null => {
     for (const m of models) {
@@ -391,19 +399,30 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <button type="button" className="text-xs underline" onClick={()=>setSourceBrowser(!sourceBrowser)}>Browse source catalog</button>
-        {sourceBrowser && <SharedSourcePicker max={batch?.remaining || 1} onChoose={chosen=>{
-          const available=new Map(items.map(item=>[item.token,item]));
-          const resolved=chosen.map(source=>{
-            const token=source.kind==='signal'?source.point_id:'mod:'+source.model_id+':'+source.field_path;
-            const item=available.get(token);
-            if(!item || !kindAccepted(itemKind(item),acceptKinds) || usedTokens?.has(token))
-              throw new Error('Choose an unused source compatible with this widget binding.');
-            return item;
-          });
-          if(batch && resolved.length>1)batch.add(resolved);else onSelect(resolved[0]);
-          setSourceBrowser(false);
-        }}/>}
+        <button type="button" className="text-xs underline disabled:opacity-50" disabled={!catalog || !!error}
+          onClick={() => setSourceBrowser(true)}>Browse source catalog</button>
+        {sourceBrowser && <Dialog open title="Browse source catalog" width="lg" onClose={() => setSourceBrowser(false)}
+          subtitle={batch && batch.remaining > 1
+            ? 'One source opens a preview. Multiple sources are added to the panel together.'
+            : 'Choose one source to preview its value and availability.'}>
+          <SharedSourcePicker max={batch?.remaining || 1} onChoose={chosen => {
+            if (error || !catalog) throw new Error('Reload the Dashboard catalog before adding sources.');
+            const resolved = dashboardSelection(chosen, byToken, item => kindAccepted(itemKind(item), acceptKinds), usedTokens);
+            if (batch && resolved.length > 1) {
+              if (resolved.length > batch.remaining) throw new Error('Selection exceeds the available source slots.');
+              batch.add(resolved);
+            } else {
+              const picked = resolved[0];
+              const target = picked.kind === 'model_field' ? 'model' : 'signal';
+              setTab(target);
+              setKind('all');
+              setQueries(prev => ({ ...prev, [target]: '' }));
+              if (picked.model_id) setOpenModels(prev => new Set([...prev, picked.model_id!]));
+              onSelect(picked);
+            }
+            setSourceBrowser(false);
+          }} />
+        </Dialog>}
         <SearchInput
           value={query}
           onChange={(value) => setQueries((previous) => ({ ...previous, [tab]: value }))}
@@ -429,9 +448,10 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
           if (!query && ready) positions.current[tab] = event.currentTarget.scrollTop;
         }}
         className={`flex-1 min-h-0 overflow-y-auto p-1.5 ${compact ? 'max-h-[320px]' : ''}`} role="listbox" aria-label="Sources">
-        {error && !catalog ? (
+        {error ? (
           <div className="p-3 text-[12px] text-red-700">
-            Could not load the sources.{' '}
+            {catalog ? 'Catalog refresh failed. Your draft is intact. Reconnect before choosing more sources.' :
+              'Could not load the sources. Check your connection.'}{' '}
             <button type="button" className="underline font-semibold" onClick={reload}>
               Retry
             </button>
@@ -499,7 +519,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
           </>
         )}
       </div>
-      {selected && <SourcePreview item={selected} resources={resources} actions={actions} usage={usage?.get(selected.token)} />}
+      {selected && <SourcePreview key={selected.token} item={selected} resources={resources} actions={actions} usage={usage?.get(selected.token)} />}
     </div>
   );
 };
@@ -508,6 +528,12 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
 const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; usage?: string[]; actions?: (item: SourceItem) => React.ReactNode }> = ({ item, resources, actions, usage }) => {
   const [live, setLive] = useState<{ value: unknown; has: boolean; quality: string | null; freshness: string | null; at: number | null } | null>(null);
   const [now, setNow] = useState(Date.now());
+  const stream = useStreamStatus();
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (stream !== 'open' && item.kind === 'signal') setLive(null);
+  }, [stream, item.kind]);
   const mirror = Boolean(item.read_only || item.provenance);
   const origin = item.origin_label || item.provenance?.origin_label || null;
   const link = item.link_status || item.provenance?.link_status || null;
@@ -518,6 +544,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
   }, []);
   useEffect(() => {
     setLive(null);
+    setFailed(false);
     // Mirrored Edge sources are read-only snapshots mirrored by replication; never imply a live push
     // from the Edge — show the last synchronized catalog value and its timestamp until refreshed.
     if (mirror) return;
@@ -528,33 +555,39 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
         setLive({ value: msg.value, has: msg.value !== null && msg.value !== undefined, quality: msg.quality ?? null, freshness: msg.freshness ?? null, at: Number.isFinite(at) ? at : null });
       });
     }
+    const ctrl = new AbortController();
     if (item.model_id && item.field_path) {
-      getModelLatest(item.model_id)
+      getModelLatest(item.model_id, ctrl.signal)
         .then((res) => {
           if (!alive) return;
           let body: unknown = null;
           try {
             body = res.body ? JSON.parse(res.body) : null;
           } catch {
-            body = null;
+            setFailed(true);
+            return;
           }
           const f = extractField(body, item.field_path!);
           const fq = res.fields?.find((x) => x.path === item.field_path)?.quality ?? null;
           const at = res.sampled_at ? Date.parse(res.sampled_at) : NaN;
           setLive({ value: f.value, has: f.found, quality: fq ? fq.toUpperCase() : null, freshness: null, at: Number.isFinite(at) ? at : null });
         })
-        .catch(() => undefined);
+        .catch(() => { if (alive) setFailed(true); });
     }
     return () => {
       alive = false;
+      ctrl.abort();
     };
-  }, [item.token, item.kind, item.model_id, item.field_path, mirror]);
+  }, [item, mirror, retry]);
 
   const res = item.resource_id ? resources.find((r) => r.id === item.resource_id) : undefined;
-  const value = live ? live.value : item.last_value;
-  const has = live ? live.has : item.has_last_value;
-  const at = live?.at ?? (item.last_at ? Date.parse(item.last_at) : null);
-  const dot = qualityDot(live?.quality ?? item.quality, live?.freshness ?? item.freshness);
+  const model = item.kind === 'model_field' && !mirror;
+  const snapshot = !live && !model;
+  const value = live ? live.value : snapshot ? item.last_value : null;
+  const has = live ? live.has : snapshot && item.has_last_value;
+  const at = live ? live.at : snapshot && item.last_at ? Date.parse(item.last_at) : null;
+  const dot = live && !model ? qualityDot(live.quality, live.freshness)
+    : { cls: 'bg-slate-400', title: 'Snapshot · ' + (live?.quality ?? item.quality ?? 'unknown quality') };
   const caps = item.capabilities;
   return (
     <div className="border-t border-[#E3EAF3] p-2.5 bg-[#F9FAFD] space-y-1.5" aria-live="polite">
@@ -585,14 +618,25 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; u
           {effectiveMode ? ` · replication ${effectiveMode}` : ''}. This preview shows the last synchronized value when the catalog loaded.
         </p>
       )}
+      {!mirror && !model && snapshot && (
+        <p role="status" className="text-[11px] text-amber-800">
+          {stream === 'open' ? 'Catalog snapshot · awaiting a live update' : 'Live stream disconnected · last catalog snapshot'}
+        </p>
+      )}
+      {failed ? <p role="alert" className="text-xs text-amber-800">Model preview unavailable.{' '}
+        <button type="button" className="font-semibold underline" onClick={() => setRetry(n => n + 1)}>Retry</button>
+      </p> : model && !live ? <p role="status" className="text-xs text-slate-600">Loading the latest model sample…</p> : (
       <div className="flex items-center gap-2 text-[12px]">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
         <span className="tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
         <span className="text-[10px] text-[#94A3B8] ml-auto whitespace-nowrap">
           {dot.title}
-          {at ? ` · ${mirror ? 'synced' : 'updated'} ${formatAge(at, now)}` : ''}
+          {at != null && Number.isFinite(at) ? ` · ${mirror ? 'synced' : 'updated'} ${formatAge(at, now)}` : ''}
         </span>
-      </div>
+      </div>)}
+      {model && live && <p className="text-[11px] text-slate-600">Model snapshot ·{' '}
+        <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>Refresh</button>
+      </p>}
       {caps && caps.notes.length > 0 && <p className="text-[10px] text-[#657794] leading-snug">{caps.notes.join(' ')}</p>}
       {res && <p className="truncate text-[10px] text-[#465977]" title={sourcePath(res)}>{sourcePath(res)}</p>}
       {usage?.length ? (

@@ -7,9 +7,10 @@ import { useSubmit } from '../../../lib/useSubmit';
 import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { formatValue } from '../../../lib/format';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
-import { createModel, errorText, getModel, isDuplicateName, isVersionConflict, setRunning, specErrorsOf, updateModel } from '../api';
+import { createModel, errorText, getModel, isDuplicateName, isVersionConflict, specErrorsOf, updateModel } from '../api';
 import { useCatalog, usePreviewLoop, useValidation } from '../hooks';
 import { nodeAt, nodeText, tryParse } from '../json';
+import { outputSchema } from '../previewOutput';
 import {
   allFields,
   bodyMachines,
@@ -62,6 +63,7 @@ import { BodyTable, DropPlace, LiveCell, RowActions } from './BodyTable';
 import { MapAllDialog, PasteJsonDialog } from './BuilderDialogs';
 import { DataTree } from './DataTree';
 import { PreviewPane } from './PreviewPane';
+import { needsReview } from './PreviewFields';
 import { RuleDraft, RuleEditorDialog, RuleText } from './RuleEditor';
 import { StrictModelSection, useStrictModelControls } from './StrictModelSection';
 import { syncStrictOutputFields } from './strictModel';
@@ -70,6 +72,7 @@ interface Props {
   /** Model id, or null to create. */
   modelId: string | null;
   allowReplicaSummary: boolean;
+  canOperate: boolean;
   models: ModelListItem[];
   onCancel: () => void;
   onSaved: (id: string, message: string) => void;
@@ -172,7 +175,7 @@ const PaneResizer: React.FC<{ width: number; min: number; max: number; onChange:
   );
 };
 
-export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSummary, onCancel, onSaved }) => {
+export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSummary, canOperate, onCancel, onSaved }) => {
   const isEdit = Boolean(modelId);
   const catalog = useCatalog();
   const index = catalog.index;
@@ -315,19 +318,25 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     const res = preview.result;
     if (!res) return out;
     const byNode = new Map(res.fields.filter((f) => f.nodeId).map((f) => [f.nodeId!, f]));
-    const parsed = tryParse(res.body);
+    const parsed = byNode.size < fieldCount ? tryParse(res.body) : null;
     flatten(root).forEach((row) => {
       if (isContainer(row.node)) return;
       const f = byNode.get(row.node.uid);
-      if (f) out.set(row.node.uid, { text: displayValue(f.value), error: f.error, quality: f.quality, qualityReason: f.qualityReason ?? null });
+      if (f) out.set(row.node.uid, { text: f.literal ?? displayValue(f.value), error: f.error || f.typeIssue || null, quality: f.quality, qualityReason: f.qualityReason ?? null });
       else if (parsed) {
         const node = nodeAt(parsed, row.segments);
         if (node) out.set(row.node.uid, { text: nodeText(node), error: null });
       }
     });
     return out;
-  }, [preview.result, root]);
+  }, [preview.result, root, fieldCount]);
 
+  const schema = useMemo(
+    () => apiSpec.strict ? undefined : specBlocking ? null : outputSchema(apiSpec),
+    [apiSpec, specBlocking],
+  );
+  const flagged = preview.result?.fields.filter(needsReview).length ?? 0;
+  const canStart = canOperate && (!isEdit || detail?.state === 'PAUSED');
   const usedSignalIds = useMemo(() => new Set(bodySignalIds(root, index)), [root, index]);
   const machines = useMemo(() => bodyMachines(root, index), [root, index]);
   const ruleCount = fields.filter((f) => f.mode === 'calculated').length;
@@ -364,7 +373,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     setNotice(note ? { text: note, undo: true } : null);
   };
 
-  // ------------------------------------------------------------ strict two-Edge controls
+  // ------------------------------------------------------------ strict multi-Edge controls
   const handleStrictSpecChange = (next: StrictSpec | undefined, previous: StrictSpec | undefined) => {
     setStrict(next);
     if (next) {
@@ -386,7 +395,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     strictControls.validation.pending && strictControls.validation.issues.length === 0
       ? 'Strict mode is still verifying confirmed Edge origins and mirrored signals.'
       : `${strictControls.validation.issues.length || 1} strict issue${strictControls.validation.issues.length === 1 ? '' : 's'}: ${
-          strictControls.validation.issues[0]?.message || 'Complete the strict two-Edge configuration.'
+          strictControls.validation.issues[0]?.message || 'Complete the strict multi-Edge configuration.'
         }`;
   const toggleStrict = (enabled: boolean) => {
     if (enabled) {
@@ -620,24 +629,20 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     }, SAVE_TIMEOUT_MS);
     const payload = { name: trimmedName, description: description.trim(), sample_ms: sampleMs, spec: apiSpec };
     try {
-      let id = modelId;
-      let wasPaused = detail?.state === 'PAUSED';
-      if (isEdit && modelId && detail) {
-        const updated = await updateModel(modelId, detail.version, payload, ctrl.signal);
-        wasPaused = updated.state === 'PAUSED';
-      } else {
-        const created = await createModel({ ...payload, state: run ? 'RUNNING' : 'PAUSED' }, ctrl.signal);
-        id = created.id;
-        wasPaused = created.state === 'PAUSED';
-      }
-      if (run && id && wasPaused) await setRunning(id, true);
+      const saved = isEdit && modelId && detail
+        ? await updateModel(modelId, detail.version, {
+          ...payload, ...(run && detail.state === 'PAUSED' ? { resume_on_save: true } : {}),
+        }, ctrl.signal)
+        : await createModel({ ...payload, state: run ? 'RUNNING' : 'PAUSED' }, ctrl.signal);
+      if (!saved.id) throw new Error('Missing saved model identifier. Check the catalog before retrying.');
       guard.allowNext();
       setBaseline(fingerprint);
       notifyCatalogChanged('data_models');
-      onSaved(id!, isEdit ? `Saved “${trimmedName}”.${run ? ' It is running.' : ''}` : `Created “${trimmedName}”${run ? ' and started sampling' : ''}.`);
+      onSaved(saved.id, `${isEdit ? 'Saved' : 'Created'} “${trimmedName}”. ${saved.state === 'RUNNING'
+        ? 'Sampling is enabled.' : run ? 'The model remains paused. Check its settings before resuming.' : 'The model is paused.'}`);
     } catch (err) {
       if (timedOut) {
-        setSaveError('FactoriX did not answer in time. Your changes are kept on this page — retry in a moment.');
+        setSaveError('The server did not confirm the save in time. Check the model list in another tab before retrying. This draft is still here.');
         return;
       }
       if (isDuplicateName(err)) {
@@ -667,9 +672,23 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   });
 
   const requestCancel = () => {
+    if (save.pending || saving) return;
     if (dirty) setConfirmLeave(true);
     else onCancel();
   };
+
+  useEffect(() => {
+    if (step !== 3 || dialogOpen || guard.pending || saving || save.pending) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      event.preventDefault();
+      if (dirty) setConfirmLeave(true);
+      else onCancel();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [step, dialogOpen, guard.pending, saving, save.pending, dirty, onCancel]);
 
   const goStep = (n: number) => {
     setTouched(true);
@@ -693,10 +712,18 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
 
   const unattached = issuesByUid.get(root.uid) || [];
   const jumpTo = (path: string, nodeId?: string) => {
-    const row = flatten(root).find((r) => r.node.uid === nodeId || r.pointer === path);
+    const rows = flatten(root);
+    const row = rows.find(r => r.node.uid === nodeId) ?? rows.find(r => r.pointer === path);
     if (!row) return;
+    setCollapsed(previous => {
+      const next = new Set(previous);
+      rows.forEach(parent => {
+        if (row.pointer.startsWith(parent.pointer + '/')) next.delete(parent.node.uid);
+      });
+      return next;
+    });
     setSelected(row.node.uid);
-    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${row.node.uid}"]`)?.focus());
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.node.uid)}"]`)?.focus());
   };
 
   if (loadState === 'loading') {
@@ -779,7 +806,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             <span className="sr-only">, step {step} of 3: {STEPS[step - 1]}</span>
           </h1>
           <div className="flex items-center gap-2 text-[12px] text-[#657794]">
-            <StateChip state={detail ? detail.state : 'NEW'} />
+            {(detail || !dirty) && <StateChip state={detail ? detail.state : 'NEW'} />}
             {dirty && <span className="text-amber-700 font-semibold">Unsaved changes</span>}
           </div>
         </div>
@@ -902,7 +929,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               </p>
             ) : strictSamplingLocked ? (
               <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
-                Strict two-Edge models sample every second, including unchanged data.
+                Strict multi-Edge models sample every second, including unchanged data.
               </p>
             ) : (
               <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
@@ -1004,6 +1031,8 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                   </div>
                 )}
                 <PreviewPane
+                  index={index}
+                  schema={schema}
                   result={preview.result}
                   error={preview.error}
                   running={preview.running}
@@ -1101,17 +1130,33 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             {ruleCount > 0 && (
               <div>
                 <h3 className="text-[12px] font-bold text-[#111B37] mb-1.5">Rules</h3>
+                <p className="mb-2 text-xs text-[#334568]">Each formula calculates the output field on its left. Compare its result with the source readings. A missing input can produce a null value unless the rule supplies a fallback.</p>
                 <ul className="space-y-1 max-h-56 overflow-y-auto">
                   {flatten(root)
                     .filter((r) => !isContainer(r.node) && r.node.mode === 'calculated')
                     .map((r) => (
                       <li key={r.node.uid} className="text-[11px] flex gap-1.5 items-start">
                         <span className="font-mono font-semibold text-[#111B37] shrink-0">{r.path} =</span>
-                        <RuleText text={(r.node as FieldNode).exprText} index={index} />
+                        <span className="min-w-0 break-words">
+                          <RuleText text={(r.node as FieldNode).exprText} index={index} />
+                          {values.has(r.node.uid) && <span className="block pt-1 text-[#334568]">
+                            Preview · {values.get(r.node.uid)?.error || values.get(r.node.uid)?.text}
+                          </span>}
+                        </span>
                       </li>
                     ))}
                 </ul>
               </div>
+            )}
+            {validation.error && <Banner tone="warning">Validation could not finish. The server will check the model again on save.</Banner>}
+            {flagged > 0 && (
+              <Banner tone="warning" action={<Button size="sm" variant="outline" onClick={() => setStep(2)}>Review inputs</Button>}>
+                {flagged} field(s) have a missing or unreliable reading. Check source quality and units before using these values.
+                {(!isEdit || detail?.state === 'PAUSED') && ' Save paused while you check them.'}
+              </Banner>
+            )}
+            {isEdit && detail?.state === 'RUNNING' && (
+              <p className="text-xs text-[#334568]">This model is running. Saving changes the next evaluations. Check dependent dashboards and integrations first.</p>
             )}
             {(specBlocking > 0 || blockingCount > 0) && (
               <Banner tone="error" action={<Button size="sm" variant="outline" onClick={() => setStep(2)}>Fix in Body</Button>}>
@@ -1127,27 +1172,31 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               <Button variant="outline" size="sm" onClick={() => setStep(2)}>
                 <ArrowLeft className="w-3.5 h-3.5" /> Body
               </Button>
-              <div className="flex gap-2">
-                {isEdit && (
-                  <Button variant="outline" size="sm" icon={<Save className="w-3.5 h-3.5" />} disabled={save.pending || specBlocking > 0 || strictBlocking} onClick={() => void save.run(false)}>
-                    {save.pending ? 'Saving…' : detail?.state === 'PAUSED' ? 'Save (keep paused)' : 'Save'}
-                  </Button>
-                )}
-                <Button
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="ghost" size="sm" disabled={save.pending || saving} onClick={requestCancel}>
+                  Cancel
+                </Button>
+                <span className="text-xs text-fx-muted">Run every {sampleLabel(sampleMs)}</span>
+                <Button variant="outline" size="sm" icon={<Save className="w-3.5 h-3.5" />} disabled={save.pending || validation.pending || specBlocking > 0 || strictBlocking || fieldCount === 0} onClick={() => void save.run(false)}>
+                  {save.pending ? 'Saving…' : !isEdit ? 'Save paused' : detail?.state === 'PAUSED' ? 'Save (keep paused)' : 'Save changes'}
+                </Button>
+                {canStart && <Button
                   variant="primary"
                   size="sm"
                   icon={<Rocket className="w-3.5 h-3.5" />}
-                  disabled={save.pending || specBlocking > 0 || strictBlocking || fieldCount === 0}
+                  disabled={save.pending || validation.pending || specBlocking > 0 || strictBlocking || fieldCount === 0}
                   aria-busy={save.pending}
                   onClick={() => void save.run(true)}
                 >
                   {save.pending ? 'Saving…' : 'Save & run'}
-                </Button>
+                </Button>}
               </div>
             </div>
           </section>
           <section aria-label="Final body" className="bg-white border border-[#CBD5E1] rounded-xl p-5 flex flex-col min-h-[420px]">
             <PreviewPane
+              index={index}
+              schema={schema}
               result={preview.result}
               error={preview.error}
               running={preview.running}
