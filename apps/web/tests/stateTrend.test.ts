@@ -17,7 +17,7 @@ function page(points: HistorianSeriesPoint[], limit: number, epoch = 2): Histori
       total: points.length, good_pct: 100, gap_threshold_ms: 3000 },
   };
 }
-const timeline = (r: HistorianSeriesResult) => stateTimeline(normalizeSeries(r, '#123', 'Valve'), 6 * hour * 1000);
+const timeline = (r: HistorianSeriesResult) => stateTimeline(normalizeSeries(r, '#123', 'Valve'), 0, 6 * hour * 1000);
 
 test('a six-hour constant signal becomes one run and refresh reuses the verified overlapping prefix', async () => {
   const all = Array.from({ length: 6 * hour }, (_, i) => make(i));
@@ -33,6 +33,8 @@ test('a six-hour constant signal becomes one run and refresh reuses the verified
   const trend = timeline(row);
   assert.equal(trend.points.length, 1);
   assert.equal(trend.stateWindow?.changes, 0);
+  assert.equal(trend.stateWindow?.initial, 'LOW');
+  assert.equal(trend.stateWindow?.coveragePct, 100);
   assert.equal(trend.stateWindow?.durations.get('LOW'), 21_600_000);
   all.push(...Array.from({ length: 5 }, (_, i) => make(6 * hour + i)));
   const next = await extendStateHistory(page(all, 600), 5000, cache, get);
@@ -53,6 +55,7 @@ test('a one-second pulse survives compression and an interruption stays blank af
   assert.equal(valueAt(trend, 7205000, true), null);
   assert.deepEqual(findGaps(trend, 0, 21600000), [{ startMs: 7202000, endMs: 7320000 }]);
   assert.equal(trend.stateWindow?.missingMs, 118000);
+  assert.equal(trend.stateWindow?.coveragePct, 99.4);
   assert.equal(valueAt(trend, 7320001, true)?.raw, 'LOW');
 });
 
@@ -75,4 +78,27 @@ test('high-churn runs are explicitly partial instead of rendering an unbounded S
   assert.equal(trend.points.length, 2000);
   assert.equal(trend.truncated, true);
   assert.equal(trend.stateWindow?.measuredFrom, 2000000);
+});
+
+test('leading silence and invalid quality never count towards starting state, duration or changes', () => {
+  const readings = [make(1), { ...make(2, true), quality: 'BAD' }, { ...make(3), quality: null },
+    { ...make(4), value: null }, { ...make(5), quality: 'STALE' }, make(6, true), make(7)];
+  const row = normalizeSeries(page(readings, 7), '#123', 'Valve');
+  const s = stateTimeline(row, 0, 7000);
+  assert.equal(s.stateWindow?.initial, null);
+  assert.deepEqual(findGaps(s, 0, 7000), [{ startMs: 0, endMs: 1000 }]);
+  assert.equal(s.stateWindow?.missingMs, 1000);
+  assert.equal(s.stateWindow?.goodMs, 2000);
+  assert.equal(s.stateWindow?.coveragePct, 28.5);
+  assert.equal(s.stateWindow?.changes, 0);
+  assert.deepEqual([...s.stateWindow!.durations], [['LOW', 1000], ['HIGH', 1000]]);
+  assert.equal(stateTimeline(row, 2000, 7000).stateWindow?.initial, null);
+  assert.equal(stateTimeline(row, 1000, 7000).stateWindow?.initial, 'LOW');
+});
+
+test('false is a real starting state and a clipped start is never displayed as 100% coverage', () => {
+  const row = normalizeSeries(page([{ ...make(0), value: false }], 1), '#123', 'Input');
+  assert.equal(stateTimeline(row, 0, 3000).stateWindow?.initial, 'false');
+  assert.equal(stateTimeline(row, -1, 3000).stateWindow?.coveragePct, 99.9);
+  assert.equal(stateTimeline(row, -1, 3000).stateWindow?.initial, null);
 });

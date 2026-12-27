@@ -10,6 +10,9 @@ export type StateCache = { points: HistorianSeriesPoint[]; truncated: boolean; l
 export interface StateTimeline extends Series {
   stateWindow?: {
     changes: number;
+    initial: string | null;
+    goodMs: number;
+    coveragePct: number;
     measuredFrom: number;
     measuredUntil: number;
     missingMs: number;
@@ -71,43 +74,56 @@ export async function extendStateHistory(
 
 /** Retain every observed transition and quality change. Time beyond the server's hold
  * threshold is an explicit gap, never a continuation of the previous state. */
-export function stateTimeline(series: Series, endMs: number): StateTimeline {
-  if (!series.discrete || !series.points.length || series.downsampled || series.fidelity !== 'operational_full') return series;
+export function stateTimeline(series: Series, startMs: number, endMs: number): StateTimeline {
+  if (!series.discrete || series.changeOnly || !series.points.length || series.downsampled || series.fidelity !== 'operational_full') return series;
   const hold = series.serverStats?.gap_threshold_ms;
-  if (!hold || hold <= 0) return series;
+  if (!hold || !Number.isFinite(hold) || hold <= 0 || !(endMs > startMs)) return series;
   const runs: Pt[] = [];
   for (let i = 0; i < series.points.length; i++) {
     const point = series.points[i];
-    const until = Math.min(series.points[i + 1]?.t ?? endMs, point.t + hold);
-    if (until <= point.t) continue;
+    const from = Math.max(startMs, point.t);
+    const until = Math.min(series.points[i + 1]?.t ?? endMs, point.t + hold, endMs);
+    if (until <= from) continue;
     const prev = runs[runs.length - 1];
-    if (prev && prev.stateEndMs === point.t && prev.raw === point.raw && prev.q === point.q && prev.epoch === point.epoch) {
+    if (prev && prev.stateEndMs === from && prev.raw === point.raw && prev.q === point.q && prev.epoch === point.epoch) {
       prev.stateEndMs = until;
-    } else runs.push({ ...point, stateEndMs: until });
+    } else runs.push({ ...point, t: from, stateEndMs: until });
   }
   if (!runs.length) return series;
   const points = runs.slice(-MAX_RUNS);
   const durations = new Map<string, number>();
   const segments: QualitySeg[] = [];
-  let missingMs = 0;
+  const usable = (p: Pt) => p.q === 'GOOD' && p.raw != null;
+  const initial = points[0].t === startMs && usable(points[0]) ? String(points[0].raw) : null;
+  let goodMs = 0;
+  let missingMs = points[0].t - startMs;
   let changes = 0;
   const append = (start: number, end: number, q: QualitySeg['q']) => {
     const last = segments[segments.length - 1];
     if (last && last.q === q && last.endMs === start) last.endMs = end;
     else segments.push({ startMs: start, endMs: end, q });
   };
+  if (missingMs > 0) append(startMs, points[0].t, 'GAP');
   points.forEach((p, i) => {
     const until = p.stateEndMs!;
     const next = points[i + 1];
     const nextTime = next?.t ?? endMs;
-    const label = p.raw == null ? 'No value' : String(p.raw);
-    durations.set(label, (durations.get(label) ?? 0) + until - p.t);
+    if (usable(p)) {
+      const label = String(p.raw);
+      goodMs += until - p.t;
+      durations.set(label, (durations.get(label) ?? 0) + until - p.t);
+    }
     if (p.q) append(p.t, until, normQ(p.q));
     if (until < nextTime) {
       missingMs += nextTime - until;
       append(until, nextTime, 'GAP');
-    } else if (next && p.raw !== next.raw && p.epoch === next.epoch) changes++;
+    } else if (next && usable(p) && usable(next) && p.raw !== next.raw && p.epoch === next.epoch) changes++;
   });
   return { ...series, points, segments, truncated: series.truncated || runs.length > MAX_RUNS,
-    stateWindow: { changes, missingMs, durations, measuredFrom: points[0].t, measuredUntil: points[points.length - 1].stateEndMs! } };
+    stateWindow: {
+      initial, changes, missingMs, goodMs, durations,
+      // Never round a small interruption up to 100% coverage.
+      coveragePct: Math.floor(1000 * goodMs / (endMs - startMs)) / 10,
+      measuredFrom: points[0].t, measuredUntil: points[points.length - 1].stateEndMs!,
+    } };
 }

@@ -58,3 +58,21 @@ test('long fidelity notes are accessible per series without widening the chart',
   assert.equal(operatorNote('Recorded in db.table (col) according to its recording policy.'), 'recorded according to policy');
   assert.equal(operatorNote('Pressure low'), 'Pressure low');
 });
+
+test('history details and individual chart notes have independent native keyboard targets', () => {
+  const messages = historyNotice([{ ...active, data: snapshot }]);
+  const names = ['Flow', 'Pressure', 'Speed', 'Power'];
+  const html = render(<>
+    <DashboardHistoryNotice message={messages} />
+    {names.map(name => <Footnote key={name} theme={BUILTIN_TOKENS.factorix_light}
+      items={historyNotes({ ...snapshot, bucket_ms: null, points: [], notes: [] }, name)} height={FOOTNOTE_H} />)}
+  </>);
+  const targets = html.match(/<button [^>]*aria-haspopup="dialog"[^>]*>/g) || [];
+  assert.equal(targets.length, 5);
+  for (const target of targets) {
+    assert.match(target, /type="button"/);
+    assert.doesNotMatch(target, /tabindex="-1"|disabled/i);
+  }
+  assert.match(targets[0], /History details/);
+  names.forEach((name, i) => assert.ok(targets[i + 1].includes('aria-description="' + name + ': recent model snapshots only"')));
+});

@@ -271,3 +271,23 @@ test('Studio warnings identify the field, origin and position within each widget
   assert.equal(issueSourceLabel(bindings, 'b1', { ...catalog, byToken: new Map() }), 'Source 2 · Output · load');
   assert.equal(issueSourceLabel(bindings, 'unknown', catalog), 'Source unknown');
 });
+
+test('validation keeps six warning links distinct across three charts and four model fields', () => {
+  const items = ['flow', 'pressure', 'speed', 'power'].map((field, i) => item({
+    kind: 'model_field', token: 'mod:m' + (i % 2) + ':' + field, model_id: 'm' + (i % 2),
+    field_path: field, key: field, origin_label: i % 2 ? 'Edge Beta' : 'Edge Alpha',
+  }));
+  const catalog = { byToken: new Map(items.map(s => [s.token, s])), resourcesById: new Map() };
+  const rows = [[0, 1], [2, 3], [1, 0]].flatMap((fields, chart) => {
+    const bindings = fields.map((field, i) => ({
+      id: 'link-' + chart + '-' + i, label: 'Output', source: items[field].source!,
+      unit: null, color: null, scale: 1, offset: 0,
+    }));
+    return bindings.map(b => issueSourceLabel(bindings, b.id, catalog));
+  });
+  assert.deepEqual(rows, [
+    'Source 1 · Edge Alpha · Output · flow', 'Source 2 · Edge Beta · Output · pressure',
+    'Source 1 · Edge Alpha · Output · speed', 'Source 2 · Edge Beta · Output · power',
+    'Source 1 · Edge Beta · Output · pressure', 'Source 2 · Edge Alpha · Output · flow',
+  ]);
+});

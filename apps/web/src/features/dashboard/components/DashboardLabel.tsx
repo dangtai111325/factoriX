@@ -17,18 +17,24 @@ interface Props {
 export function DashboardLabel({ label, heading, children, className = '', style, details, tooltip }: Props) {
   const [open, setOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
 
   useEffect(() => {
     if (!open || !dialog.current) return;
     const el = dialog.current;
     el.showModal();
-    return () => el.close();
+    const button = trigger.current;
+    return () => {
+      el.close();
+      // The portal can already be detached when React runs effect cleanup.
+      if (button?.isConnected && document.activeElement === document.body) button.focus({ preventScroll: true });
+    };
   }, [open]);
 
   return (
     <>
-      <button type="button" className={`dash-no-drag cursor-pointer hover:underline focus-visible:underline ${className}`}
+      <button ref={trigger} type="button" aria-description={tooltip} className={`dash-no-drag cursor-pointer hover:underline focus-visible:underline ${className}`}
         style={style} aria-haspopup="dialog" aria-label={`${heading} · ${label}`} title={tooltip || label} onClick={() => setOpen(true)}>
         {children}
       </button>

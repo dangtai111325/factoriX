@@ -71,7 +71,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
           });
           if (controller.signal.aborted) return;
           const label = describe(signal);
-          series.push(stateTimeline({ ...normalizeSeries(extended, SERIES_COLORS[i], label), label }, endMs));
+          series.push(stateTimeline({ ...normalizeSeries(extended, SERIES_COLORS[i], label), label }, startMs, endMs));
         }
         setResult({ startMs, endMs, series });
         setError(false);
@@ -155,13 +155,13 @@ export const TrendChart: React.FC<TrendChartProps> = ({
             {win && (
               <details>
                 <summary className="cursor-pointer">
-                  {win.changes} observed changes · {win.durations.size} states
+                  Start · {win.initial === null ? 'Unknown' : win.initial || 'Empty text'} · GOOD coverage {win.coveragePct}% · {win.changes} observed changes · {win.durations.size} states
                   {win.missingMs > 0 && ` · Gaps ${formatDuration(win.missingMs)}`}
                 </summary>
-                <p>Durations use the server hold limit and exclude gaps.</p>
+                <p>Durations and changes use only GOOD readings within the server hold limit. Time before the first reading is unknown.</p>
                 <ul className="max-h-36 overflow-auto">
                   {Array.from(win.durations, ([state, ms]) => (
-                    <li key={state}>{state} · {ms < 1000 ? ms + ' ms' : formatDuration(ms)}</li>
+                    <li key={state}>{state || 'Empty text'} · {ms < 1000 ? ms + ' ms' : formatDuration(ms)}</li>
                   ))}
                 </ul>
               </details>
