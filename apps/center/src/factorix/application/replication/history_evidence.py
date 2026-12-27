@@ -92,7 +92,7 @@ HISTORY_WITNESSES = WINDOW_EVIDENCE + """
 # A receipt identifies the logical field even when the physical column has
 # another name. Only return scope comparisons, never a sibling's path or value.
 RECORDED_SCOPE = """
-    SELECT k.event_key,
+    SELECT k.event_key, k.stamp,
            i.origin_source_id=:source AND i.origin_tenant_id=:otid AND i.source_kind='model'
            AND i.source_epoch=:epoch AND i.state='APPLIED'
            AND EXISTS (

@@ -1182,16 +1182,14 @@ async def query_replica_history(
     )
 
     recordings = [r for r in rows if r.get("stream_kind") == "model_recorded" and r.get("event_key")]
-    field_scope = {}
+    confirmed_fields = set()
     if recordings and field_path:
         scoped = await _optional_rows(session, RECORDED_SCOPE, {
             "keys": [r["event_key"] for r in recordings], "times": [r["event_time"] for r in recordings],
             "mapped": mapped_id, "tid": tenant_id, "origin": oiid, "otid": epoch_row["origin_tenant_id"],
             "source": epoch_row["source_id"], "epoch": active_epoch, "path": field_path,
         })
-        if scoped is None:
-            raise AppError(503, "REPLICA_HISTORY_UNAVAILABLE", "Recorded field identity could not be verified.")
-        field_scope = {item["event_key"]: bool(item["exact"]) for item in scoped}
+        confirmed_fields = {(item["event_key"], item["stamp"]) for item in scoped or [] if item["exact"] is True}
 
     points: list[dict[str, Any]] = []
     times: list[datetime] = []
@@ -1209,11 +1207,16 @@ async def query_replica_history(
             except Exception:
                 pass
         if field_path:
-            exact = field_scope.get(r.get("event_key")) if r.get("stream_kind") == "model_recorded" else None
-            if exact is False:
-                continue  # A sibling can use a physical column named like this logical field.
+            if r.get("stream_kind") not in stream_kinds:
+                continue
+            recorded = r["stream_kind"] == "model_recorded"
+            # A logical path and a physical column can have the same name on
+            # different bindings. Neither direct reads nor aliases are safe
+            # without a positive field match for this exact event and time.
+            if recorded and (r.get("event_key"), et) not in confirmed_fields:
+                continue
             found, val = SB.extract_field(raw_val, field_path)
-            if not found and exact and isinstance(raw_val, dict) and len(raw_val) == 1:
+            if not found and recorded and isinstance(raw_val, dict) and len(raw_val) == 1:
                 # Backfill wraps a single physical column. A verified field
                 # receipt is required before reading an alias, including null.
                 val = next(iter(raw_val.values()))
@@ -1288,11 +1291,16 @@ async def query_replica_history(
     if len(gaps or []) > len(gap_items):
         notes.append("Coverage UNKNOWN. Some Sync Health entries could not be matched to this source, "
                      "field, time window and stream generation. This does not establish data loss.")
-    elif not gap_items and (points or eff_mode == "FULL_HISTORY"):
+    elif not gap_items and (field_path or points or eff_mode == "FULL_HISTORY"):
         notes.append("Coverage UNKNOWN. Continuous coverage for this stream and epoch is unverified. "
                      "This does not establish data loss.")
     if evidence_note:
         notes.append(evidence_note)
+    if field_path and any(
+        r.get("stream_kind") == "model_recorded"
+        and (r.get("event_key"), r.get("event_time")) not in confirmed_fields for r in rows
+    ):
+        notes.append("Recorded rows without a verified match to this field are omitted.")
 
     return {
         "status": "OK" if points else "NO_DATA",

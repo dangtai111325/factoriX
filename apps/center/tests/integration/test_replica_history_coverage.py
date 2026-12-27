@@ -112,6 +112,18 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
                 stream_kind, event_key, event_time, value_type, value_json, source_quality, content_hash)
             VALUES (:tid, :mapped, :edge, 2, :stream, 'kept', :start, 'json', CAST(:payload AS jsonb), 'BAD', 'fixture')
         """, **params, payload=json.dumps({"v": {"rpm": None} if model else 6.5}))
+        if model:
+            missing = await query()
+            assert not missing["points"] and any("UNKNOWN" in n for n in missing["notes"])
+        generation = uuid4()
+        await _sql(db, """
+            INSERT INTO replication_inbox (id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind,
+                stream_generation, seq, event_key, source_kind, origin_source_id, source_epoch, payload_json,
+                content_hash, state)
+            VALUES (gen_random_uuid(), :tid, :edge, :otid, :stream, :generation, 1, 'kept', :kind, :source, 2,
+                    CAST(:payload AS jsonb), 'fixture', 'APPLIED')
+        """, **params, generation=generation, kind=kind,
+            payload=json.dumps({"source": {"field_path": "rpm"}} if model else {}))
         one = await query()
         assert one["coverage"] == "PARTIAL" and "UNKNOWN" in one["notes"][0]
         assert one["total"] == 1 and one["points"][0]["quality"] == "BAD"
@@ -127,18 +139,9 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
         assert any("backfill" in note for note in (await query())["notes"])
         # A stream-level, legacy or different-generation entry is not evidence
         # for the selected series. A model gap cannot identify its field.
-        generation = uuid4()
         await gap(2, stream, mapped)
         await gap(2, stream, None, generation=generation)
         await gap(2, stream, mapped, generation=uuid4())
-        await _sql(db, """
-            INSERT INTO replication_inbox (id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind,
-                stream_generation, seq, event_key, source_kind, origin_source_id, source_epoch, payload_json,
-                content_hash, state)
-            VALUES (gen_random_uuid(), :tid, :edge, :otid, :stream, :generation, 1, 'kept', :kind, :source, 2,
-                    CAST(:payload AS jsonb), 'fixture', 'APPLIED')
-        """, **params, generation=generation, kind=kind,
-            payload=json.dumps({"source": {"field_path": "rpm"}} if model else {}))
         scoped = await query()
         assert not scoped["gap_ranges"] and any("Coverage UNKNOWN" in note for note in scoped["notes"])
         exact = await gap(2, stream, mapped, generation=generation)
@@ -151,7 +154,10 @@ async def test_replica_coverage_respects_origin_epoch_stream_source_and_field(mo
             async with db.begin_nested() as transaction:
                 await _sql(db, f"UPDATE replication_inbox SET {column}=:value WHERE tenant_id=:tid",
                            value=value, tid=tenant)
-                assert (await query())["gap_ranges"] == []
+                changed = await query()
+                assert changed["gap_ranges"] == []
+                if model:
+                    assert not changed["points"]
                 await transaction.rollback()
 
         from factorix.application.replication import backfill_preview
@@ -364,6 +370,36 @@ async def test_field_evidence_uses_full_window_receipts_not_neighbors_or_first_p
         assert any("2 across 2 stream" in note for note in first_page["notes"])
         empty = await query(left=start + timedelta(minutes=2))
         assert empty["coverage"] == "UNAVAILABLE" and any("UNKNOWN" in n for n in empty["notes"])
+
+        # A physical column can match another field by name even after its
+        # receipt disappeared. Both absent and archived receipts fail closed.
+        for statement in (
+            "DELETE FROM replication_inbox WHERE tenant_id=:tid AND event_key='m-1'",
+            """UPDATE replication_inbox SET payload_json=jsonb_build_object('_factorix_archive_v1',repeat('a',64))
+               WHERE tenant_id=:tid AND event_key='m-1'""",
+        ):
+            async with db.begin_nested() as transaction:
+                await _sql(db, statement, tid=tid)
+                unmatched = await query()
+                assert unmatched["points"] == observed["points"]
+                assert any("UNKNOWN" in n for n in unmatched["notes"])
+                await transaction.rollback()
+
+        # Empty scope lookup and a missing table have different causes but
+        # neither may authorize a physical column. Savepoints isolate SQL errors.
+        original = adapters._optional_rows
+
+        async def unavailable(session, sql, values):
+            if sql == adapters.RECORDED_SCOPE:
+                return [] if not broken else await original(session, "SELECT * FROM missing_fixture_receipts", {})
+            return await original(session, sql, values)
+
+        with monkeypatch.context() as context:
+            context.setattr(adapters, "_optional_rows", unavailable)
+            for broken in (False, True):
+                result = await query()
+                assert not result["points"] and any("UNKNOWN" in n for n in result["notes"])
+                assert (await _sql(db, "SELECT 1")).scalar_one() == 1
 
         # Window evidence must not depend on the page or sample a prefix when over budget.
         await _sql(db, """
