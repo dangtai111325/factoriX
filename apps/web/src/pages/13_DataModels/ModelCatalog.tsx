@@ -296,6 +296,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
     anchor.current = id;
     onSelection(next);
   };
+  const emptyCatalog = loaded && pageInfo.total === 0 && !filtersActive && !error;
   const canSelect = Boolean(bulk.pause || bulk.resume || bulk.duplicateToMachines || bulk.remove);
   const allShownSelected = selection.size >= pageInfo.matched && filtered.length > 0 && filtered.every((m) => selection.has(m.id));
 
@@ -305,7 +306,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Models</h1>
         </div>
-        {onCreate && <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
+        {onCreate && !emptyCatalog && <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
           Create model
         </Button>}
       </div>
@@ -318,7 +319,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
 
       {(pageInfo.total > 0 || filtersActive) && (
         <div className="flex flex-wrap items-center gap-2 bg-white border border-[#CBD5E1] rounded-xl p-2.5">
-          <div className="flex-1 min-w-[220px]">
+          <div className="min-w-0 basis-full sm:flex-1 sm:min-w-[180px]">
             <SearchField label="Search data models" placeholder="Model, description or device code"
               value={q} onChange={value => { setQ(value); setPage(0); }} />
           </div>
@@ -392,10 +393,12 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
             </div>
           ))}
         </div>
-      ) : loaded && pageInfo.total === 0 ? (
-        <EmptyState canCreate={Boolean(onCreate)} />
-      ) : filtered.length === 0 ? (
-        <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>
+      ) : emptyCatalog ? (
+        <EmptyState onCreate={onCreate} />
+      ) : error && !filtered.length ? null : filtered.length === 0 ? (
+        <div role="status" className="rounded-xl border border-dashed border-[#CBD5E1] bg-white p-5 text-[13px] text-slate-600">
+          No models match these filters. Change your search or clear the filters to see all models.
+        </div>
       ) : (
         <div className="rounded-xl border border-[#CBD5E1] bg-white">
           {view.layout === 'list' ? <ModelTable models={visibleModels} actions={actions} busyIds={busyIds}
@@ -411,25 +414,30 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   );
 };
 
-export const EmptyState: React.FC<{ canCreate: boolean }> = ({ canCreate }) => (
-  <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
-    <div className="max-w-3xl mx-auto">
-      <div>
-        <div className="w-11 h-11 rounded-xl bg-[#EEF5FF] text-[#134074] flex items-center justify-center mb-4">
-          <Boxes className="w-6 h-6" />
-        </div>
-        <h2 className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
-        <p className="mt-2 text-sm text-[#334568]">A data model combines live signals and calculated fields into a reusable record for dashboards, reports and integrations.</p>
-        {canCreate ? (
-          <ol className="mt-4 space-y-2 list-decimal pl-5 text-sm text-[#334568]">
-            <li>Choose <strong>Create</strong>, name the model and set how often it should run.</li>
-            <li>In <strong>Body</strong>, search for a machine and select signals. For a first model, try speed and power. Add a rule if you need a calculation.</li>
-            <li>Check values and missing inputs in <strong>Review</strong>. Save paused to verify the setup before running it.</li>
-          </ol>
-        ) : (
-          <p className="mt-3 text-sm text-[#334568]">Ask a model editor to create a model for your equipment.</p>
-        )}
+export const EmptyState: React.FC<Pick<Props, 'onCreate'>> = ({ onCreate }) => (
+  <section aria-labelledby="model-start" className="rounded-xl border border-[#CBD5E1] bg-white p-4 text-left sm:p-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#EEF5FF] text-[#134074]">
+          <Boxes aria-hidden="true" className="h-5 w-5" />
+        </span>
+        <h2 id="model-start" className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
       </div>
+      {onCreate && (
+        <Button variant="primary" onClick={onCreate} icon={<Plus className="h-4 w-4" />}>Create model</Button>
+      )}
     </div>
-  </div>
+    <p className="mt-3 max-w-prose text-sm text-[#334568]">
+      A model combines signals and calculations into a record you can reuse in dashboards, reports and integrations.
+    </p>
+    {onCreate ? (
+      <ol className="mt-4 grid gap-4 border-t border-slate-100 pt-4 text-[13px] leading-relaxed text-[#334568] lg:grid-cols-3 lg:gap-6">
+        <li><strong className="mb-1 block text-[#111B37]">1. Basics</strong>Name the model and choose how often to read its inputs.</li>
+        <li><strong className="mb-1 block text-[#111B37]">2. Body</strong>Choose signals from your resources. Add calculations if needed.</li>
+        <li><strong className="mb-1 block text-[#111B37]">3. Review</strong>Check the values and any missing inputs. Save paused to verify before you start.</li>
+      </ol>
+    ) : (
+      <p className="mt-3 text-sm text-[#334568]">Ask a model editor to create the first model.</p>
+    )}
+  </section>
 );

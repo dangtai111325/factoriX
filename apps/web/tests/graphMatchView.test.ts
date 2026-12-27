@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assetViewport, graphMatchView } from '../src/pages/04_KnowledgeGraph/graphMatchView';
+import { assetViewport, graphMatchView, graphZoomTarget } from '../src/pages/04_KnowledgeGraph/graphMatchView';
 
 const resource = { id: 'peer-asset' };
 const group = { id: 'telemetry-peer-asset' };
@@ -30,4 +30,12 @@ test('large trees open at a readable asset while small trees fit and distant tar
     assert.equal(viewport.y + (asset.y + asset.height / 2) * viewport.zoom, 359);
   }
   assert.equal(assetViewport(asset, asset, 1100, 718).zoom, 1);
+});
+
+test('return from Fit prefers the selected asset, then a visible match or branch without crossing origins', () => {
+  const visible = new Set(['root', 'match', 'asset']);
+  assert.equal(graphZoomTarget(visible, 'asset', 'match', 'root'), 'asset');
+  assert.equal(graphZoomTarget(visible, 'hidden', 'match', 'root'), 'match');
+  assert.equal(graphZoomTarget(visible, undefined, 'hidden', 'root'), 'root');
+  assert.equal(graphZoomTarget(new Set(), 'hidden'), undefined);
 });

@@ -156,7 +156,7 @@ export const DashboardListPage: React.FC = () => {
     <div className="space-y-4">
       <PageHeader
         title="Dashboards"
-        actions={writable && (
+        actions={writable && !(view === 'dashboards' && loaded && !items.length && !filtersActive && !error) && (
           <>
             <Button variant="outline" icon={<Upload className="w-4 h-4" />} onClick={() => setImportOpen(true)}>
               Import
@@ -227,14 +227,14 @@ export const DashboardListPage: React.FC = () => {
                 </div>
               ))}
             </div>
-          ) : loaded && items.length === 0 && !filtersActive ? (
+          ) : error && !items.length ? null : loaded && items.length === 0 && !filtersActive ? (
             writable ? (
               <ListEmptyState onCreate={() => openNew()} onImport={() => setImportOpen(true)} />
             ) : (
-              <div className="py-12 text-center text-[13px] text-[#657794]">No dashboards yet.</div>
+              <div className="rounded-xl border border-[#CBD5E1] bg-white p-5 text-[13px] text-slate-600">No dashboards available. Ask a dashboard editor to publish one for your team.</div>
             )
           ) : loaded && filtered.length === 0 ? (
-            <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No dashboard matches the filters.</div>
+            <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl p-5 text-[13px] text-slate-600">No dashboards match these filters. Change your search or clear the filters.</div>
           ) : (
             <div role="list" aria-label="Dashboards" className={catalogView.layout === 'grid'
               ? 'grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4'
@@ -939,28 +939,29 @@ const DashboardCard: React.FC<{
 };
 
 const ListEmptyState: React.FC<{ onCreate: () => void; onImport: () => void }> = ({ onCreate, onImport }) => (
-  <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
-    <div className="max-w-3xl mx-auto">
-      <div className="w-11 h-11 rounded-xl bg-[#EEF5FF] text-[#134074] flex items-center justify-center mb-4">
-        <LayoutDashboard className="w-6 h-6" aria-hidden="true" />
+  <div className="rounded-xl border border-[#CBD5E1] bg-white p-4 text-left sm:p-5">
+    <div>
+      <div className="flex items-center gap-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#EEF5FF] text-[#134074]">
+          <LayoutDashboard className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <h2 className="text-[18px] font-bold text-[#111B37]">Build your first dashboard</h2>
       </div>
-      <h2 className="text-[18px] font-bold text-[#111B37]">Build your first dashboard</h2>
-      <p className="mt-2 text-[13px] text-[#334568] leading-relaxed">
-        A dashboard shows data FactoriX already collects — Data Collector signals and Data Model fields — as values, gauges, trends, tables and equipment cards. It
-        only reads data: it never writes to a device.
+      <p className="mt-3 max-w-prose text-sm text-[#334568]">
+        Show signals and model fields as trends, gauges or equipment diagrams. Dashboards only read data from devices.
       </p>
-      <ol className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px] text-[#334568]">
-        <li className="rounded-lg border border-[#E3EAF3] bg-[#F9FAFD] p-3">
+      <ol className="mt-4 grid gap-4 border-t border-slate-100 pt-4 text-[13px] leading-relaxed text-[#334568] lg:grid-cols-3 lg:gap-6">
+        <li>
           <strong className="block text-[#111B37] mb-0.5">1. Create</strong>
           Start blank (grid or Process Canvas) or from one of your saved templates.
         </li>
-        <li className="rounded-lg border border-[#E3EAF3] bg-[#F9FAFD] p-3">
+        <li>
           <strong className="block text-[#111B37] mb-0.5">2. Design</strong>
           In the Studio, drag widgets onto the grid or symbols onto the canvas and choose their data from the picker.
         </li>
-        <li className="rounded-lg border border-[#E3EAF3] bg-[#F9FAFD] p-3">
+        <li>
           <strong className="block text-[#111B37] mb-0.5">3. Publish</strong>
-          Validate and publish: operators open the published revision; your next edits stay a draft until you publish again.
+          Check the dashboard and publish it for operators. Later edits remain in draft until you publish again.
         </li>
       </ol>
       <div className="mt-5 flex flex-wrap gap-2">

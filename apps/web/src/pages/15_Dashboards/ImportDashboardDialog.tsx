@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileJson, TriangleAlert, Upload } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Dialog } from '../13_DataModels/ui';
+import { ValidationSummary } from './studio/ValidationSummary';
 import { importContents, importWarnings, mappedDraft, parsePortable, proposals, type PortableDashboard } from '../../features/dashboard/portableDashboard';
 import { errorLine, getSourceCatalog, importDashboard } from '../../features/dashboard/api';
 import type { DashboardImportResult, SourceCatalog } from '../../features/dashboard/types';
@@ -217,7 +218,7 @@ export const ImportDashboardDialog: React.FC<{
               </ul>
             </div>
           ) : (
-            <p className="text-[12px] text-emerald-800">Every data source resolved in this tenant.</p>
+            <ValidationSummary doc={result.document} imported />
           )}
         </div>
       ) : (

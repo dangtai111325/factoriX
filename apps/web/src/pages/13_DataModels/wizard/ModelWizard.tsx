@@ -765,7 +765,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   }
 
   const stepNav = (
-    <ol className="flex flex-wrap items-center gap-1.5" aria-label="Steps">
+    <ol className="flex max-w-full flex-wrap items-center gap-1 sm:gap-1.5" aria-label="Steps">
       {STEPS.map((label, i) => {
         const n = i + 1;
         const current = step === n;
@@ -776,7 +776,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               type="button"
               aria-current={current ? 'step' : undefined}
               onClick={() => goStep(n)}
-              className={`inline-flex items-center gap-2 h-8 pl-1.5 pr-3 rounded-full text-[12px] font-semibold border transition ${
+              className={`inline-flex items-center gap-1 h-9 px-2 sm:gap-2 sm:pl-1.5 sm:pr-3 rounded-full text-[12px] font-semibold border transition ${
                 current ? 'bg-[#111B37] text-white border-[#111B37]' : done ? 'bg-white text-[#111B37] border-[#D4DFEC]' : 'bg-white text-[#657794] border-[#E2E8F0]'
               }`}
             >
@@ -785,7 +785,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               </span>
               {label}
             </button>
-            {n < STEPS.length && <ChevronRight className="w-3.5 h-3.5 text-slate-300" aria-hidden="true" />}
+            {n < STEPS.length && <ChevronRight className="hidden sm:block w-3.5 h-3.5 text-slate-300" aria-hidden="true" />}
           </li>
         );
       })}
@@ -829,114 +829,124 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
 
       {/* ---------------------------------------------------------------- Step 1 */}
       {step === 1 && (
-        <section aria-label="Basics" className="max-w-2xl bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-5">
-          <div>
-            <label htmlFor="dm-name" className={labelCls}>
-              Name <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="dm-name"
-              value={name}
-              maxLength={200}
-              autoFocus
-              aria-invalid={touched && Boolean(nameError)}
-              aria-describedby="dm-name-err"
-              onChange={(e) => {
-                setName(e.target.value);
-                setNameConflict(null);
-              }}
-              onBlur={() => setTouched(true)}
-              placeholder="e.g. Equipment state"
-              className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
-            />
-            {/* Reserve a line so blur validation cannot move the control being clicked. */}
-            <p id="dm-name-err" aria-live="polite" className="mt-1 min-h-4 text-[11px] leading-4 text-red-700">
-              {touched ? nameError : null}
-            </p>
-          </div>
-          <div>
-            <label htmlFor="dm-desc" className={labelCls}>
-              Description
-            </label>
-            <textarea
-              id="dm-desc"
-              rows={3}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What this body is for and who consumes it."
-              className="w-full px-3 py-2 border border-[#D4DFEC] rounded-lg text-[13px] focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-          <fieldset>
-            <legend className={labelCls}>Sampling rate</legend>
-            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Sampling rate">
-              {SAMPLE_PRESETS.map((p) => {
-                const on = !customSample && sampleMs === p.ms;
-                return (
-                  <button
-                    key={p.ms}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    disabled={strictSamplingLocked}
-                    onClick={() => {
-                      setCustomSample(false);
-                      setSampleMs(p.ms);
-                      setSampleText(String(p.ms / 1000));
-                    }}
-                    className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${on ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={customSample}
-                disabled={strictSamplingLocked}
-                onClick={() => setCustomSample(true)}
-                className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${customSample ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
-              >
-                Custom
-              </button>
-            </div>
-            {customSample && (
-              <div className="mt-2 flex items-center gap-2">
+        <section aria-label="Basics" className="w-full min-w-0 space-y-5 rounded-xl border border-[#CBD5E1] bg-white p-4 sm:p-5">
+          <div className="grid min-w-0 gap-5 xl:grid-cols-2 xl:gap-6">
+            <div className="min-w-0 space-y-2">
+              <div>
+                <label htmlFor="dm-name" className={labelCls}>
+                  Name <span className="text-red-600">*</span>
+                </label>
                 <input
-                  type="number"
-                  min={0.2}
-                  max={3600}
-                  step={0.1}
-                  value={sampleText}
-                  disabled={strictSamplingLocked}
-                  aria-label="Custom sampling rate in seconds"
-                  aria-invalid={Boolean(sampleError)}
+                  id="dm-name"
+                  value={name}
+                  maxLength={200}
+                  autoFocus
+                  aria-invalid={touched && Boolean(nameError)}
+                  aria-describedby="dm-name-err"
                   onChange={(e) => {
-                    setSampleText(e.target.value);
-                    const seconds = Number(e.target.value);
-                    setSampleMs(e.target.value.trim() === '' ? Number.NaN : Math.round(seconds * 1000));
+                    setName(e.target.value);
+                    setNameConflict(null);
                   }}
-                  className={`${fieldCls} w-32`}
+                  onBlur={() => setTouched(true)}
+                  placeholder="e.g. Equipment state"
+                  className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
                 />
-                <span className="text-[12px] text-[#657794]">seconds (0.2 – 3600)</span>
+                {/* Reserve a line so blur validation cannot move the control being clicked. */}
+                <p id="dm-name-err" aria-live="polite" className="mt-1 min-h-4 text-[11px] leading-4 text-red-700">
+                  {touched ? nameError : null}
+                </p>
               </div>
-            )}
-            {sampleError ? (
-              // R4-DM-19: an invalid value shows only the error, never "Every 100 ms …" next to it.
-              <p className="mt-1 text-[11px] text-red-700" role="alert">
-                {sampleError}
-              </p>
-            ) : strictSamplingLocked ? (
-              <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
-                Strict multi-Edge models sample every second, including unchanged data.
-              </p>
-            ) : (
-              <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
-                Every {sampleLabel(sampleMs)} the model reads the latest value of each data point. Independent of how often the collector reads the source.
-              </p>
-            )}
-          </fieldset>
+              <div>
+                <label htmlFor="dm-desc" className={labelCls}>
+                  Description <span className="font-normal text-slate-500">(optional)</span>
+                </label>
+                <textarea
+                  id="dm-desc"
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="What does this model measure, and who will use it?"
+                  className="w-full px-3 py-2 border border-[#D4DFEC] rounded-lg text-[13px] focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+            <fieldset className="min-w-0 border-t border-slate-100 pt-4 xl:border-t-0 xl:border-l xl:pl-6 xl:pt-0">
+              <legend className="sr-only">Sampling rate</legend>
+              <span className={labelCls} aria-hidden="true">Sampling rate</span>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Sampling rate">
+                {SAMPLE_PRESETS.map((p) => {
+                  const on = !customSample && sampleMs === p.ms;
+                  return (
+                    <button
+                      key={p.ms}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      disabled={strictSamplingLocked}
+                      onClick={() => {
+                        setCustomSample(false);
+                        setSampleMs(p.ms);
+                        setSampleText(String(p.ms / 1000));
+                      }}
+                      className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${on ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={customSample}
+                  disabled={strictSamplingLocked}
+                  onClick={() => setCustomSample(true)}
+                  className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${customSample ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
+                >
+                  Custom
+                </button>
+              </div>
+              {customSample && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={0.2}
+                    max={3600}
+                    step={0.1}
+                    value={sampleText}
+                    disabled={strictSamplingLocked}
+                    aria-label="Custom sampling rate in seconds"
+                    aria-invalid={Boolean(sampleError)}
+                    onChange={(e) => {
+                      setSampleText(e.target.value);
+                      const seconds = Number(e.target.value);
+                      setSampleMs(e.target.value.trim() === '' ? Number.NaN : Math.round(seconds * 1000));
+                    }}
+                    className={`${fieldCls} w-32`}
+                  />
+                  <span className="text-[12px] text-[#657794]">seconds (0.2 – 3600)</span>
+                </div>
+              )}
+              {sampleError ? (
+                // R4-DM-19: an invalid value shows only the error, never "Every 100 ms …" next to it.
+                <p className="mt-1 text-[11px] text-red-700" role="alert">
+                  {sampleError}
+                </p>
+              ) : strictSamplingLocked ? (
+                <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
+                  This rate is fixed at 1 second for a strict multi-Edge summary, even when the readings stay the same.
+                </p>
+              ) : (
+                <p className="mt-3 max-w-prose text-[13px] leading-relaxed text-slate-600">
+                  The model reads the latest values every {sampleLabel(sampleMs)}. This does not change how often the collector reads the equipment.
+                </p>
+              )}
+              {!sampleError && !strictSamplingLocked && (
+                <p className="mt-2 max-w-prose text-[13px] leading-relaxed text-slate-600">
+                  Sampling faster than the source can repeat values. A slower rate may miss short changes.
+                </p>
+              )}
+            </fieldset>
+          </div>
           {(allowReplicaSummary || strictSamplingLocked) && (
             <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
           )}
@@ -955,7 +965,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       {step === 2 && (
         <>
           <div
-            style={{ ['--tree-w' as string]: `${treeWidth}px` } as React.CSSProperties}
+            style={{ ['--tree-w' as string]: `min(${treeWidth}px, 36%)` } as React.CSSProperties}
             className={`grid grid-cols-1 gap-4 min-w-0 ${
               !previewOpen
                 ? 'lg:grid-cols-[var(--tree-w)_minmax(0,1fr)_40px]'
@@ -1061,18 +1071,18 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
           </div>
           <div className="flex flex-wrap items-center gap-3 bg-white border border-[#CBD5E1] rounded-xl px-4 py-2.5">
             <span className="text-[12px] text-[#334568]">
-              <strong>{fieldCount}</strong> field(s) · <strong>{mappedCount}</strong> mapped · <strong>{ruleCount}</strong> rule(s)
-              {machines.length > 0 && <> · {machines.length} resource(s)</>}
+              <strong>{fieldCount}</strong> field{fieldCount !== 1 && 's'} · <strong>{mappedCount}</strong> mapped · <strong>{ruleCount}</strong> rule{ruleCount !== 1 && 's'}
+              {machines.length > 0 && <> · {machines.length} resource{machines.length !== 1 && 's'}</>}
             </span>
             {blockingCount > 0 ? (
-              <span className="text-[12px] font-semibold text-red-700">{blockingCount} row(s) with errors</span>
+              <span className="text-[12px] font-semibold text-red-700">{blockingCount} row{blockingCount !== 1 && 's'} with errors</span>
             ) : validation.pending ? (
               <span className="text-[12px] text-[#657794]">Checking…</span>
             ) : fieldCount > 0 ? (
               <span className="text-[12px] font-semibold text-emerald-700">No errors</span>
             ) : null}
             {strictBlocking && <span className="text-[12px] font-semibold text-red-700">Strict configuration incomplete</span>}
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={requestCancel}>
                 Cancel
               </Button>
@@ -1090,7 +1100,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       {/* ---------------------------------------------------------------- Step 3 */}
       {step === 3 && (
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4">
-          <section aria-label="Summary" className="bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-4">
+          <section aria-label="Summary" className="min-w-0 [overflow-wrap:anywhere] bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-4">
             <h2 className="text-[14px] font-bold text-[#111B37]">Summary</h2>
             <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {[
@@ -1136,7 +1146,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                     .filter((r) => !isContainer(r.node) && r.node.mode === 'calculated')
                     .map((r) => (
                       <li key={r.node.uid} className="text-[11px] flex gap-1.5 items-start">
-                        <span className="font-mono font-semibold text-[#111B37] shrink-0">{r.path} =</span>
+                        <span className="font-mono font-semibold text-[#111B37] min-w-0 max-w-[45%]">{r.path} =</span>
                         <span className="min-w-0 break-words">
                           <RuleText text={(r.node as FieldNode).exprText} index={index} />
                           {values.has(r.node.uid) && <span className="block pt-1 text-[#334568]">
@@ -1193,7 +1203,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               </div>
             </div>
           </section>
-          <section aria-label="Final body" className="bg-white border border-[#CBD5E1] rounded-xl p-5 flex flex-col min-h-[420px]">
+          <section aria-label="Final body" className="min-w-0 bg-white border border-[#CBD5E1] rounded-xl p-5 flex flex-col min-h-[420px]">
             <PreviewPane
               index={index}
               schema={schema}

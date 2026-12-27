@@ -32,7 +32,7 @@ import { assetView, signalOwner } from './assetView';
 import { ancestorPath } from '../../utils/resourceHierarchy';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useCatalogSync } from '../../lib/catalogSync';
-import { assetViewport, graphMatchView } from './graphMatchView';
+import { assetViewport, graphMatchView, graphZoomTarget } from './graphMatchView';
 import { assetLayout } from './assetLayout';
 import { LabeledEdge, relationVerb } from './LabeledEdge';
 import {
@@ -599,9 +599,17 @@ export const KnowledgeGraphPage: React.FC = () => {
     });
   }, [normalizedQuery, matchedIds, topologyFingerprint, setNodes]);
 
-  const jumpToMatch = (step: number) => {
+  const zoomToResource = (id: string) => {
     const graph = flowRef.current;
-    if (!graph || !matches.length) return;
+    if (!graph?.getNode(id)) return;
+    const canvas = canvasRef.current;
+    const group = graph.getNode(`telemetry-${id}`);
+    const pair = group ? graph.getNodesBounds([id, group.id]) : null;
+    void graph.fitView(graphMatchView(id, pair, canvas?.clientWidth ?? 0, canvas?.clientHeight ?? 0));
+  };
+
+  const jumpToMatch = (step: number) => {
+    if (!flowRef.current || !matches.length) return;
     const index = matchIndex < 0 ? (step > 0 ? 0 : matches.length - 1) : (matchIndex + step + matches.length) % matches.length;
     const { id } = matches[index];
     setMatchId(id);
@@ -613,10 +621,7 @@ export const KnowledgeGraphPage: React.FC = () => {
       return;
     }
     setSelected(null);
-    const canvas = canvasRef.current;
-    const group = graph.getNode(`telemetry-${id}`);
-    const pair = group ? graph.getNodesBounds([id, group.id]) : null;
-    void graph.fitView(graphMatchView(id, pair, canvas?.clientWidth ?? 0, canvas?.clientHeight ?? 0));
+    zoomToResource(id);
   };
 
   // Live quality counts on data nodes, without re-layout.
@@ -835,6 +840,10 @@ export const KnowledgeGraphPage: React.FC = () => {
       : selected?.kind === 'telemetryGroup'
         ? resourceById.get(selected.resourceId)
         : undefined;
+  const zoomId = graphZoomTarget(viewIds, drawerResource?.id, currentMatch?.id, revealId, focus?.id,
+    roots.find(root => viewIds.has(root.id))?.id, viewResources[0]?.id);
+  const zoomTarget = zoomId ? resourceById.get(zoomId) : undefined;
+  const zoomName = [zoomTarget?.originLabel, zoomTarget?.name].filter(Boolean).join(' · ');
   const drawerSignals = drawerResource ? signalsByResource.get(drawerResource.id) ?? [] : [];
   const showSignals = !!drawerResource && opened.has(drawerResource.id);
   const drawerExpansion = drawerResource ? expansions[drawerResource.id] : undefined;
@@ -970,6 +979,14 @@ export const KnowledgeGraphPage: React.FC = () => {
         <select className="h-8 min-w-0 max-w-full rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setOpened(new Set());setSelected(null);
           setLayoutTrigger(value => value + 1);setSearchParams({}, {replace: true});}}>
           <option value="">All origins</option>{[...origins].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>
+        {zoomTarget && (
+          <button type="button" onClick={() => zoomToResource(zoomTarget.id)}
+            title={`Zoom to ${zoomName} without rearranging the graph`}
+            className="flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-control border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 hover:bg-blue-100">
+            <Crosshair className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="max-w-64 truncate">Zoom to {zoomName}</span>
+          </button>
+        )}
       </nav>
       {pointId && loadState === 'ready' && !targetOwner && (
         <p role="status" className="text-xs text-fx-muted">This signal has no visible asset in the current catalog.</p>

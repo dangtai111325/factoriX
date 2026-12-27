@@ -458,7 +458,8 @@ export const ConnectionsPage: React.FC = () => {
             title={
               testableConnections.length
                 ? 'Test reachability and authentication of every editable connection shown'
-                : 'Mirrored Edge connections are read-only and cannot be tested from Center'
+                : filteredConnections.length ? 'Mirrored Edge connections are read-only and cannot be tested from Center'
+                : 'No connections are shown to test'
             }
             className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
           >
@@ -542,13 +543,16 @@ export const ConnectionsPage: React.FC = () => {
         {loadState !== 'ready' ? (
           <LoadStateNotice subject="the connections" />
         ) : filteredConnections.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
+          <div role="status" className="space-y-3 px-4 py-8 text-center sm:py-12">
             <div className="w-12 h-12 rounded-full bg-[#F1F5F9] flex items-center justify-center mx-auto text-[#64748B]">
               <Network className="w-6 h-6" />
             </div>
-            <h3 className="text-sm font-bold text-[#0B2545]">No connections found</h3>
-            <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, building system, OPC UA server, MQTT broker, REST API, WebSocket stream or SQL database.' : 'No connection matches the filters.'}
+            <h3 className="text-sm font-bold text-[#0B2545]">{connections.length ? 'No connections found' : 'No connections yet'}</h3>
+            <p className="mx-auto max-w-sm text-xs leading-relaxed text-fx-muted">
+              {connections.length ? 'Reset the filters to see all available connections.'
+                : access.canConfigure ? 'Choose New connection to connect a data source.'
+                : isCenterReadOnly ? 'Connections appear when an Edge installation shares its catalog.'
+                : 'No connections are available to this account.'}
             </p>
           </div>
         ) : (

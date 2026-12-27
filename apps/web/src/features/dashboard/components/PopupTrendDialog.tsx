@@ -233,8 +233,8 @@ export const PopupTrendDialog: React.FC<PopupTrendDialogProps> = ({ open, title,
           {showUnknown && <p className="text-amber-800">Dashed lines and open circles show model snapshots with unknown quality. Freshness applies to current values only. Statistics and A/B use GOOD readings only.</p>}
           {series.length > tokens.length && <p>{series.length - tokens.length} sources without available numeric history excluded.</p>}
           {fixedEnd === null ? <p>Choose Review raw samples to fix the window for export and exact A/B comparison.</p>
-            : !canExport ? <p>Export requires complete raw data, distinct timestamps and at least one GOOD reading per source. Shorten the range or remove unavailable sources.</p>
-            : <p>CSV includes the entire fixed range in UTC, with quality columns including excluded readings.</p>}
+            : !canExport ? <p>Each visible source needs raw samples with unique timestamps and at least one GOOD reading. Try a shorter range or hide sources with missing data.</p>
+            : <p>CSV includes all returned samples in UTC and their quality, even those excluded from calculations. Model snapshots may cover only part of the selected time range.</p>}
         </div>
 
         <div className="flex flex-wrap gap-1.5">

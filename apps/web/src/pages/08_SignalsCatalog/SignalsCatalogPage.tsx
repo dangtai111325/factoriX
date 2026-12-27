@@ -637,6 +637,35 @@ export const SignalsCatalogPage: React.FC = () => {
 
   if (!access.canRead) return <p role="alert">Signal access is required.</p>;
 
+  const resetSignalFilters = () => {
+    setSelectedFilter('all');
+    setSearchTerm('');
+    setTypeFilter('all');
+    setQualityFilter('all');
+    const next = new URLSearchParams(searchParams);
+    next.delete('connectionId');
+    next.delete('resourceId');
+    setSearchParams(next);
+  };
+  const emptySignals = (
+    <div role="status" className="px-4 py-8 text-center text-fx-muted sm:py-12">
+      <Search aria-hidden="true" className="mx-auto mb-2 h-8 w-8 text-slate-400" />
+      <p className="text-[13px] font-semibold text-[#111B37]">
+        {signals.length ? 'No signals found' : factoryId ? 'No signals in this factory' : 'No signals yet'}
+      </p>
+      <p className="mx-auto mt-1 max-w-sm text-[12px] leading-relaxed">
+        {signals.length ? 'No signals match the current filters.'
+          : factoryId ? 'Choose another factory or view all factories.'
+          : canConfigure ? 'Use Add data to map a connection’s source fields to signals.'
+          : !capabilities.can_collect_ot ? 'Signals appear when an Edge installation shares its catalog.'
+          : 'No signals are available to this account.'}
+      </p>
+      {signals.length > 0 && <Button variant="outline" size="sm" className="mt-3" onClick={resetSignalFilters}>
+        Reset filters
+      </Button>}
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       {/* Top Header */}
@@ -654,7 +683,7 @@ export const SignalsCatalogPage: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           {profile?.role === 'CENTER' && (
-            <select aria-label="Factory scope" value={factoryId} className="rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
+            <select aria-label="Factory scope" value={factoryId} className="min-w-0 max-w-full rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
               setSelectedFilter('all');
               setSearchParams(changeFactory(searchParams, event.target.value));
             }}>
@@ -801,8 +830,8 @@ export const SignalsCatalogPage: React.FC = () => {
         <div className="flex-1 min-w-0 w-full space-y-3">
           {/* Active Hierarchy Filter Banner */}
           {selectedFilter !== 'all' && (
-            <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-[#0B2545]">
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-[#0B2545]">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
                 <span className="font-bold">Filtered by:</span>
                 <span className="font-semibold text-blue-900">
                   {selectedFilter.startsWith('data:')
@@ -823,9 +852,9 @@ export const SignalsCatalogPage: React.FC = () => {
 
           {/* Filter Bar */}
           <Card className="p-3 border border-[#CBD5E1] bg-white space-y-2.5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col flex-wrap justify-between gap-3 lg:flex-row lg:items-center">
               {/* Search */}
-              <div className="relative flex-1 max-w-sm">
+              <div className="relative min-w-0 max-w-sm flex-1 lg:basis-48">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
@@ -838,7 +867,7 @@ export const SignalsCatalogPage: React.FC = () => {
               </div>
 
               {/* Resource & Connection Pickers */}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <select
                   aria-label="Filter by resource"
                   value={resourceFilter}
@@ -848,7 +877,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     else next.set('resourceId', e.target.value);
                     setSearchParams(next);
                   }}
-                  className="px-2.5 py-1.5 border border-slate-300 rounded text-[12px] bg-white text-[#111B37] focus:outline-none"
+                  className="min-w-0 max-w-full px-2.5 py-1.5 border border-slate-300 rounded text-[12px] bg-white text-[#111B37] focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                   <option value="all">All Resources</option>
                   {resources.map((r) => (
@@ -867,7 +896,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     else next.set('connectionId', e.target.value);
                     setSearchParams(next);
                   }}
-                  className="px-2.5 py-1.5 border border-slate-300 rounded text-[12px] bg-white text-[#111B37] focus:outline-none"
+                  className="min-w-0 max-w-full px-2.5 py-1.5 border border-slate-300 rounded text-[12px] bg-white text-[#111B37] focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                   <option value="all">All Connections</option>
                   {connections.map((c) => <option key={c.id} value={c.id}>{c.originLabel ? c.originLabel + " · " : ""}{c.name} ({PROTOCOL_LABEL[c.protocol]})</option>)}
@@ -1001,7 +1030,8 @@ export const SignalsCatalogPage: React.FC = () => {
                 />
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-3">
+                {filteredSignals.length === 0 && <Card className="col-span-full">{emptySignals}</Card>}
                 {displayedSignals.map((sig) => {
                   const res = resourceIndex.byId.get(sig.resourceId);
                   const isSelectedForTrend = trendSignals.some((s) => s.id === sig.id);
@@ -1017,18 +1047,17 @@ export const SignalsCatalogPage: React.FC = () => {
                           : 'border-[#CBD5E1] hover:border-slate-400'
                       }`}
                     >
-                      <div className="flex items-start justify-between">
-                        <div>
-                          {/* Variable Name in font-mono */}
-                          <div className="text-[13px] font-bold font-mono text-[#0B2545] truncate max-w-[150px]">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-[13px] font-bold text-[#0B2545]" title={sig.key || sig.tag || sig.name}>
                             {sig.key || sig.tag || sig.name}
                           </div>
-                          <div className="text-[12px] text-fx-muted truncate max-w-[150px]">
+                          <div className="truncate text-[12px] text-fx-muted" title={res?.name || sig.resourcePath || undefined}>
                             {res?.name || sig.resourcePath || '—'}
                           </div>
                           {sig.originLabel && (
                             <div className="mt-1 flex flex-wrap items-center gap-1">
-                              <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
+                              <span className="min-w-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 [overflow-wrap:anywhere]">
                                 Edge: {sig.originLabel}
                               </span>
                               {sig.linkStatus && (
@@ -1052,7 +1081,7 @@ export const SignalsCatalogPage: React.FC = () => {
                             e.stopPropagation();
                             handleToggleTrend(sig);
                           }}
-                          className={`p-1 rounded text-[11px] font-semibold transition ${
+                          className={`shrink-0 p-1 rounded text-[11px] font-semibold transition ${
                             isSelectedForTrend
                               ? 'bg-blue-600 text-white'
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -1074,7 +1103,7 @@ export const SignalsCatalogPage: React.FC = () => {
                         <DelayNote sig={sig} />
                       </div>
 
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 border-t border-slate-100 pt-2 text-[11px]">
                         <StatusBadge status={sig.quality || 'NO_DATA'} />
                         <span
                           className="text-fx-muted tabular-nums text-[12px] text-right"
@@ -1097,13 +1126,7 @@ export const SignalsCatalogPage: React.FC = () => {
               {loadState !== 'ready' ? (
                 <LoadStateNotice subject="the signals" />
               ) : filteredSignals.length === 0 ? (
-                <div className="p-12 text-center text-fx-muted">
-                  <Search className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                  <p className="text-[13px] font-semibold text-[#111B37]">{signals.length ? 'No signals found' : 'No signals yet'}</p>
-                  <p className="text-[12px] text-fx-muted mt-1">
-                    {signals.length ? 'Try adjusting your hierarchy filter or search term.' : 'Use "Add data" to map source fields of a connection to signals.'}
-                  </p>
-                </div>
+                emptySignals
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1040px] text-left text-[12px]">

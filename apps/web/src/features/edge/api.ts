@@ -25,8 +25,8 @@ import type {
 
 // ---- Edge & shared sync routes ----
 
-export function getSyncStatus(): Promise<SyncStatusResponse> {
-  return api<SyncStatusResponse>('/api/v1/sync/status');
+export function getSyncStatus(signal?: AbortSignal): Promise<SyncStatusResponse> {
+  return api<SyncStatusResponse>('/api/v1/sync/status', { signal });
 }
 
 export function createSyncPairingCode(export_scope?: Partial<ExportScope>): Promise<PairingCodeResponse> {
@@ -219,8 +219,8 @@ export function detachMount(edgeId: string, expected_version?: number | null): P
 
 // ---- Phase 4 & 5 Sync Policies, Progress, Backfill, Gaps, Quarantine & Dashboard Duplicate ----
 
-export function getEdgePolicy(edgeId: string): Promise<EdgeSyncPolicyResponse> {
-  return api<EdgeSyncPolicyResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/policy`);
+export function getEdgePolicy(edgeId: string, signal?: AbortSignal): Promise<EdgeSyncPolicyResponse> {
+  return api<EdgeSyncPolicyResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/policy`, { signal });
 }
 
 export function saveEdgePolicy(
@@ -233,12 +233,12 @@ export function saveEdgePolicy(
   });
 }
 
-export function getSyncProgress(view?: 'active' | 'ledger'): Promise<SyncProgressResponse> {
-  return api<SyncProgressResponse>('/api/v1/sync/progress' + (view ? '?view=' + view : ''));
+export function getSyncProgress(view?: 'active' | 'ledger', signal?: AbortSignal): Promise<SyncProgressResponse> {
+  return api<SyncProgressResponse>('/api/v1/sync/progress' + (view ? '?view=' + view : ''), { signal });
 }
 
-export function listBackfillJobs(): Promise<{ items: BackfillJobItem[] }> {
-  return api<{ items: BackfillJobItem[] }>('/api/v1/sync/backfill');
+export function listBackfillJobs(signal?: AbortSignal): Promise<{ items: BackfillJobItem[] }> {
+  return api<{ items: BackfillJobItem[] }>('/api/v1/sync/backfill', { signal });
 }
 
 export function previewBackfillCoverage(payload: {

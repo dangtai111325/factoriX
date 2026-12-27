@@ -96,8 +96,12 @@ function Library({ info }: { info: ReportInfo }) {
         <div className="max-w-sm"><SearchField label="Search report templates" placeholder="Template name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} /></div>
         {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading templates…</p>}{(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}
         {notice && <InlineNotice tone="success">{notice} <Link to="/reports/generated" className="ml-1 font-semibold underline underline-offset-2">Generated Reports</Link></InlineNotice>}
-        {page && !page.items.length && <p className="py-5 text-center text-fx-muted">No templates match this search.</p>}
-        <DataTable<ReportTemplate> label="Report templates" rows={page?.items ?? []} rowKey={item => item.id} minWidth={760}
+        {!loading && !loadError && page && !page.items.length && <p role="status" className="py-6 text-center text-fx-muted">
+          {cursors.length > 1 ? 'No more templates on this page.' : query.trim() ? 'No templates match this search.'
+            : info.capabilities.includes('reports.manage') ? 'No templates yet. Choose New template to define a report.'
+            : 'No report templates are available.'}
+        </p>}
+        {!!page?.items.length && <DataTable<ReportTemplate> label="Report templates" rows={page.items} rowKey={item => item.id} minWidth={760}
           columns={[
             { key: 'name', label: 'Template', className: 'max-w-sm [overflow-wrap:anywhere]', render: item => <><strong className="font-semibold text-fx-ink">{item.name}</strong><p className="text-xs text-fx-muted">{item.description}</p></> },
             { key: 'kind', label: 'Type', render: item => templateLabels[item.template_kind] },
@@ -109,7 +113,7 @@ function Library({ info }: { info: ReportInfo }) {
                 <Button size="sm" variant="ghost" icon={<Copy size={13} />} disabled={busy} onClick={() => void duplicate(item)}>Duplicate</Button></>}
               {item.can_generate && info.capabilities.includes('reports.generate') && <Button size="sm" variant="outline" icon={<FileText size={14} />} onClick={() => setGenerating(item)}>Generate</Button>}
             </div> },
-          ]} />
+          ]} />}
         <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
       </div>
     </Card>
@@ -149,9 +153,15 @@ function Runs({ info }: { info: ReportInfo }) {
         <label className="fx-field-label">State<SelectControl className="mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
           <option value="">All states</option>{(Object.keys(stateLabels) as ReportRun['state'][]).map(s => <option key={s} value={s}>{stateLabels[s]}</option>)}</SelectControl></label></div>
       {(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}{notice && <InlineNotice tone="success">{notice}</InlineNotice>}
-      {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}{page && !page.items.length && <p className="py-5 text-center text-fx-muted">No generated reports match.</p>}
+      {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}
+      {!loading && !loadError && page && !page.items.length && <p role="status" className="py-6 text-center text-fx-muted">
+        {cursors.length > 1 ? 'No more reports on this page.' : query.trim() || state ? 'No generated reports match these filters.'
+          : info.capabilities.includes('reports.generate')
+            ? <>No reports generated yet. Choose a template in the <Link className="font-semibold underline" to="/reports/library">Report Library</Link>.</>
+            : 'No generated reports are available.'}
+      </p>}
       {selected && <div className="space-y-2 rounded-card border border-fx-border p-3">
-        <div className="flex justify-between"><strong>{selected.template_name} · Run {selected.version} · {stateLabels[selected.state]}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
+        <div className="flex flex-wrap items-center justify-between gap-2"><strong className="min-w-0 [overflow-wrap:anywhere]">{selected.template_name} · Run {selected.version} · {stateLabels[selected.state]}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
         <p className="break-all text-xs text-fx-muted"><span className="font-mono">{selected.id}</span> · template revision {selected.template_revision}</p><RangeText range={selected.range} />
         {selected.coverage && <p>Valid sources · {selected.coverage.valid_sources}/{selected.coverage.required_sources}
           {' · '}Time covered · {timeCoverage(selected.coverage.time_fraction)}
@@ -175,7 +185,7 @@ function Runs({ info }: { info: ReportInfo }) {
         {selected.previous_run_id && <p className="break-all">Previous run · {selected.previous_run_id}</p>}
         {selected.artifacts.map(a => <p key={a.format} className="break-all text-xs text-fx-muted">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 <span className="font-mono">{a.sha256}</span></p>)}
       </div>}
-      <DataTable<ReportRun> label="Generated reports" rows={page?.items ?? []} rowKey={run => run.id} minWidth={760}
+      {!!page?.items.length && <DataTable<ReportRun> label="Generated reports" rows={page.items} rowKey={run => run.id} minWidth={760}
           columns={[
             { key: 'title', label: 'Report', className: 'max-w-sm [overflow-wrap:anywhere]', render: run => <><strong className="font-semibold text-fx-ink">{run.template_name}</strong><p className="text-xs text-fx-muted">Run {run.version} · Template revision {run.template_revision} · {displayUtc(run.created_at)}</p></> },
             { key: 'range', label: 'Range', className: 'whitespace-nowrap text-xs tabular-nums', render: run => <RangeText range={run.range} /> },
@@ -187,7 +197,7 @@ function Runs({ info }: { info: ReportInfo }) {
             {run.can_cancel && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(run, 'cancel')}>Cancel</Button>}
             {run.can_regenerate && info.capabilities.includes('reports.generate') && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(run, 'regenerate')}>Regenerate</Button>}
           </div> },
-          ]} />
+          ]} />}
       <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
     </div>
   </Card>;

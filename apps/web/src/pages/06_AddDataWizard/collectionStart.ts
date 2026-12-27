@@ -27,18 +27,32 @@ export function verifyCollectionReceipt(receipt: CollectionReceipt, requestId: s
   }
 }
 
-export function collectionFieldHint(
-  errors: ApiFieldError[], targets: Array<{ name: string; rows: Array<{ key: string }> }>,
-): string {
+export type FieldCell = 'key' | 'unit' | 'type' | 'address';
+
+export function fieldEditorId(rowId: string, cell: FieldCell): string {
+  return `mapping-${cell}-${rowId}`;
+}
+
+export function collectionFieldIssue(
+  errors: ApiFieldError[], targets: Array<{ name: string; rows: Array<{ id: string; key: string }> }>,
+) {
   for (const error of errors) {
-    const location = /^targets\[(\d+)\]\.items\[(\d+)\]/.exec(error.path);
-    const target = location && targets[Number(location[1])];
-    const row = target && target.rows[Number(location[2])];
-    if (!target || !row) continue;
-    const reason = error.code === 'DUPLICATE'
+    const location = /^targets\[(\d+)\]\.items\[(\d+)\](?:\.(\w+)|$)/.exec(error.path);
+    if (!location) continue;
+    const target = targets[Number(location[1])];
+    const row = target?.rows[Number(location[2])];
+    if (!row) continue;
+    const duplicate = error.code === 'DUPLICATE';
+    const reason = duplicate
       ? 'This signal key already exists. Check Signals or choose a unique key in Map fields.'
       : error.message || 'Check the field address, type and settings in Map fields.';
-    return target.name + ' / ' + row.key + '. ' + reason;
+    const cell: FieldCell = duplicate || location[3] === 'key' ? 'key'
+      : location[3] === 'unit' ? 'unit' : location[3] === 'data_type' ? 'type' : 'address';
+    // A rewrite has a distinct key/address. Never direct the operator to change the base asset for it.
+    return {
+      message: target.name + ' / ' + row.key + '. ' + reason,
+      editor: location[1] === '0' ? { id: row.id, key: row.key, cell } : undefined,
+    };
   }
-  return '';
+  return undefined;
 }

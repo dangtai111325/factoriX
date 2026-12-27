@@ -136,7 +136,7 @@ export function ReportSchedules({ info }: { info: ReportInfo }) {
     if (tab === 'schedules') return <ScheduleEditor existing={editing === 'new' ? undefined : editing as ReportSchedule} info={info} onSave={done} onCancel={() => setEditing(null)} />;
     return <ShiftEditor existing={editing === 'new' ? undefined : editing as Shift} onSave={done} onCancel={() => setEditing(null)} />;
   }
-  const page = tab === 'schedules' ? schedules.page : shifts.page;
+  const { page, loading, error: loadError } = tab === 'schedules' ? schedules : shifts;
   const canManage = tab === 'schedules' ? info.capabilities.includes('reports.schedule') : info.capabilities.includes('reports.shifts');
   return <Card title="Schedules & shifts" subtitle="Manage report schedules and production-day boundaries.">
     <div className="space-y-3 text-[13px]">
@@ -145,9 +145,12 @@ export function ReportSchedules({ info }: { info: ReportInfo }) {
           onClick={() => { setTab(t); setCursors([null]); setError(''); }}>{t === 'schedules' ? 'Schedules' : 'Production shifts'}</Button>)}
         {canManage && <Button size="sm" className="ml-auto" icon={<Plus size={14} />} onClick={() => setEditing('new')}>New {tab === 'schedules' ? 'schedule' : 'shifts'}</Button>}
       </div>
-      {(error || schedules.error || shifts.error) && <InlineNotice>{error || (tab === 'schedules' ? schedules.error : shifts.error)}</InlineNotice>}
-      {(tab === 'schedules' ? schedules.loading : shifts.loading) && <p role="status">Loading…</p>}
-      {page && !page.items.length && <p>No {tab} configured.</p>}
+      {(error || loadError) && <InlineNotice>{error || loadError}</InlineNotice>}
+      {loading && <p role="status">Loading…</p>}
+      {!loading && !loadError && page && !page.items.length && <p role="status" className="py-6 text-center text-fx-muted">
+        {cursors.length > 1 ? 'No more results on this page.' : tab === 'schedules'
+          ? 'No report schedules configured.' : 'No production shifts configured.'}
+      </p>}
       {tab === 'schedules' ? schedules.page?.items.map(s => <div key={s.id} className="space-y-1 border-b border-fx-border py-2">
         <strong>{s.name}</strong> · {s.enabled ? 'Enabled' : 'Paused'} · {frequencyLabels[s.frequency]}
         <p className="text-xs text-fx-muted">{s.timezone} · Next {displayUtc(s.next_run_at)} · Last success {displayUtc(s.last_success_at)} · r{s.revision}</p>

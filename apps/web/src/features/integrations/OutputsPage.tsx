@@ -186,7 +186,7 @@ function OutputsContent() {
     {notice && <p role="status" className="text-emerald-700">{notice}</p>}
     {loading && <Card><RemoteLoadingState subject="outputs" /></Card>}
     {!loading && !lost && !error && (items.length ? <OutputTable items={items} select={setAction} />
-      : <Card><RemoteEmptyState title="No outputs configured" description="Create a draft to review its destination and sources before activation." /></Card>)}
+      : !creating && !linked && <Card><RemoteEmptyState title="No outputs configured" description="Choose New output to select a destination and sources. Review the draft before you activate it." /></Card>)}
     {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={done} />}
   </section>;
 }

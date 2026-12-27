@@ -36,7 +36,7 @@ import { TestResultPanel } from '../05_Connections/TestResultPanel';
 import { DEFAULT_HTTP_RATE_LIMIT, httpPathsOfConnection, rateBudget } from '../05_Connections/httpRate';
 import { ALL_PROTOCOLS, matchesProtocolSearch } from '../05_Connections/protocolCatalog';
 import { FieldTable } from './FieldTable';
-import { collectionFieldHint, collectionRequestId, verifyCollectionReceipt, type CollectionReceipt } from './collectionStart';
+import { collectionFieldIssue, collectionRequestId, fieldEditorId, verifyCollectionReceipt, type CollectionReceipt, type FieldCell } from './collectionStart';
 import { reviewMapping } from './mappingReview';
 import { browseNodeLabel, confirmedPath, findBrowsedNodes, objectsPath, rememberFolder, type OpcBookmark, type OpcPath, type VisitedFolder } from './opcBrowse';
 import { ConfigureAddressModal } from './address-editors/ConfigureAddressModal';
@@ -274,6 +274,20 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const [pendingStartId, setPendingStartId] = useState<string>();
   const [receiptMessage, setReceiptMessage] = useState<string>();
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitField, setSubmitField] = useState<{ id: string; key: string; cell: FieldCell }>();
+  const pendingEditor = useRef<string>();
+  const editField = (rowId: string, cell: FieldCell) => {
+    pendingEditor.current = fieldEditorId(rowId, cell);
+    setCurrentStep(4);
+  };
+  useEffect(() => {
+    // useStepHistory may go back to the previous browser entry and restore its scroll position.
+    if (currentStep !== 4 || urlStep !== 4 || !pendingEditor.current) return;
+    const editor = document.getElementById(pendingEditor.current);
+    pendingEditor.current = undefined;
+    editor?.focus({ preventScroll: true });
+    editor?.scrollIntoView({ block: 'center', inline: 'center' });
+  }, [currentStep, urlStep]);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
@@ -457,8 +471,10 @@ const AuthorizedAddDataWizard: React.FC = () => {
     setTestResult(null);
     setLiveValues({});
     setSourceTimeValue(null);
+    setSubmitField(undefined);
+    if (!pendingStartId) setSubmitError(null);
     setAcceptUntested(false);
-  }, []);
+  }, [pendingStartId]);
 
   const chooseJob = (id: string, detail = connDetail) => {
     const next = detail?.jobs?.find((item) => item.id === id);
@@ -951,7 +967,12 @@ const AuthorizedAddDataWizard: React.FC = () => {
       {!!mappingReview.missingUnits.length && (
         <div>
           <p>{mappingReview.missingUnits.length} numeric field(s) without a unit. Enter units in Map fields or confirm these values are unitless.</p>
-          <p className="font-mono max-h-20 overflow-y-auto break-all">{mappingReview.missingUnits.map((row) => row.key || '(unnamed field)').join(', ')}</p>
+          <div className="flex flex-wrap gap-x-3 font-mono max-h-20 overflow-y-auto break-all">
+            {mappingReview.missingUnits.map(row => currentStep === 5 ? (
+              <button key={row.id} type="button" disabled={submitting || testing} className="underline py-1"
+                aria-label={`Edit unit for ${row.key}`} onClick={() => editField(row.id, 'unit')}>{row.key}</button>
+            ) : <span key={row.id}>{row.key || '(unnamed field)'}</span>)}
+          </div>
           {currentStep === 5 && (
             <label className="flex gap-2 items-start py-1">
               <input type="checkbox" disabled={submitting} checked={unitsReviewed} onChange={(e) => setAcceptedUnitless(e.target.checked ? mappingReview.unitKey : null)} />
@@ -1020,6 +1041,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
 
   const startCollecting = async () => {
     if (!selectedTargetId || !connDetail || !jobReady || !validateCurrentRows()) return;
+    setSubmitField(undefined);
     if (protocol === 'sql_database' && !sqlMappingVerified(testResult, testedSqlKey, sqlMappingKey)) {
       setSubmitError('Run the live SQL mapping test again after editing fields or the timestamp.');
       return;
@@ -1090,8 +1112,9 @@ const AuthorizedAddDataWizard: React.FC = () => {
     } catch (error) {
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.code !== 'COLLECTION_ALREADY_COMMITTED') {
         setPendingStartId(undefined);
-        const hint = collectionFieldHint(error.fieldErrors, targets);
-        setSubmitError([error.message, hint, 'This group was not applied. Correct the draft and retry.'].filter(Boolean).join(' '));
+        const issue = collectionFieldIssue(error.fieldErrors, targets);
+        setSubmitField(issue?.editor);
+        setSubmitError([error.message, issue?.message, 'This group was not applied. Correct the draft and retry.'].filter(Boolean).join(' '));
       } else {
         setSubmitError('The save is unconfirmed. Check the previous save before making changes.');
       }
@@ -2166,7 +2189,17 @@ const AuthorizedAddDataWizard: React.FC = () => {
                         <td className="py-1.5 px-3 text-[#657794] break-all">{buildAddressSummary(row, protocol, httpMethod)}</td>
                         <td className="py-1.5 px-3">{row.dataType}</td>
                         <td className="py-1.5 px-3 break-all">{row.unit.trim() || '—'}</td>
-                        <td className={`py-1.5 px-3 break-all ${liveValues[row.id] !== undefined ? 'text-emerald-700' : 'text-slate-400'}`}>{testing ? 'Reading…' : !testResult ? 'Not tested' : liveValues[row.id] ?? 'Not returned'}</td>
+                        <td className="py-1.5 px-3 break-all text-slate-600">
+                          {testing ? 'Reading…' : !testResult ? 'Not tested' : liveValues[row.id] !== undefined
+                            ? <span className="text-emerald-700">{liveValues[row.id]}</span>
+                            : <span className="inline-flex flex-wrap items-center gap-2">
+                                Not returned
+                                <button type="button" disabled={submitting} className="font-sans font-semibold text-blue-700 underline"
+                                  aria-label={`Check address for ${row.key}`} onClick={() => editField(row.id, 'address')}>
+                                  Check address
+                                </button>
+                              </span>}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -2183,7 +2216,13 @@ const AuthorizedAddDataWizard: React.FC = () => {
 
           {mappingNotes}
           <p className="text-[12px] text-slate-600">The job settings and all fields for {1 + rewriteRows.length} resource(s) are saved together. If a resource fails validation, the previous job stays unchanged.</p>
-          {submitError && <p role="alert" className="text-[12px] text-red-600">{submitError}</p>}
+          {submitError && <div role="alert" className="text-[12px] text-red-700">
+            <p>{submitError}</p>
+            {submitField && fields.some(row => row.id === submitField.id && row.key === submitField.key) && (
+              <button type="button" disabled={submitting || testing} className="py-1 font-semibold underline"
+                onClick={() => editField(submitField.id, submitField.cell)}>Edit {submitField.key} in Map fields</button>
+            )}
+          </div>}
           <div className="flex flex-wrap justify-between gap-2 pt-3 border-t border-slate-100">
             <Button variant="outline" size="sm" onClick={() => setCurrentStep(4)}>
               <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to fields

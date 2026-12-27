@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, gapCount, gapOrigin, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
 import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
 
 const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
@@ -78,4 +78,41 @@ test('a cancel racing completion reports the actual terminal status returned by 
   }
   assert.equal(canCancelBackfill('CANCELED'), false);
   assert.equal(cancelResult('CANCELED'), 'Backfill job canceled.');
+});
+
+test('a stalled sync summary aborts both GETs, shows a retry hint and permits a fresh read', async () => {
+  const reader = createSyncReader(10);
+  let aborted = 0;
+  await assert.rejects(reader.read(signal => {
+    const wait = () => new Promise<never>((_, reject) => signal.addEventListener('abort', () => {
+      aborted++;
+      reject(signal.reason);
+    }, { once: true }));
+    return readSyncTab('progress', wait, wait, async () => assert.fail('wrong tab'));
+  }), /too long to load.*retry/i);
+  assert.equal(aborted, 2);
+  assert.equal(await reader.read(async () => 'fresh'), 'fresh');
+});
+
+test('changing sync tabs or leaving the page discards old responses without cancelling a later read', async () => {
+  const reader = createSyncReader();
+  let deliver!: (v: string) => void;
+  const old = reader.read(() => new Promise<string>(resolve => { deliver = resolve; }));
+  const next = reader.read(signal => new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  deliver('out of date');
+  await assert.rejects(old, { name: 'AbortError' });
+  reader.cancel();
+  await assert.rejects(next, { name: 'AbortError' });
+  assert.equal(await reader.read(async () => 'active'), 'active');
+});
+
+test('Run Sync Now waits for a successful read and stays disabled while an action is pending', () => {
+  const ready = { role: 'CENTER' } as SyncStatusResponse;
+  assert.equal(canRunSync(null, false, false, null), false);
+  assert.equal(canRunSync(ready, true, false, null), false);
+  assert.equal(canRunSync(ready, false, true, null), false);
+  assert.equal(canRunSync(ready, false, false, 'Timeout'), false);
+  assert.equal(canRunSync(ready, false, false, null), true);
 });

@@ -5,9 +5,9 @@ import { renderToStaticMarkup } from 'react-dom/server.browser';
 import { ValidationSummary } from '../src/pages/15_Dashboards/studio/ValidationSummary';
 import type { DashboardDocument } from '../src/features/dashboard/types';
 
-function render(objects: unknown[], widgets: unknown[] = [], layout = 'canvas') {
+function render(objects: unknown[], widgets: unknown[] = [], layout = 'canvas', imported = false) {
   const doc = { widgets, objects, settings: { layout_mode: layout } } as DashboardDocument;
-  return renderToStaticMarkup(<ValidationSummary doc={doc} />);
+  return renderToStaticMarkup(<ValidationSummary doc={doc} imported={imported} />);
 }
 
 test('a newly inserted instrument is a static drawing until a source is bound', () => {
@@ -31,4 +31,21 @@ test('a configured binding confirms validation only, never current telemetry or 
   const indirect = render([], [{ type: 'alarm_summary', bindings: [] }], 'grid');
   assert.match(indirect, /No direct source bindings/);
   assert.doesNotMatch(indirect, /Static drawing/);
+});
+
+test('import distinguishes a static drawing from imported bindings and does not claim a validation pass', () => {
+  const drawing = render([{ kind: 'symbol', bindings: [] }], [], 'canvas', true);
+  assert.match(drawing, /Static drawing/);
+  assert.match(drawing, /Open in Studio to connect/);
+  assert.match(drawing, /Live data/);
+  const bound = render([{ kind: 'symbol', bindings: [{ id: 'b' }] }], [], 'canvas', true);
+  assert.match(bound, /1 source binding imported/);
+  assert.match(bound, /Verify live values/);
+  assert.doesNotMatch(bound, /Static drawing/);
+  const indirect = render([], [{ bindings: [] }], 'grid', true);
+  assert.match(indirect, /No direct source bindings/);
+  assert.doesNotMatch(indirect, /Static drawing/);
+  for (const result of [drawing, bound, indirect]) {
+    assert.doesNotMatch(result, /Every data source resolved|passed validation|Draft checks passed/i);
+  }
 });

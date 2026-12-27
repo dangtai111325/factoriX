@@ -161,13 +161,15 @@ export const RemoteEmptyState: React.FC<RemoteEmptyStateProps> = ({
 }) => {
   return (
     <div
-      className={`p-8 bg-white border border-[#E3EAF3] rounded-xl text-center flex flex-col items-center justify-center max-w-lg mx-auto my-6 ${className}`}
+      className={`flex min-w-0 flex-wrap items-start gap-3 text-left ${className}`}
     >
-      <div className="w-12 h-12 rounded-full bg-[#F1F5FA] flex items-center justify-center mb-3">
-        <Icon className="w-6 h-6 text-fx-muted" />
+      <div aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#EEF5FF]">
+        <Icon className="h-5 w-5 text-[#134074]" />
       </div>
-      <h3 className="text-[15px] font-bold text-[#111B37] mb-1">{title}</h3>
-      <p className="text-[13px] text-fx-muted mb-4 max-w-md">{description}</p>
+      <div className="min-w-0 flex-1">
+        <h3 className="mb-1 text-[15px] font-bold text-[#111B37]">{title}</h3>
+        <p className="max-w-prose text-[13px] leading-relaxed text-slate-600">{description}</p>
+      </div>
       {actionLabel && onAction && (
         <Button type="button" variant="primary" onClick={onAction}>
           {actionLabel}

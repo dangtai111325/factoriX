@@ -305,6 +305,11 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
     retryMirror,
   } = controls;
   const enabled = draft.enabled;
+  const originLimit = draft.factories.length >= STRICT_MAX_ORIGINS
+    ? `A model can include up to ${STRICT_MAX_ORIGINS} Edge origins.`
+    : draft.factories.length >= origins.length
+      ? 'Confirm another Edge installation to add more origins.'
+      : null;
   const unitIssues = validation.issues.filter((it) => it.role === 'unit');
   const globalIssues = validation.issues.filter((it) => it.role === 'global');
   const issueFor = (factoryIndex: number, role: StrictDraftIssue['role']) =>
@@ -587,10 +592,15 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
             );
           })}
 
-          <Button variant="outline" size="sm" onClick={addOrigin}
-            disabled={draft.factories.length >= STRICT_MAX_ORIGINS || draft.factories.length >= origins.length}>
-            Add Edge origin
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={addOrigin}
+              disabled={Boolean(originLimit) || originsLoading || Boolean(originsError)}>
+              Add Edge origin
+            </Button>
+            {originLimit && !originsLoading && !originsError && origins.length >= STRICT_MIN_ORIGINS && (
+              <span className="text-xs text-slate-600">{originLimit}</span>
+            )}
+          </div>
           <IssueList issues={globalIssues} />
           {validation.pending && (
             <p className="text-[12px] text-[#657794]" role="status">

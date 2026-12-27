@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
+import { fieldEditorId } from './collectionStart';
 import { indeterminateRef, useRangeSelection } from '../08_SignalsCatalog/useRangeSelection';
 import { ProtocolType } from '../../types';
 import { isNewProtocol } from '../../lib/protocols';
@@ -192,7 +193,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
             const fixedCount = registersFor(type);
             const live = liveValues?.[row.id];
             return (
-              <tr key={row.id} className={row.error ? 'bg-red-50/40' : selection.isSelected(row.id) ? 'bg-blue-50/40' : 'hover:bg-slate-50'}>
+              <tr key={row.id} className={row.error ? 'bg-red-50/40' : selection.isSelected(row.id) ? 'bg-blue-50/40' : 'hover:bg-slate-50 focus-within:bg-blue-50'}>
                 <td className={`${cell} w-6`}>
                   <input
                     type="checkbox"
@@ -203,7 +204,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                   />
                 </td>
                 <td className={cell}>
-                  <input aria-label="Signal key" value={row.key} onChange={(e) => update(row.id, { key: e.target.value })} className={`${mono} min-w-[110px]`} />
+                  <input id={fieldEditorId(row.id, 'key')} aria-label="Signal key" value={row.key} onChange={(e) => update(row.id, { key: e.target.value })} className={`${mono} min-w-[110px]`} />
                   {row.error && <p className="text-[10px] text-red-600 mt-0.5 max-w-[220px]">{row.error}</p>}
                   {!row.error && row.warning && <p className="text-[10px] text-amber-700 mt-0.5 max-w-[220px]">{row.warning}</p>}
                 </td>
@@ -213,7 +214,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                 {structured && <>
                   <td className={`${cell} min-w-[160px]`}>
                     <code className="block break-all text-[11px] text-[#657794]">{describeAddress(row, protocol)}</code>
-                    <button type="button" className="mt-0.5 text-[11px] font-semibold text-blue-700 hover:underline" onClick={() => onConfigureAddress?.(row)}>Configure Address</button>
+                    <button type="button" id={fieldEditorId(row.id, 'address')} className="mt-0.5 text-[11px] font-semibold text-blue-700 hover:underline" onClick={() => onConfigureAddress?.(row)}>Configure Address</button>
                   </td>
                   <td className={`${cell} font-mono text-[11px]`}>{String(row.structuredAddress?.native_type ?? '—')}</td>
                 </>}
@@ -229,12 +230,12 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                 )}
                 {json && (
                   <td className={cell}>
-                    <input aria-label="JSONPath" placeholder="$.status" value={row.jsonpath || ''} onChange={(e) => update(row.id, { jsonpath: e.target.value })} className={`${mono} min-w-[180px]`} />
+                    <input id={fieldEditorId(row.id, 'address')} aria-label="JSONPath" placeholder="$.status" value={row.jsonpath || ''} onChange={(e) => update(row.id, { jsonpath: e.target.value })} className={`${mono} min-w-[180px]`} />
                   </td>
                 )}
                 {protocol === 'opcua' && (
                   <td className={cell}>
-                    <input aria-label="Node ID" value={row.nodeId || ''} onChange={(e) => update(row.id, { nodeId: e.target.value })} className={`${mono} min-w-[260px]`} />
+                    <input id={fieldEditorId(row.id, 'address')} aria-label="Node ID" value={row.nodeId || ''} onChange={(e) => update(row.id, { nodeId: e.target.value })} className={`${mono} min-w-[260px]`} />
                   </td>
                 )}
                 {protocol === 'modbus' && (
@@ -247,7 +248,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                       </select>
                     </td>
                     <td className={cell}>
-                      <input aria-label="Offset" type="number" min={0} value={row.offset ?? ''} onChange={(e) => update(row.id, { offset: e.target.value })} className={`${mono} w-20 min-w-[72px]`} />
+                      <input id={fieldEditorId(row.id, 'address')} aria-label="Offset" type="number" min={0} value={row.offset ?? ''} onChange={(e) => update(row.id, { offset: e.target.value })} className={`${mono} w-20 min-w-[72px]`} />
                     </td>
                     <td className={cell}>
                       <select
@@ -310,14 +311,14 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                   </>
                 )}
                 <td className={cell}>
-                  <select aria-label="Signal type" value={row.dataType} onChange={(e) => update(row.id, { dataType: e.target.value as SignalDataType })} className={`${input} min-w-[100px] bg-white`}>
+                  <select id={fieldEditorId(row.id, 'type')} aria-label="Signal type" value={row.dataType} onChange={(e) => update(row.id, { dataType: e.target.value as SignalDataType })} className={`${input} min-w-[100px] bg-white`}>
                     {(Object.keys(DATA_TYPE_LABEL) as SignalDataType[]).map((t) => (
                       <option key={t} value={t}>{DATA_TYPE_LABEL[t]}</option>
                     ))}
                   </select>
                 </td>
                 <td className={cell}>
-                  <input aria-label="Unit" value={row.unit} placeholder="—" title="Leave blank for no unit. This label does not convert the value." onChange={(e) => update(row.id, { unit: e.target.value })} className={`${input} w-16`} />
+                  <input id={fieldEditorId(row.id, 'unit')} aria-label="Unit" value={row.unit} placeholder="—" title="Leave blank for no unit. This label does not convert the value." onChange={(e) => update(row.id, { unit: e.target.value })} className={`${input} w-16`} />
                 </td>
                 <td className={`${cell} text-center`}>
                   <input aria-label="Nullable" type="checkbox" checked={row.nullable} onChange={(e) => update(row.id, { nullable: e.target.checked })} />

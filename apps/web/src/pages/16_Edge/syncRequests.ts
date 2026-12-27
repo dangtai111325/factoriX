@@ -39,6 +39,42 @@ export function cancelResult(status: string): string {
   return status === 'CANCELED' ? 'Backfill job canceled.' : `Backfill job was not canceled. Current status: ${status}.`;
 }
 
+/** One foreground or polling read per tab. Never cancel or retry a write. */
+export function createSyncReader(timeoutMs = 15_000) {
+  let current: AbortController | null = null;
+  return {
+    cancel() { current?.abort(); },
+    async read<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+      current?.abort();
+      const controller = new AbortController();
+      current = controller;
+      const { signal } = controller;
+      let expired = false;
+      const timer = setTimeout(() => {
+        expired = true;
+        controller.abort();
+      }, timeoutMs);
+      try {
+        const result = await request(signal);
+        signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        // A failed parallel GET should not leave its sibling running.
+        controller.abort();
+        if (expired) throw new Error('Synchronization details took too long to load. Check the connection and retry.');
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        if (current === controller) current = null;
+      }
+    },
+  };
+}
+
+export function canRunSync(status: SyncStatusResponse | null, loading: boolean, busy: boolean, readFailure: string | null) {
+  return !!status && !loading && !busy && !readFailure;
+}
+
 // Avoid scanning the full inbox or outbox for an unrelated tab.
 export async function readSyncTab<S, P, B>(tab: SyncTab, status: () => Promise<S>,
   progress: () => Promise<P>, backfills: () => Promise<B>) {

@@ -54,7 +54,8 @@ function usePage<T>(path: string, refresh: number) {
   return { page: result?.path === path ? result.data : null, error, loading };
 }
 function Pages({ count, next, onPrevious, onNext }: { count: number; next: string | null; onPrevious: () => void; onNext: () => void }) {
-  return <div className="mt-3 flex items-center justify-end gap-2 border-t border-fx-border pt-3 text-xs text-fx-muted">
+  if (count === 1 && !next) return null;
+  return <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-fx-border pt-3 text-xs text-fx-muted">
     <Button icon={<ChevronLeft size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={count < 2} onClick={onPrevious}>Previous</Button>
     <span>Page {count}</span><Button icon={<ChevronRight size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={!next} onClick={onNext}>Next</Button>
   </div>;
@@ -85,10 +86,13 @@ function AlarmFilter({ kind, value, origin, factory, onChange }: {
     </label>
     <TextInput aria-label={'Search ' + label} placeholder={'Find ' + label.toLowerCase()} value={query}
       onChange={e => { setQuery(e.target.value); setCursors([null]); }} />
-    <div className="flex gap-2 text-xs">
+    <div className="flex flex-wrap gap-2 text-xs">
       {cursors.length > 1 && <Button type="button" size="sm" variant="ghost" onClick={() => setCursors(c => c.slice(0,-1))}>Previous options</Button>}
       {page?.next_cursor && <Button type="button" size="sm" variant="ghost" onClick={() => setCursors(c => [...c,page.next_cursor])}>More options</Button>}
       {loading && <span className="text-fx-muted">Loading</span>}
+      {!loading && !error && query.trim() && page && !options.length && (
+        <span role="status" className="text-fx-muted">No matching options.</span>
+      )}
     </div>
     {error && <InlineNotice>{error}</InlineNotice>}
   </div>;
@@ -153,6 +157,9 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
       <AlarmClockGuide />
       {history.error && <InlineNotice className="my-2">{history.error}</InlineNotice>}
       {history.loading && <RemoteLoadingState subject="timeline" className="!py-5" />}
+      {!history.loading && !history.error && history.page && !history.page.items.length && (
+        <p role="status" className="py-4 text-center text-fx-muted">No transitions available for this incident.</p>
+      )}
       <ol className="divide-y divide-fx-border">{history.page?.items.map(row => <li key={row.id} className="py-2">
         <strong>{transitionLabel(row.transition)}</strong> · <ActorLabel row={row} /> · sequence {row.sequence}
         <TransitionTimes row={row} />
@@ -244,7 +251,11 @@ function Incidents() {
         <Button icon={<FilterX size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => { setState('active'); setSeverity(''); setOrigin(''); setFactory(''); setAsset(''); setQuery(''); setCause(''); setShowAllLevels(false); resetPage(); }}>Clear filters</Button>
       </div>
       {loading && <RemoteLoadingState subject="alarms" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
-      {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No incidents match these filters.</p>}
+      {!loading && !error && page && !page.items.length && <p role="status" className="py-6 text-center text-fx-muted">
+        {cursor ? 'No more incidents on this page.' : severity || origin || factory || asset || cause || query.trim()
+          ? 'No incidents match these filters.' : state === 'active' ? 'No active incidents.'
+          : state === 'needs_action' ? 'No incidents need action.' : 'No incidents recorded yet.'}
+      </p>}
       {!!page?.items.length && <div>
         <div aria-hidden="true" className="hidden gap-2 border-y border-fx-border bg-[#F8FAFC] px-3 py-2 text-xs font-bold uppercase tracking-wide text-fx-muted sm:grid sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)]">
           <span>Rule / source</span><span>Severity / state</span><span>Activated (local)</span>
@@ -282,7 +293,10 @@ function History() {
         <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>
       </div>
       {loading && <RemoteLoadingState subject="history" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
-      {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No transitions match this incident filter.</p>}
+      {!loading && !error && page && !page.items.length && <p role="status" className="py-6 text-center text-fx-muted">
+        {cursor ? 'No more transitions on this page.' : incident.trim()
+          ? 'No transitions match this incident filter.' : 'No alarm transitions recorded yet.'}
+      </p>}
       {!!page?.items.length && <DataTable label="Alarm history" minWidth={720} rows={page.items} rowKey={row => row.id} columns={[
         { key: 'transition', label: 'Transition', render: row => <><Badge>{transitionLabel(row.transition)}</Badge><p className="mt-1 break-words text-xs text-fx-muted">{row.note}</p></> },
         { key: 'times', label: 'Local times', render: row => <TransitionTimes row={row} /> },
@@ -326,10 +340,17 @@ function Rules({ canManage }: { canManage: boolean }) {
     onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />;
   return <Card title="Alarm rules" subtitle="Rules are editable only at their owner installation."
     action={canManage && <Button icon={<Plus size={14} aria-hidden="true" />} size="sm" onClick={() => setEditing('new')}>New rule</Button>}>
-    <SearchField label="Search alarm rules" placeholder="Search rules" value={query} onChange={value => { setQuery(value); setCursors([null]); }} />
-    <Button icon={<RefreshCw size={14} aria-hidden="true" />} className="my-2" size="sm" variant="outline" onClick={reload}>Refresh</Button>
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="min-w-0 max-w-sm flex-1 basis-48">
+        <SearchField label="Search alarm rules" placeholder="Search rules" value={query} onChange={value => { setQuery(value); setCursors([null]); }} />
+      </div>
+      <Button icon={<RefreshCw size={14} aria-hidden="true" />} size="sm" variant="outline" onClick={reload}>Refresh</Button>
+    </div>
     {loading && <RemoteLoadingState subject="rules" className="!py-5" />}{error && <InlineNotice className="my-2">{error}</InlineNotice>}
-    {page && !page.items.length && <p className="py-6 text-center text-fx-muted">No rules match this search.</p>}
+    {!loading && !error && page && !page.items.length && <p role="status" className="py-6 text-center text-fx-muted">
+      {cursor ? 'No more rules on this page.' : query.trim() ? 'No rules match this search.'
+        : canManage ? 'No alarm rules yet. Choose New rule to monitor a source.' : 'No alarm rules are available.'}
+    </p>}
     {!!page?.items.length && <DataTable label="Alarm rules" minWidth={560} rows={page.items} rowKey={rule => rule.id} columns={[
       { key: 'name', label: 'Rule / source', render: rule => <div className="max-w-xs break-all"><strong>{rule.name}</strong><p className="text-xs text-fx-muted">{alarmSourceLabels[rule.source_kind]} · {rule.source_id}</p></div> },
       { key: 'condition', label: 'Condition', render: rule => <>{conditionLabels[rule.condition]}<p className="text-xs text-fx-muted">Revision {rule.revision}</p></> },

@@ -1,5 +1,5 @@
 import { useReplicationAccess } from './useReplicationAccess';
-import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
+import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, canRunSync, createSyncReader, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
 import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -102,9 +102,13 @@ export const SynchronizationPage: React.FC = () => {
   const [previewing, setPreviewing] = useState(false);
   const [mutating, setBusy] = useState(false);
   const busy = mutating || previewing;
+  const [reader] = useState(() => createSyncReader());
+  const [readFailure, setReadFailure] = useState<string | null>(null);
+  const canRun = canRunSync(status, loading, busy, readFailure);
 
-  const readTab = useCallback(async () => {
-    const { summary, queues, jobs } = await readSyncTab(tab, getSyncStatus, () => getSyncProgress('active'), listBackfillJobs);
+  const readTab = useCallback(async (signal: AbortSignal) => {
+    const { summary, queues, jobs } = await readSyncTab(tab, () => getSyncStatus(signal),
+      () => getSyncProgress('active', signal), () => listBackfillJobs(signal));
     return {
       summary,
       apply() {
@@ -123,9 +127,10 @@ export const SynchronizationPage: React.FC = () => {
     const generation = ++loadGeneration.current;
     setBackfillReady(false);
     setLoading(true);
+    setReadFailure(null);
     setError(null);
     try {
-      const { summary: s, apply } = await readTab();
+      const { summary: s, apply } = await reader.read(readTab);
       if (generation !== loadGeneration.current) return;
       apply();
       if (tab !== 'policies' || policyDirty.current) return;
@@ -134,7 +139,7 @@ export const SynchronizationPage: React.FC = () => {
       setSelectedEdgeId(selectedFleet.current);
       setPolicy(null);
       if (edge) {
-        const current = await getEdgePolicy(edge.id);
+        const current = await reader.read(signal => getEdgePolicy(edge.id, signal));
         if (generation !== loadGeneration.current) return;
         if (current.origin_installation_id !== edge.origin_installation_id) throw new Error('Policy and selected Edge do not match.');
         setDraftMode(current.default_mode);
@@ -143,22 +148,22 @@ export const SynchronizationPage: React.FC = () => {
       }
     } catch (err) {
       if (generation === loadGeneration.current) {
-        setError(err instanceof Error ? translateApiError(err) : 'Failed to load synchronization status.');
+        setReadFailure(err instanceof Error ? translateApiError(err) : 'Failed to load synchronization status.');
       }
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [readTab, tab]);
+  }, [readTab, reader, tab]);
 
   useEffect(() => {
     void load();
-    return () => { loadGeneration.current++; };
-  }, [load]);
+    return () => { loadGeneration.current++; reader.cancel(); };
+  }, [load, reader]);
 
   // Poll only the visible pane. Never reinitialise forms from background responses.
-  const readProgress = useCallback(async () => (await readTab()).apply, [readTab]);
+  const readProgress = useCallback(async () => (await reader.read(readTab)).apply, [reader, readTab]);
   const progressStatus = useBackgroundRefresh(
-    !loading && !busy && (tab === 'progress' || tab === 'backfill'), readProgress,
+    !loading && !busy && !readFailure && (tab === 'progress' || tab === 'backfill'), readProgress,
   );
 
   const handleEdgeSelect = (edgeId: string) => {
@@ -226,6 +231,7 @@ export const SynchronizationPage: React.FC = () => {
   };
 
   const handleRunSyncNow = async () => {
+    if (!canRun) return;
     setBusy(true);
     setError(null);
     try {
@@ -385,7 +391,7 @@ export const SynchronizationPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-2">
           {manageSync && (
-            <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
+            <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={!canRun}>
               Run Sync Now
             </Button>
           )}
@@ -417,13 +423,22 @@ export const SynchronizationPage: React.FC = () => {
       </div>
 
       {progressStatus}
+      {readFailure && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <div>
+            <p>{readFailure}</p>
+            {status && <p>Previously loaded details may be out of date.</p>}
+          </div>
+          <Button variant="secondary" disabled={busy || loading} onClick={() => void load()}>Retry loading</Button>
+        </div>
+      )}
       {loading && (!status || (tab === 'progress' && !progress)) && tab !== 'health' ? (
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
-          <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
+          <span role="status" className="flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Loading synchronization summary…
+          </span>
         </Card>
-      ) : tab !== 'health' && (!status || (tab === 'progress' && !progress)) ? (
-        <Button variant="secondary" onClick={() => void load()}>Retry</Button>
-      ) : tab === 'policies' ? (
+      ) : tab !== 'health' && (!status || (tab === 'progress' && !progress)) ? null : tab === 'policies' ? (
         !isCenter ? (
           !status?.paired ? (
             <Card className="p-6 space-y-3">

@@ -27,7 +27,8 @@ export function useReportPage<T>(path: string | null, refresh = 0) {
 export function PageControls({ cursors, next, setCursors }: {
   cursors: (string | null)[]; next: string | null | undefined; setCursors: React.Dispatch<React.SetStateAction<(string | null)[]>>;
 }) {
-  return <nav aria-label="Report pages" className="flex items-center justify-end gap-3 py-2 text-[13px] text-fx-muted">
+  if (cursors.length === 1 && !next) return null;
+  return <nav aria-label="Report pages" className="flex flex-wrap items-center justify-end gap-3 py-2 text-[13px] text-fx-muted">
     <Button size="sm" variant="outline" disabled={cursors.length <= 1} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
     <span aria-live="polite">Page {cursors.length}</span>
     <Button size="sm" variant="outline" disabled={!next} onClick={() => { if (next) setCursors(old => [...old, next]); }}>Next</Button>
