@@ -309,6 +309,15 @@ export interface IconMenuItem {
   separator?: boolean;
 }
 
+/** A floating menu is attached to the portal, outside the trigger's DOM subtree. */
+export function focusMenuItem(menu: HTMLDivElement, key: 'ArrowUp' | 'ArrowDown') {
+  const nodes = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
+  if (!nodes.length) return;
+  const index = nodes.indexOf(menu.ownerDocument.activeElement as HTMLButtonElement);
+  const next = key === 'ArrowDown' ? (index + 1) % nodes.length : index <= 0 ? nodes.length - 1 : index - 1;
+  nodes[next].focus();
+}
+
 /** Icon-only "⋮" menu. Keyboard: Enter/Space opens, arrows move, Escape closes and refocuses the button. */
 export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: IconMenuItem[]; className?: string; align?: 'left' | 'right'; floating?: boolean }> = ({
   label,
@@ -370,7 +379,7 @@ export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: I
     };
   }, [open, align, floating]);
 
-  const moveFocus = (event: React.KeyboardEvent) => {
+  const moveFocus = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Tab') return;
     if (event.key === 'Tab') {
       if (floating) buttonRef.current?.focus({ preventScroll: true });
@@ -379,10 +388,7 @@ export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: I
     }
     event.preventDefault();
     event.stopPropagation();
-    const nodes = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') || []);
-    if (!nodes.length) return;
-    const index = nodes.indexOf(document.activeElement as HTMLButtonElement);
-    nodes[event.key === 'ArrowDown' ? (index + 1) % nodes.length : (index - 1 + nodes.length) % nodes.length].focus();
+    focusMenuItem(event.currentTarget, event.key);
   };
 
   const mountMenu = (content: React.ReactElement) => floating
