@@ -499,7 +499,12 @@ async def _verify_viewer_in_chrome(credentials: dict[str, str]) -> None:
                     await page.locator("main").first.wait_for()
                     await page.locator("#login-password").wait_for(state="hidden")
                     await page.goto("/dashboards")
-                    await expect(page.get_by_text("No dashboards yet.", exact=True)).to_be_visible()
+                    await expect(
+                        page.get_by_text(
+                            "No dashboards available. Ask a dashboard editor to publish one for your team.",
+                            exact=True,
+                        )
+                    ).to_be_visible()
                     for label in ("Import", "New dashboard"):
                         await expect(page.get_by_role("button", name=label, exact=True)).to_have_count(0)
                     profile = await page.request.get("/api/v1/auth/me")
