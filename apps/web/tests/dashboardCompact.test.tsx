@@ -10,11 +10,12 @@ import { DashboardHeading, DashboardSampleTime } from '../src/features/dashboard
 import { WidgetFrame, type WidgetFrameProps } from '../src/features/dashboard/components/WidgetFrame';
 import { HistoryTableWidget } from '../src/features/dashboard/widgets/HistoryTableWidget';
 import { SparklineMatrixWidget, SummaryTableWidget } from '../src/features/dashboard/widgets/ex/R1TableAndCompareWidgets';
+import { CollectionWidget } from '../src/features/dashboard/widgets/ex/R1ValueAndListWidgets';
 import { trendCsv } from '../src/features/dashboard/runtime/trend';
 import { DividerWidget } from '../src/features/dashboard/widgets/DividerWidget';
 import { placeMenu } from '../src/components/common/controlGeometry';
 import { BUILTIN_TOKENS } from '../src/features/dashboard/theme';
-import type { WidgetRendererProps } from '../src/features/dashboard/types';
+import type { HistoryPoint, WidgetRendererProps } from '../src/features/dashboard/types';
 
 const theme = BUILTIN_TOKENS.factorix_light;
 const label = 'Factory with a complete process description and a long asset name';
@@ -136,6 +137,72 @@ test('a missing last historical contributor never falls back to a live value in 
   const html = render(<SparklineMatrixWidget {...props} />);
   assert.match(html, />—</);
   assert.doesNotMatch(html, />777|>321/);
+});
+
+test('sparkline matrix shows the historical endpoint, timestamp and quality together even when live data differs', () => {
+  const t = Date.parse('2026-12-27T17:00:01.123Z');
+  const renderHistory = (points: HistoryPoint[]) => {
+    const series = [{ label: 'Flow', binding: { id: 'flow' }, latest: { value: 777, quality: 'STALE', ts: t + 60000 },
+      history: { points, status: points.length ? 'OK' : 'NO_DATA' } }];
+    const props = { theme, size: { width: 460, height: 120 }, mode: 'view', data: { series },
+      options: { columns: ['latest', 'quality'], decimals: 0 } } as unknown as WidgetRendererProps;
+    const html = render(<SparklineMatrixWidget {...props} />);
+    assert.match(html, />Last in range</);
+    assert.match(html, />Last sample quality</);
+    assert.doesNotMatch(html, />777<|>STALE</);
+    assert.ok(!html.includes(timeFull(t + 60000)));
+    return html;
+  };
+  const raw = (time: number, v: number | null, q: string): HistoryPoint =>
+    ({ t: time, v, q, endpointPolicy: 'numeric_contributors' });
+  const excluded = raw(t + 1000, 900, 'BAD');
+  const measured = renderHistory([raw(t, 0, 'GOOD'), excluded, raw(t + 2000, null, 'GOOD')]);
+  assert.match(measured, />0</);
+  assert.match(measured, />GOOD</);
+  assert.ok(measured.includes(timeFull(t)));
+  assert.ok(!measured.includes(timeFull(t + 1000)));
+  assert.doesNotMatch(measured, />BAD<|>900</);
+
+  const bucket: HistoryPoint = { t, v: 50, q: null, bucket: {
+    first: 10, firstTs: t + 100, last: 90, lastTs: t + 500, lastQuality: 'UNCERTAIN', min: 10, max: 90, count: 2,
+  } };
+  const aggregate = renderHistory([bucket, excluded]);
+  assert.match(aggregate, />90</);
+  assert.match(aggregate, />UNCERTAIN</);
+  assert.ok(aggregate.includes(timeFull(t + 500)));
+  assert.ok(!aggregate.includes(timeFull(t)));
+  const legacy = renderHistory([{ ...bucket, bucket: { ...bucket.bucket!, lastTs: null, lastQuality: undefined } }]);
+  assert.match(legacy, />90</);
+  assert.match(legacy, />—</);
+  assert.ok(!legacy.includes(timeFull(t)));
+  for (const rows of [[], [excluded]]) {
+    const empty = renderHistory(rows);
+    assert.equal(empty.match(/>—</g)?.length, 2);
+    assert.ok(!empty.includes(timeFull(t + 1000)));
+  }
+});
+
+test('collection cards show the historical mode and range independently of live age and quality', () => {
+  const start = Date.parse('2026-08-01T01:00:00Z');
+  const history = { status: 'OK', points: [{ t: start, v: 20, q: 'GOOD' }, { t: start + 1000, v: 40, q: 'GOOD' }] };
+  function card(value_mode: string, state: string, withLatest = true) {
+    const latest = withLatest ? { ts: Date.now(), value: 777, state } : null;
+    const props = { theme, size: { width: 350, height: 170 }, mode: 'view', options: { value_mode, decimals: 0 },
+      timeRange: { start, end: start + 3600000 }, onPopupTrend: () => {},
+      data: { series: [{ label: 'Flow', binding: { id: 'flow' }, latest, history }] } } as unknown as WidgetRendererProps;
+    return render(<CollectionWidget {...props} />);
+  }
+  const avg = card('avg', 'bad');
+  assert.match(avg, />30</);
+  assert.match(avg, /Avg · /);
+  assert.doesNotMatch(avg, /ago|>777</);
+  assert.equal(avg, card('avg', 'good'));
+  assert.equal(avg, card('avg', 'good', false));
+  assert.match(avg, />Trend</);
+  const latest = card('latest', 'good');
+  assert.match(latest, />777</);
+  assert.match(latest, /ago/);
+  assert.doesNotMatch(latest, /Avg · /);
 });
 
 test('narrow history keeps source and quality, while counts follow the profile without changing CSV', () => {

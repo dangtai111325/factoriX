@@ -1123,6 +1123,7 @@ export class DashboardRuntimeStore {
                 bucket: sr.downsampled || p.record_kind === 'AGGREGATE' ? {
                   first: numOrNull(p.first), last: numOrNull(p.last),
                   firstTs: parseTs(p.first_ts), lastTs: parseTs(p.last_ts),
+                  lastQuality: p.last_quality ?? null,
                   min: numOrNull(p.min), max: numOrNull(p.max), count: numOrNull(p.count),
                 } : undefined,
               }))

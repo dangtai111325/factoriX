@@ -547,7 +547,17 @@ export function CollectionWidget({ options: o, data, theme, size, timeRange, mod
     <div style={{ width: size.width, height: size.height, overflowY: 'auto', padding: 2 }}>
       <div style={gridStyle}>
         {cards.map((card, cIdx) => {
-          const worst = card.items.some((i) => isDegraded(latestState(i)));
+          const rows = card.items.slice(0, 6).map((series) => ({
+            series,
+            reading: modeValue(series, valueMode, timeRange),
+          }));
+          const worst = rows.some(({ reading }) => isDegraded(reading.state));
+          const oldest = rows.reduce((t, { reading }) => Math.min(t, reading.ts ?? NaN), Infinity);
+          const caption = valueMode !== 'latest'
+            ? rows[0]?.reading.modeLabel
+            : Number.isFinite(oldest)
+              ? (rows.length > 1 ? 'Oldest reading · ' : '') + formatAge(oldest, now)
+              : null;
           return (
             <div
               key={card.key}
@@ -582,8 +592,7 @@ export function CollectionWidget({ options: o, data, theme, size, timeRange, mod
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {card.items.slice(0, 6).map((s, sIdx) => {
-                  const mv = modeValue(s, valueMode, timeRange);
+                {rows.map(({ series: s, reading: mv }, sIdx) => {
                   const deg = isDegraded(mv.state);
                   return (
                     <div
@@ -610,9 +619,9 @@ export function CollectionWidget({ options: o, data, theme, size, timeRange, mod
                 })}
               </div>
 
-              {card.items[0]?.latest?.ts && (
+              {(caption || onPopupTrend) && (
                 <div style={{ fontSize: 10, color: theme.text_muted, marginTop: 'auto', display: 'flex', justifyContent: 'space-between' }}>
-                  <span>{formatAge(card.items[0].latest.ts, now)}</span>
+                  <span>{caption}</span>
                   {onPopupTrend && (
                     <button
                       type="button"

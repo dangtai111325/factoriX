@@ -560,6 +560,7 @@ export interface HistoryBucket {
   last: number | null;
   firstTs: number | null;
   lastTs: number | null;
+  lastQuality?: string | null;
   min: number | null;
   max: number | null;
   count: number | null;
@@ -804,6 +805,7 @@ export interface HistorianPointRaw {
   last?: unknown;
   first_ts?: string | null;
   last_ts?: string | null;
+  last_quality?: string | null;
   min?: number | string | null;
   max?: number | string | null;
   count?: number | null;

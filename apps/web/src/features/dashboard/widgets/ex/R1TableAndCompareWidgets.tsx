@@ -7,8 +7,8 @@
  */
 import React, { useMemo, useState } from 'react';
 import type { Mapping, SeriesData, WidgetRendererProps } from '../../types';
-import { formatNumber, formatValue, isNumber, mapValue, thresholdColor, type ValueMode } from '../../format';
-import { historyNotes, modeValue, numericPoints, stats, timeTick, uniqueNotes, unitOf, VALUE_MODES } from '../data';
+import { formatNumber, formatValue, isNumber, mapValue, numericEndpoint, thresholdColor, type ValueMode } from '../../format';
+import { historyNotes, modeValue, numericPoints, stats, timeFull, timeTick, uniqueNotes, unitOf, VALUE_MODES } from '../data';
 import {
   BodyMessage,
   decimalsOf,
@@ -304,6 +304,22 @@ function MiniSparkline({ pts, color, height, trendStyle, fixedMin, fixedMax }: {
   );
 }
 
+// Match the same contributor as numericSummary, including a trailing BAD
+// or null raw row. Neither the current live reading nor a bucket start
+// describes the historical endpoint.
+function matrixEndpoint(points: ReturnType<typeof numericPoints>) {
+  for (let i = points.length - 1; i >= 0; i--) {
+    const p = points[i];
+    if (!numericEndpoint(p)) continue;
+    if (p.bucket) {
+      if (p.bucket.last == null) return null;
+      return { ts: p.bucket.lastTs, quality: p.bucket.lastQuality };
+    }
+    return { ts: p.t, quality: p.q };
+  }
+  return null;
+}
+
 export function SparklineMatrixWidget({ options: o, data, theme, size, mode, onPopupTrend }: WidgetRendererProps) {
   const sparkH = optInt(o, 'sparkline_height', 36, 24, 100);
   const cols = optStringList(o, 'columns', ['latest', 'trend']);
@@ -324,7 +340,7 @@ export function SparklineMatrixWidget({ options: o, data, theme, size, mode, onP
             <th style={{ textAlign: 'left', padding: '5px 8px', color: theme.text_muted, fontWeight: 600 }}>Source</th>
             {cols.map((c) => (
               <th key={c} style={{ textAlign: c === 'trend' ? 'center' : 'right', padding: '5px 8px', color: theme.text_muted, fontWeight: 600, textTransform: 'capitalize' }}>
-                {c}
+                {c === 'latest' ? 'Last in range' : c === 'quality' ? 'Last sample quality' : c}
               </th>
             ))}
           </tr>
@@ -333,6 +349,7 @@ export function SparklineMatrixWidget({ options: o, data, theme, size, mode, onP
           {data.series.slice(0, pageSize).map((s, idx) => {
             const pts = numericPoints(s.history?.points);
             const st = stats(pts);
+            const endpoint = matrixEndpoint(pts);
             const col = seriesColor(s, idx, theme);
             const delta = st.delta;
             return (
@@ -369,11 +386,14 @@ export function SparklineMatrixWidget({ options: o, data, theme, size, mode, onP
                               : c === 'unit'
                                 ? s.unit || '—'
                                 : c === 'quality'
-                                  ? s.latest?.quality || '—'
+                                  ? endpoint?.quality || '—'
                                   : '—';
                   return (
                     <td key={c} style={{ textAlign: 'right', padding: '4px 8px', fontFamily: MONO, color: theme.text }}>
                       {val}
+                      {c === 'latest' && endpoint?.ts != null && (
+                        <span style={{ display: 'block', fontSize: 10, color: theme.text_muted }}>{timeFull(endpoint.ts)}</span>
+                      )}
                     </td>
                   );
                 })}
