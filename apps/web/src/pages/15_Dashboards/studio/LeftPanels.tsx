@@ -3,6 +3,7 @@
  * "Add to selected widget"), Variables (resource variables) and Settings (theme, defaults, grid).
  */
 import React, { useMemo, useState } from 'react';
+import { countLabel } from '../../../lib/countLabel';
 import { EmptySymbols } from './StudioPrompts';
 import { bindingHint, nextRole, roleRemaining, sourceRequirement, widgetMatches } from '../../../features/dashboard/studioGuidance';
 import { filterSymbols, industryKeywords, type ShelfFilter, type SymbolShelf } from '../../../features/dashboard/symbolLibrary';
@@ -267,7 +268,7 @@ export const VariablesPanel: React.FC<{
         title={`Delete variable “${toDelete !== null ? doc.variables[toDelete]?.label || doc.variables[toDelete]?.id : ''}”?`}
         message={
           toDelete !== null && usage(doc.variables[toDelete].id) > 0
-            ? `${usage(doc.variables[toDelete].id)} widget(s) use it; their variable-bound sources will show an error until you rebind them. You can undo this.`
+            ? `Deleting this variable will affect ${countLabel(usage(doc.variables[toDelete].id), 'widget')}. Sources linked to it will show an error until you rebind them. You can undo the deletion.`
             : 'No widget uses it. You can undo this.'
         }
         confirmLabel="Delete"

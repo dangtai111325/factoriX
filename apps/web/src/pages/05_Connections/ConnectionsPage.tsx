@@ -32,6 +32,7 @@ import { Button } from '../../components/common/Button';
 import { api, ApiError } from '../../api/client';
 import { CommissionResult, runConnectionTest } from '../../lib/commissioning';
 import { timeAgo } from '../../lib/format';
+import { countLabel } from '../../lib/countLabel';
 import { PROTOCOL_LABEL } from '../../lib/protocols';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useSubmit } from '../../lib/useSubmit';
@@ -788,7 +789,9 @@ export const ConnectionsPage: React.FC = () => {
       <ConfirmDialog
         isOpen={access.canConfigure && Boolean(archivingConn)}
         title={`Archive "${archivingConn?.name}"?`}
-        message={`The connection is paused first. Its ${archivingConn?.signalsCount ?? 0} signal(s) stop collecting.`}
+        message={archivingConn?.signalsCount
+          ? `Pausing this connection stops data collection for ${countLabel(archivingConn.signalsCount, 'signal')} before archiving.`
+          : 'This connection will be paused and archived.'}
         confirmText="Pause and archive"
         busyLabel="Archiving…"
         cancelText="Cancel"

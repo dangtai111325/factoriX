@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { placeMenu } from '../../components/common/controlGeometry';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useDialogA11y } from '../../components/modals/useDialogA11y';
+import { countLabel } from '../../lib/countLabel';
 import { formatJsonText, jsonTokens } from './json';
 import type { FieldQuality, ModelState, QualitySummary } from './types';
 
@@ -61,10 +62,7 @@ export const QualityDot: React.FC<{ quality: FieldQuality; reason?: string | nul
   </span>
 );
 
-/** English labels for counted items in the Data Model screens. */
-export function countLabel(count: number, singular: string, plural = singular + 's'): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
+export { countLabel };
 
 /** Model-level data chip: "Live data", "1 source paused", "3 fields stale"… */
 export function qualityHeadline(q: QualitySummary | null | undefined): { tone: FieldQuality; text: string } | null {

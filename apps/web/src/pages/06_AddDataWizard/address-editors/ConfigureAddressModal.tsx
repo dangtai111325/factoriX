@@ -1,3 +1,4 @@
+import { countLabel } from '../../../lib/countLabel';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
@@ -206,7 +207,7 @@ export const ConfigureAddressModal: React.FC<ConfigureAddressModalProps> = ({
                         <li key={`${item.path}-${item.code}-${index}`}>{item.message}</li>
                       ))}
                       {validation.errors.length > 4 && (
-                        <li>…and {validation.errors.length - 4} more issue(s).</li>
+                        <li>…and {countLabel(validation.errors.length - 4, 'more issue')}.</li>
                       )}
                     </ul>
                   )}

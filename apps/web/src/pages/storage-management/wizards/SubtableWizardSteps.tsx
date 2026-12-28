@@ -1226,7 +1226,7 @@ export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onC
     : undefined;
   return (
     <div className="space-y-6">
-      <StepHeader title="Recording" subtitle="How changes of the bound field(s) are written to this subtable." />
+      <StepHeader title="Recording" subtitle="Choose when to write values from bound fields to this subtable." />
       <div className="space-y-2 max-w-2xl">
         {MODES.map((m) => {
           const disabled = (m.id === 'ON_NEW_EVENT' && hasSignalBinding) || (m.id === 'INTERVAL' && !intervalAllowed);

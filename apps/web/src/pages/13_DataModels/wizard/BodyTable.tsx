@@ -30,7 +30,7 @@ import { Button } from '../../../components/common/Button';
 import { CatalogIndex, missingLabel, signalRef, signalTooltip } from '../rules';
 import { FlatRow, fieldMessages, flatten } from '../spec';
 import { BodyNode, ContainerNode, FieldError, FieldNode, FieldQuality, ROUND_DIGITS_MAX, VALUE_TYPES, ValueType, isContainer } from '../types';
-import { Dialog, IconMenu, QualityDot } from '../ui';
+import { Dialog, IconMenu, QualityDot, countLabel } from '../ui';
 import { RuleText } from './RuleEditor';
 import { SIGNAL_DRAG_TYPE } from './DataTree';
 
@@ -566,7 +566,7 @@ export const BodyTable: React.FC<Props> = ({
                         type="button"
                         tabIndex={-1}
                         onClick={() => setRoundFor(field)}
-                        title={`Rounded to ${field.roundDigits} digit(s). Click to change.`}
+                        title={`Rounded to ${countLabel(field.roundDigits, 'decimal place')}. Click to change.`}
                         className="absolute -top-1.5 right-0 z-[1] text-[9px] font-bold px-1 rounded bg-[#EEF5FF] text-[#1D4ED8] border border-[#D2E3FA]"
                       >
                         ≈{field.roundDigits}

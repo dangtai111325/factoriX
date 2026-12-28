@@ -158,7 +158,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                 ref={indeterminateRef(headerState === 'some')}
                 checked={headerState === 'all'}
                 onChange={() => selection.setMany(ids, headerState !== 'all')}
-                aria-label={`Select all ${rows.length} fields`}
+                aria-label={rows.length === 1 ? 'Select field' : `Select all ${rows.length} fields`}
                 title="Select all fields. Shift+click a row checkbox to select a range."
               />
             </th>

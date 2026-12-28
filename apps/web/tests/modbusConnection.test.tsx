@@ -7,6 +7,13 @@ import { commissioningNextStep } from '../src/pages/05_Connections/commissioning
 
 const valid = { modbusHost: 'plc-01.example.local', modbusPort: 502, modbusTimeout: 3000, unitId: 0, modbusRetries: 0 };
 
+test('Modbus guidance distinguishes an empty host from a misplaced port', () => {
+  const message = (modbusHost: string) => validateModbusInputs({ ...valid, modbusHost }).modbusHost;
+  assert.equal(message('   '), 'Enter a host name or IP address.');
+  assert.match(message('plc.local:502'), /Port field/);
+  assert.equal(message('  plc.local  '), undefined);
+});
+
 test('Modbus validation preserves zero and distinguishes empty, fractional and out-of-range controls', () => {
   for (const modbusHost of ['plc-1', 'device.local', '192.0.2.10', '2001:db8::1']) {
     assert.deepEqual(validateModbusInputs({ ...valid, modbusHost }), {});

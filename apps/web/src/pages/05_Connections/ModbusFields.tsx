@@ -28,7 +28,9 @@ function validHost(value: string): boolean {
 
 export function validateModbusInputs(values: ModbusInputs): Record<string, string> {
   const errors: Record<string, string> = {};
-  if (!validHost(values.modbusHost.trim())) errors.modbusHost = 'Enter the PLC host name or IP address only. Put the port in the Port field.';
+  const host = values.modbusHost.trim();
+  if (!host) errors.modbusHost = 'Enter a host name or IP address.';
+  else if (!validHost(host)) errors.modbusHost = 'Enter only a host name or IP address. Put the port in the Port field.';
   for (const key of Object.keys(limits) as NumericKey[]) {
     const { label, min, max } = limits[key];
     if (!Number.isInteger(values[key]) || values[key] < min || values[key] > max) {

@@ -8,6 +8,7 @@ import { ModalPortal } from './ModalPortal';
 import { Button } from '../common/Button';
 import { useDialogA11y } from './useDialogA11y';
 import { useSubmit } from '../../lib/useSubmit';
+import { countLabel } from '../../lib/countLabel';
 import { ResourceTypeIcon, resourceTypeLabel } from '../common/ResourceTypeIcon';
 import {
   FIELD_BASE,
@@ -608,7 +609,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
                   )}
                   {preview.unchanged_children && preview.unchanged_children.length > 0 && (
                     <p className="text-[11px] text-slate-500">
-                      {preview.unchanged_children.length} unselected sub-unit(s) remain under {target.name}.
+                      {countLabel(preview.unchanged_children.length, 'unselected sub-unit')} will remain under {target.name}.
                     </p>
                   )}
                 </div>

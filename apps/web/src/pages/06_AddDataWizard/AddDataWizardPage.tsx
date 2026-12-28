@@ -1,3 +1,4 @@
+import { countLabel } from '../../lib/countLabel';
 import { collectorAccess } from '../../features/collector/collectorAccess';
 import { useAuth } from '../../features/auth';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -782,7 +783,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
   const siblingTsInfo = useMemo(() => {
     if (!isJson || !fields.length) return null;
     const withTs = fields.filter((row) => samples.some((s) => (protocol !== 'mqtt' || s.topic === row.topic) && row.jsonpath && hasSiblingTimestamp(s.root, row.jsonpath)));
-    return `${withTs.length} of ${fields.length} field(s) have a sibling source_timestamp in the captured sample.`;
+    return `The captured sample includes a sibling source_timestamp for ${withTs.length} of ${countLabel(fields.length, 'field')}.`;
   }, [fields, isJson, protocol, samples]);
 
   // ---------------------------------------------------------------- Step 4: OPC UA / Modbus
@@ -805,7 +806,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
     setNodeText('');
     invalidateTest();
     setNodeMessage(
-      `${added.length} node(s) added.${tsNode ? ` ${tsNode} is used as the source timestamp of every field.` : ''}`,
+      `Added ${countLabel(added.length, 'node')}.${tsNode ? ` ${tsNode} is used as the source timestamp of every field.` : ''}`,
     );
   };
 
@@ -846,7 +847,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
     const parsed = parseRegisterMap(mapText);
     const added = parsed.rows.map((partial) => emptyRow('modbus', partial));
     setFields((prev) => [...prev, ...added]);
-    setMapMessage(`${added.length} field(s) added.${parsed.errors.length ? ` ${parsed.errors.join(' ')}` : ''}`);
+    setMapMessage(`Added ${countLabel(added.length, 'field')}.${parsed.errors.length ? ` ${parsed.errors.join(' ')}` : ''}`);
     if (added.length) setMapText('');
     invalidateTest();
   };
@@ -966,7 +967,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
       <p>A successful read verifies the value only. Review these choices before starting collection.</p>
       {!!mappingReview.missingUnits.length && (
         <div>
-          <p>{mappingReview.missingUnits.length} numeric field(s) without a unit. Enter units in Map fields or confirm these values are unitless.</p>
+          <p>{countLabel(mappingReview.missingUnits.length, 'numeric field')} without a unit. Enter the missing units in Map fields or confirm that no units apply.</p>
           <div className="flex flex-wrap gap-x-3 font-mono max-h-20 overflow-y-auto break-all">
             {mappingReview.missingUnits.map(row => currentStep === 5 ? (
               <button key={row.id} type="button" disabled={submitting || testing} className="underline py-1"
@@ -983,7 +984,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
       )}
       {!!mappingReview.aliases.length && (
         <div>
-          <p>{mappingReview.aliases.length} shared source address(es). Remove duplicate fields or confirm that these are intentional aliases for the same source.</p>
+          <p>{countLabel(mappingReview.aliases.length, 'shared source address', 'shared source addresses')}. Remove duplicate fields or confirm that the aliases are intentional.</p>
           <ul className="max-h-32 overflow-y-auto list-disc pl-4 break-all">
             {mappingReview.aliases.map(({ id, labels }) => <li key={id}>{labels.join(' · ')}</li>)}
           </ul>
@@ -1516,7 +1517,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
               <p className="text-[#657794]">Preview shows available columns. In Review, the collector reads a fresh row and checks each field type, nullable setting and timestamp before collection starts.</p>
               {sqlPreviewError && <p role="alert" className="text-red-700">{sqlPreviewError}</p>}
               {preview && <>
-                <p role="status" className={preview.rows.length > 1 || preview.truncated ? 'text-red-700' : 'text-[#657794]'}>{preview.rows.length} row(s){preview.truncated ? ' (preview capped)' : ''}. {preview.rows.length > 1 || preview.truncated ? 'Snapshot requires at most one row.' : preview.rows.length ? 'Snapshot cardinality is valid.' : 'No observation will be emitted for an empty result.'}</p>
+                <p role="status" className={preview.rows.length > 1 || preview.truncated ? 'text-red-700' : 'text-[#657794]'}>{countLabel(preview.rows.length, 'row')}{preview.truncated ? ' (preview capped)' : ''}. {preview.rows.length > 1 || preview.truncated ? 'Snapshot requires at most one row.' : preview.rows.length ? 'The result fits a single snapshot.' : 'No observation will be emitted for an empty result.'}</p>
                 <div className="max-h-64 overflow-auto rounded-lg border border-slate-200">
                   <table className="w-full text-left"><thead className="bg-slate-50"><tr>{preview.columns.map((column) => <th key={column.name} className="px-2 py-1">{column.name} <span className="font-mono font-normal text-[#657794]">{column.type}</span></th>)}</tr></thead>
                     <tbody>{preview.rows.map((row, i) => <tr key={i}>{preview.columns.map((column) => <td key={column.name} className="max-w-64 truncate border-t border-slate-100 px-2 py-1 font-mono">{String(row[column.name] ?? 'NULL')}</td>)}</tr>)}</tbody>
@@ -1809,7 +1810,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                     <p id="wiz-browse-scope" className="text-[11px] text-slate-600">Searches the last 40 folders visited here. Open a folder to include its children.</p>
                     {browseSearch.trim() && (
                       <>
-                        <p role="status">{browseMatches.length} matches in visited folders{browseMatches.length > 50 ? '. Showing the first 50. Refine your search.' : '.'}</p>
+                        <p role="status">{countLabel(browseMatches.length, 'match', 'matches')} in visited folders{browseMatches.length > 50 ? '. Showing the first 50. Refine your search.' : '.'}</p>
                         <ul className="max-h-44 overflow-y-auto">
                           {browseMatches.slice(0, 50).map(({ node, path }, index) => (
                             <li key={index}>
@@ -1845,7 +1846,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                   return (
                     <div role="toolbar" aria-label={`Variables in ${folder}`} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <span className="text-[#657794]" aria-live="polite">
-                        <span className="font-semibold text-[#111B37]">{addedHere.length}</span> of {variables.length} variable(s) in {folder} selected
+                        <span className="font-semibold text-[#111B37]">{addedHere.length}</span> of {countLabel(variables.length, 'variable')} selected in {folder}
                       </span>
                       <span className="flex items-center gap-2">
                       <button
@@ -1856,7 +1857,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                           setFields((prev) => prev.filter((row) => !(row.nodeId && drop.has(row.nodeId))));
                           invalidateTest();
                         }}
-                        aria-label={`Clear the ${addedHere.length} selected variables of ${folder}`}
+                        aria-label={`Clear ${countLabel(addedHere.length, 'selected variable')} in ${folder}`}
                         className="font-semibold text-slate-600 hover:underline disabled:text-slate-400 disabled:no-underline"
                       >
                         Clear all
@@ -1879,7 +1880,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                           });
                           if (tsNode) setOpcTimestampNodeId(tsNode);
                           setFields((prev) => [...prev, ...added]);
-                          setNodeMessage(`${added.length} node(s) added.${tsNode ? ` ${tsNode} is used as the source time of every field.` : ''}`);
+                          setNodeMessage(`Added ${countLabel(added.length, 'node')}.${tsNode ? ` ${tsNode} is used as the source time of every field.` : ''}`);
                           invalidateTest();
                         }}
                         className="font-semibold text-emerald-700 hover:underline disabled:text-slate-400 disabled:no-underline"
@@ -2105,7 +2106,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
                     intervalChanges ? `${intervalMs} ms (changes from ${currentJobInterval} ms)` : `${intervalMs} ms`,
                   ]]
                 : []),
-              ['Fields', `${fields.length}${rewrites.length ? ` (+ ${rewrites.length * fields.length} on ${rewrites.length} similar resource(s))` : ''}`],
+              ['Fields', `${fields.length}${rewrites.length ? ` (+ ${rewrites.length * fields.length} on ${countLabel(rewrites.length, 'similar resource')})` : ''}`],
               ['Raw history', rawInherit ? 'Inherit installation Raw policy' : 'Off — no new Raw history'],
             ].map(([label, value]) => (
               <div key={label} className="flex justify-between gap-3 py-1.5">
@@ -2215,7 +2216,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
           </div>
 
           {mappingNotes}
-          <p className="text-[12px] text-slate-600">The job settings and all fields for {1 + rewriteRows.length} resource(s) are saved together. If a resource fails validation, the previous job stays unchanged.</p>
+          <p className="text-[12px] text-slate-600">The job settings and all fields for {countLabel(1 + rewriteRows.length, 'resource')} are saved together. If a resource fails validation, the previous job stays unchanged.</p>
           {submitError && <div role="alert" className="text-[12px] text-red-700">
             <p>{submitError}</p>
             {submitField && fields.some(row => row.id === submitField.id && row.key === submitField.key) && (
@@ -2321,9 +2322,9 @@ const AuthorizedAddDataWizard: React.FC = () => {
 
       <ConfirmDialog
         isOpen={clearFieldsOpen}
-        title={`Remove all ${fields.length} fields?`}
-        message="The mapped fields of this wizard are removed. Captured samples stay, so you can select fields again."
-        confirmText="Remove all"
+        title={fields.length === 1 ? 'Remove this field?' : `Remove all ${fields.length} fields?`}
+        message="This clears the mapping but keeps the captured samples. You can select fields again."
+        confirmText={fields.length === 1 ? 'Remove field' : 'Remove all'}
         variant="warning"
         onConfirm={() => {
           setFields([]);
@@ -2340,7 +2341,7 @@ const AuthorizedAddDataWizard: React.FC = () => {
           const parts = [
             targetResource ? targetResource.name || targetResource.code : '',
             selectedConnection?.name || '',
-            fields.length ? `${fields.length} mapped field${fields.length === 1 ? '' : 's'}` : '',
+            fields.length ? countLabel(fields.length, 'mapped field') : '',
           ].filter(Boolean);
           return `The settings of this wizard are not saved yet${parts.length ? ` (${parts.join(', ')})` : ''}. If you leave, they are discarded and nothing is collected.`;
         })()}
@@ -2382,7 +2383,7 @@ const HttpBudgetNote: React.FC<{ budget: ReturnType<typeof rateBudget> & { exist
   >
     {budget.existing > 0 && (
       <span className="block font-semibold mb-0.5">
-        Connection total: {budget.existing} path(s) already bound + {Math.max(budget.paths - budget.existing, 0)} added by this wizard.
+        This connection already uses {countLabel(budget.existing, 'path')}. This wizard adds {countLabel(Math.max(budget.paths - budget.existing, 0), 'path')}.
       </span>
     )}
     {budget.message}

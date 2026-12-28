@@ -1,3 +1,4 @@
+import { countLabel } from '../../../lib/countLabel';
 import React, { useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2, Search } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
@@ -423,7 +424,7 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ protocol, browse, onPi
             </div>
           )}
           {truncated && (
-            <p className="text-[10px] text-[#657794]">Showing the first {mapped.length} results; refine the prefix to narrow the list.</p>
+            <p className="text-[10px] text-[#657794]">Showing only {countLabel(mapped.length, 'result')}. Refine the prefix to narrow the list.</p>
           )}
           {onPickMany && (
             <div className="flex items-center justify-between gap-2 pt-0.5">

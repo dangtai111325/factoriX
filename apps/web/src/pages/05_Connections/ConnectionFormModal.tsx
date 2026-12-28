@@ -3,6 +3,7 @@ import { X, AlertCircle, Eye, EyeOff, Activity, Plus, Trash2, Loader2 } from 'lu
 import { ProtocolType, StructuredProtocol, ConnectionItem, EdgeItem } from '../../types';
 import { api, ApiError } from '../../api/client';
 import { CommissionResult, httpReadMethod, runConnectionTest } from '../../lib/commissioning';
+import { countLabel } from '../../lib/countLabel';
 import { ConnectorType, PROTOCOL_LABEL, isNewProtocol, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
 import { useApp } from '../../store/AppContext';
 import { ModalPortal } from '../../components/modals/ModalPortal';
@@ -928,7 +929,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
           {Object.keys(fieldErrors).length > 0 && (
             <div role="alert" tabIndex={-1} className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-800">
-              Check {Object.keys(fieldErrors).length} field(s). {Object.values(fieldErrors)[0]}
+              {countLabel(Object.keys(fieldErrors).length, 'field needs attention', 'fields need attention')}. {Object.values(fieldErrors)[0]}
               <button type="button" onClick={focusFirstError} className="ml-2 underline">Go to first error</button>
             </div>
           )}

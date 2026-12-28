@@ -112,6 +112,7 @@ async def test_bulk_address_is_all_or_nothing_with_per_item_errors() -> None:
         with pytest.raises(AppError) as exc:
             await collect.bulk_address_signals(None, uuid4(), uuid4(), body, "c")
         assert exc.value.status == 422 and exc.value.code == "BULK_ADDRESS_REJECTED"
+        assert "2 rows" in exc.value.message
         codes = {(e["index"], e["code"]) for e in exc.value.extra["item_errors"]}
         assert codes == {(1, "RESOURCE_VERSION_CONFLICT"), (2, "DUPLICATE"), (2, "UNKNOWN_FIELD")}
         assert db.executed == [] and bump.await_count == 0  # nothing written

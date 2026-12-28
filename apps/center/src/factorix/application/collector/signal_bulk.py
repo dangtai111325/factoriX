@@ -277,10 +277,12 @@ async def bulk_address_signals(session: AsyncSession, tenant_id: UUID, actor: UU
         if check.ok:
             planned.append((signal_id, signal, sources[signal_id], check))
     if item_errors:
+        rejected = len({e["index"] for e in item_errors})
+        rows = "1 row" if rejected == 1 else f"{rejected} rows"
         raise AppError(
             422,
             "BULK_ADDRESS_REJECTED",
-            f"No signal was changed because {len({e['index'] for e in item_errors})} item(s) have errors.",
+            f"No signals were changed. Correct the errors in {rows} and try again.",
             field_errors=[{"path": f"items[{e['index']}].{e['path']}", "code": e["code"]} for e in item_errors],
             extra={"item_errors": item_errors},
         )

@@ -1,6 +1,7 @@
 // Custom Rule language helpers for the editor (spec §3): reference rendering / resolution against the
 // catalog, a lightweight tokenizer for syntax highlighting, the function reference and `$` autocomplete.
 // The server stays authoritative: it resolves typed references on save and renders stored tokens.
+import { countLabel } from '../../lib/countLabel';
 import type { Catalog, CatalogResource, CatalogSignal } from './types';
 
 // ------------------------------------------------------------------ catalog index
@@ -553,7 +554,7 @@ function refCompletions(frag: string, from: number, index: CatalogIndex): Comple
         label: `$${t}`,
         insert: `$${t}[`,
         from,
-        detail: `${index.catalog.resources.filter((r) => r.type === t).length} resource(s)`,
+        detail: countLabel(index.catalog.resources.filter((r) => r.type === t).length, 'resource'),
         kind: 'type' as const,
       }));
   }

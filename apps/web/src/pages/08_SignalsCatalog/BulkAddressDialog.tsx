@@ -5,6 +5,7 @@ import { isEnterSubmit } from './enterSubmit';
 import { Button } from '../../components/common/Button';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { PROTOCOL_LABEL } from '../../lib/protocols';
+import { countLabel } from '../../lib/countLabel';
 import {
   ALL_TEXT_FIELDS,
   BulkPreviewRow,
@@ -169,7 +170,7 @@ export const BulkAddressDialog: React.FC<BulkAddressDialogProps> = ({ isOpen, si
           <div className="p-4 border-b border-slate-200 flex items-start justify-between gap-3">
             <div>
               <h3 id={titleId} className="text-[14px] font-bold text-[#111B37]">
-                Edit source address of {signals.length} signal{signals.length === 1 ? '' : 's'}
+                Edit {signals.length === 1 ? 'source address' : 'source addresses'} for {countLabel(signals.length, 'signal')}
               </h3>
               <p className="text-[12px] text-[#657794] mt-0.5">
                 {protocols.length ? protocols.map((p) => PROTOCOL_LABEL[p]).join(', ') : 'No bound signal selected'} · every row is previewed; nothing is changed
@@ -380,7 +381,7 @@ export const BulkAddressDialog: React.FC<BulkAddressDialogProps> = ({ isOpen, si
               {invalid.length
                 ? 'Fix or deselect the invalid rows first.'
                 : changed.length
-                  ? `The collector receives a new configuration for ${changed.length} signal(s).`
+                  ? `The collector will receive the updated configuration for ${countLabel(changed.length, 'signal')}.`
                   : 'Nothing to change yet.'}
             </span>
             <div className="flex gap-2">
@@ -388,7 +389,7 @@ export const BulkAddressDialog: React.FC<BulkAddressDialogProps> = ({ isOpen, si
                 Cancel
               </Button>
               <Button variant="primary" size="sm" disabled={applying || !changed.length || invalid.length > 0} onClick={() => void handleApply()}>
-                {applying ? 'Applying…' : `Apply to ${changed.length} signal${changed.length === 1 ? '' : 's'}`}
+                {applying ? 'Applying…' : `Apply to ${countLabel(changed.length, 'signal')}`}
               </Button>
             </div>
           </div>

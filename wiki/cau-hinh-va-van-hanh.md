@@ -16,6 +16,12 @@ Chọn một nút cha trong **Asset Hierarchy** rồi bấm **Add resource**. X�
 4. **S7, MC/SLMP, EtherNet/IP, FINS, ADS/AMS, BACnet/IP và SQL/Database**: đối chiếu loại kết nối, tuyến truy cập và mẫu địa chỉ ở [bảng giao thức](README.md#3-kết-nối-và-tín-hiệu). Dùng **Configure Address**, Browse và **Quick-Parse** nếu có; kiểm lại kết quả đã chuyển thành địa chỉ chuẩn trước khi map. Các tùy chọn xuất hiện theo giao thức, không sao chép nguyên cấu hình từ form giao thức khác. Với SQL, kiểm tài khoản chỉ đọc, tham số và preview một hàng Snapshot; zero/multirow không được hiểu là một giá trị hợp lệ.
 5. Lưu, rồi chọn dòng Connection để mở chi tiết. **Test connection** đọc nguồn được cấp quyền; đối chiếu kết quả trước khi tạo Job. Tab **Jobs** cho phép **Pause / Resume** từng Job; không xóa Job đang có Field. Nút đóng chi tiết và các nút đóng thông báo chỉ đóng giao diện. Chọn **Add data from this**, đúng tài sản cùng Site, cấu hình **Address / Fields**, xem **Review**, rồi **Start collecting**. Nếu signal tồn tại nhưng không có dữ liệu, so thời gian mẫu, kiểu/đơn vị, chất lượng, trạng thái Job, Collector và lịch sử lỗi. Thay đổi cấu hình không sửa lại các giá trị lịch sử đã ghi.
 
+### Sửa lỗi khi nhập địa chỉ
+
+Khi tạo kết nối Modbus TCP, nhập tên máy hoặc IP vào **Host** và nhập cổng riêng. **Retries** nhận từ 0 đến 5 lần thử lại. Nếu có nhiều ô sai, bấm **Go to first error** để tới ô đầu tiên cần sửa. Mỗi lần sửa xong một ô, kiểm tra số lỗi còn lại. Chọn **Cancel** rồi **Discard changes** để bỏ bản nháp.
+
+Nếu hệ thống từ chối cập nhật địa chỉ hàng loạt vì sai dữ liệu, các địa chỉ cũ được giữ nguyên. Số dòng cần sửa có thể ít hơn số lỗi vì một dòng có thể sai nhiều trường. Kiểm tra từng lỗi trên dòng đó trước khi áp dụng lại. Nếu có người vừa sửa cùng tín hiệu, tải lại danh sách và đối chiếu giá trị mới.
+
 ## Model, ghi lịch sử và dashboard
 
 - **Model Designer:** chọn tài sản và thông tin model trong **Basics**. Trong **Body**, tạo trường có key rõ ràng rồi chọn kiểu hoặc tham chiếu; dùng gợi ý `$` trong Rule Editor thay vì nhập định danh không chắc chắn. Kiểm preview body, lỗi field và trạng thái nguồn. **Review** kiểm lại phạm vi trước khi lưu. Mở **Live body** để xác nhận field thực, không dùng preview làm bằng chứng mọi tín hiệu đã được ghi. Khi duplicate, kiểm lại rule và tài sản đích; model tạm dừng không đồng nghĩa connection bị dừng. [Xem Designer và ví dụ](README.md#4-data-models-và-rules).

@@ -1,3 +1,4 @@
+import { countLabel } from './countLabel'
 import type { SqlSourceConfig } from '../types'
 /**
  * Client for the Center commissioning API (real tests run by the Edge collector):
@@ -366,10 +367,10 @@ export function extractCapture(samplesJson: unknown): { samples: CapturedSample[
   const warnings: string[] = ['Capture size limit reached.']
   if (summaries.length) {
     const topics = summaries.slice(0, 4).map((sample) => sample.topic.slice(0, 80)).join(', ')
-    warnings.push(`Summary only for ${summaries.length} group(s) (${topics}${summaries.length > 4 ? ', …' : ''}).`)
+    warnings.push(`Summary only for ${countLabel(summaries.length, 'group')} (${topics}${summaries.length > 4 ? ', …' : ''}).`)
   }
-  if (omitted) warnings.push(`Omitted ${omitted} group(s) containing ${Number(container?.omitted_messages) || 0} message(s).`)
-  if (rawOmitted) warnings.push(`Original text omitted for ${rawOmitted} group(s). Parsed values are available.`)
+  if (omitted) warnings.push(`Omitted ${countLabel(omitted, 'group')} containing ${countLabel(Number(container?.omitted_messages) || 0, 'message')}.`)
+  if (rawOmitted) warnings.push(`Original text omitted for ${countLabel(rawOmitted, 'group')}. Parsed values are available.`)
   if (omitted || summaries.length || !samples.length) warnings.push('Narrow the filter or paste a smaller sample to map missing values.')
   return { samples, browse, captureWarning: warnings.join(' ') }
 }

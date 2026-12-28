@@ -57,7 +57,7 @@ import {
   ValueType,
   isContainer,
 } from '../types';
-import { Banner, JsonBlock, Skeleton, StateChip, fieldCls, labelCls, sampleLabel } from '../ui';
+import { Banner, JsonBlock, Skeleton, StateChip, countLabel, fieldCls, labelCls, sampleLabel } from '../ui';
 import { BodyTable, DropPlace, LiveCell, RowActions } from './BodyTable';
 import { MapAllDialog, PasteJsonDialog } from './BuilderDialogs';
 import { DataTree } from './DataTree';
@@ -662,7 +662,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       if (issues.length) {
         setSaveIssues(issues);
         setStep(2);
-        // Same count as the body status bar ("N row(s) with errors"), not the raw issue count.
+        // Count rows with errors as the Body status bar does.
         const rows = errorsByUid(root, issues.filter((e) => e.severity !== 'warning')).size;
         const first = issues.find((e) => e.severity !== 'warning') || issues[0];
         setSaveError(`Not saved: ${rows} row${rows === 1 ? '' : 's'} need${rows === 1 ? 's' : ''} fixing. ${first.path ? `${first.path}: ` : ''}${first.message}`);
@@ -1175,7 +1175,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             )}
             {(specBlocking > 0 || blockingCount > 0) && (
               <Banner tone="error" action={<Button size="sm" variant="outline" onClick={() => setStep(2)}>Fix in Body</Button>}>
-                {Math.max(specBlocking, blockingCount)} problem(s) must be fixed before saving.
+                Fix {countLabel(Math.max(specBlocking, blockingCount), 'problem')} before saving.
               </Banner>
             )}
             {strictBlocking && (

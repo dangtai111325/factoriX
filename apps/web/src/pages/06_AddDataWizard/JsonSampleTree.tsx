@@ -1,3 +1,4 @@
+import { countLabel } from '../../lib/countLabel';
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Clock, Plus } from 'lucide-react';
 import { JNode, Leaf, childPath, leavesUnder, nodePreview } from './jsonTree';
@@ -96,7 +97,7 @@ export const JsonSampleTree: React.FC<JsonSampleTreeProps> = ({ root, selectedPa
                   type="button"
                   disabled={picked.length === leaves.length}
                   onClick={() => onPickObject(leaves)}
-                  aria-label={`Select all ${leaves.length} leaves under ${label}`}
+                  aria-label={`Select ${countLabel(leaves.length, 'leaf', 'leaves')} under ${label}`}
                   title="Select all leaves under this node"
                   className={`${actionCls} text-blue-600`}
                 >
@@ -106,7 +107,7 @@ export const JsonSampleTree: React.FC<JsonSampleTreeProps> = ({ root, selectedPa
                   type="button"
                   disabled={picked.length === 0}
                   onClick={() => onClearPaths(picked.map((leaf) => leaf.path))}
-                  aria-label={`Clear ${picked.length} selected leaves under ${label}`}
+                  aria-label={`Clear ${countLabel(picked.length, 'selected leaf', 'selected leaves')} under ${label}`}
                   title="Clear leaves under this node"
                   className={`${actionCls} text-slate-600`}
                 >
@@ -151,7 +152,7 @@ export const JsonSampleTree: React.FC<JsonSampleTreeProps> = ({ root, selectedPa
           aria-label="Filter fields"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder={`Filter ${allLeaves.length} fields by name or path…`}
+          placeholder={`Filter ${countLabel(allLeaves.length, 'field')} by name or path…`}
           className="flex-1 min-w-[160px] px-2 py-1 border border-slate-300 rounded text-[11px] font-mono"
         />
       </div>
