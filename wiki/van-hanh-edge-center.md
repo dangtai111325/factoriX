@@ -107,6 +107,8 @@ So thời điểm đọc tại Edge với thời điểm nhận ở Center trên
 
 ### Theo dõi đồng bộ và biểu đồ dài
 
+Trên Center, **Transmitting** cho biết dữ liệu đang được chuyển. Vài bản ghi chờ trong lúc truyền là bình thường. Khi thấy **Synchronization delayed**, đọc dòng bên dưới để phân biệt Edge đang đồng bộ bù với tín hiệu cũ hoặc đến chậm. Mở **Edge Instances** để đối chiếu trạng thái, lần ghi lịch sử cuối và phiên bản chính sách. Kiểm tra **Sync Health** nếu hàng chờ gửi hoặc nhận lâu hơn 12 giây, hoặc phía gửi có hơn 500 bản ghi chờ. Đồng bộ lần đầu và chính sách chưa áp dụng đủ cũng có thể làm tăng số Edge cần đồng bộ. Không chạy Backfill chỉ vì thấy có dữ liệu đang truyền.
+
 Trên Edge, kiểm tra **Center Connection** và **Synchronization → Sync Health**. Khi chưa có heartbeat thành công đầu tiên, liên kết đã ghép hiện `PAIRING`. Nếu quá 20 giây kể từ heartbeat thành công gần nhất, cả hai phía đánh giá liên kết là `OFFLINE` khi đọc lại trạng thái. Heartbeat mới đưa liên kết về `ONLINE`. Đợi đến lượt làm mới tiếp theo của tab hoặc chọn **Refresh**. Mất liên kết không xóa ghép nối và Edge vẫn thu thập cục bộ.
 
 Trạng thái kết nối và chính sách đồng bộ là hai thông tin riêng biệt. **Pause local sync** và **Resume local sync** chỉ thay đổi lựa chọn của Edge. Khi kết nối trở lại, xem **Progress** để kiểm tra hàng đợi và số thứ tự đã áp dụng. Liên kết `ONLINE` vẫn có thể đang xử lý dữ liệu tồn đọng hoặc tạm dừng theo chính sách.

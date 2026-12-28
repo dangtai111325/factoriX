@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.application.fleet.history import public_summary
 from factorix.application.fleet.progress import (
     FLEET_HAS_PENDING_SQL,
+    counts_as_catching_up,
     fleet_sync_progress as _fallback_fleet_sync_progress,
     fleet_sync_state as _fallback_fleet_sync_state,
 )
@@ -2160,7 +2161,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
         )
     online = sum(1 for e in eff_edges if e["link_status"] == "ONLINE")
     offline = sum(1 for e in eff_edges if e["link_status"] == "OFFLINE")
-    catching_up = sum(1 for e in eff_edges if str(e.get("sync_state")).upper() in {"INITIAL_SYNC", "CATCHING_UP"})
+    catching_up = sum(counts_as_catching_up(e) for e in eff_edges)
     unknown_progress = sum(1 for e in eff_edges if e.get("sync_progress") == "UNKNOWN")
     transmitting = sum(1 for e in eff_edges if e.get("sync_progress") == "TRANSMITTING")
     return {

@@ -178,10 +178,11 @@ async def test_fleet_state_tracks_local_work_and_sender_receipts_for_one_origin(
             VALUES (:tid,:edge,'signal_operational',:generation,'[[3,7]]','[[5,5]]')
         """, **params)
 
-        async def verify(state, progress):
+        async def verify(state, progress, catching_up=0):
             by_id = await service.get_fleet_edge(session, tenant_id=tenant, fleet_id=fleet)
             listing = await service.list_fleet_edges(session, tenant_id=tenant, sync_state=state)
             overview = await adapters.center_fleet_overview(session, tenant)
+            assert listing["summary"]["catching_up"] == overview["catching_up"] == catching_up
             for item in (by_id, listing["items"][0], overview["edges"][0]):
                 assert item["sync_state"] == state and item["sync_progress"] == progress
 
@@ -197,12 +198,18 @@ async def test_fleet_state_tracks_local_work_and_sender_receipts_for_one_origin(
         await verify("UP_TO_DATE", "EMPTY")  # unrelated tenant at the same installation
         for pending in ("RECEIVED", "APPLYING", "WAITING_METADATA"):
             await _sql(session, """
-                UPDATE replication_inbox SET origin_tenant_id=:source,state=:state WHERE tenant_id=:tid
+                UPDATE replication_inbox SET origin_tenant_id=:source, state=:state,
+                    received_at=statement_timestamp() WHERE tenant_id=:tid
             """, state=pending, **params)
             await verify("CATCHING_UP", "TRANSMITTING")
+            await _sql(session, """
+                UPDATE replication_inbox SET received_at=statement_timestamp()-interval '13 seconds'
+                WHERE tenant_id=:tid
+            """, **params)
+            await verify("CATCHING_UP", "CATCHING_UP", catching_up=1)
         await _sql(session, "UPDATE replication_inbox SET state='POLICY_EXCLUDED' WHERE tenant_id=:tid", **params)
         await _sql(session, "UPDATE fleet_installations SET desired_policy_revision=2 WHERE id=:fid", **params)
-        await verify("CATCHING_UP", "EMPTY")
+        await verify("CATCHING_UP", "EMPTY", catching_up=1)
         # Lost terminal ACK. A new heartbeat still advertises a live RECEIPTED stream.
         await _sql(session, """
             UPDATE fleet_installations SET applied_policy_revision=2,

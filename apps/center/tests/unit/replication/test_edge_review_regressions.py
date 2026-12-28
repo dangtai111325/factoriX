@@ -1464,6 +1464,25 @@ def test_fleet_progress_distinguishes_empty_light_delayed_unknown_and_terminal(p
     assert progress_fn(row({"oldest_pending_s": -1})) == "UNKNOWN"
 
 
+@pytest.mark.parametrize("changes,expected", [
+    ({"center_pending": True}, False),
+    ({"center_pending": True, "center_delayed": True}, True),
+    ({"sync_state": "INITIAL_SYNC"}, True),
+    ({"desired_policy_revision": 4, "applied_policy_revision": 3}, True),
+    ({"desired_paused": True, "center_delayed": True}, False),
+    ({"enrollment_state": "REVOKED", "center_delayed": True}, False),
+    ({"link_status": "OFFLINE"}, True),
+])
+def test_fleet_summary_distinguishes_active_and_late_work(changes, expected):
+    from factorix.application.fleet.progress import counts_as_catching_up, fleet_sync_progress, fleet_sync_state
+
+    row = {"link_status": "ONLINE", "sync_state": "UP_TO_DATE",
+           "health_summary_json": {"axes": {"sync_health": {"pending_outbox": 500, "oldest_pending_s": 12}}},
+           **changes}
+    effective = {**row, "sync_state": fleet_sync_state(row), "sync_progress": fleet_sync_progress(row)}
+    assert counts_as_catching_up(effective) is expected
+
+
 def test_fleet_sync_progress_helpers_are_shared_without_import_cycle():
     from factorix.application.fleet import progress as fleet_progress
 
@@ -1516,7 +1535,10 @@ async def test_center_fleet_overview_exposes_derived_sync_progress(monkeypatch):
     assert by_label["Unknown"]["sync_progress"] == "UNKNOWN" and by_label["Unknown"]["sync_state"] == "UNKNOWN"
     assert by_label["Delayed"]["sync_progress"] == "CATCHING_UP" and by_label["Delayed"]["sync_state"] == "CATCHING_UP"
     assert by_label["Paused"]["sync_progress"] == "PAUSED" and by_label["Paused"]["sync_state"] == "PAUSED"
-    assert result["catching_up"] == 2
+    # Only the delayed queue is catching up. A small in-flight batch retains
+    # the legacy per-edge state but must not raise a dashboard warning.
+    assert by_label["Light"]["sync_state"] == "CATCHING_UP"
+    assert result["catching_up"] == 1
     assert result["unknown_progress"] == 1
     assert result["transmitting"] == 1
 
@@ -1550,6 +1572,12 @@ async def test_list_fleet_edges_serializes_sync_progress_without_false_zero(monk
     assert by_label["Unknown"]["sync_state"] == "UNKNOWN"
     assert res["summary"]["transmitting"] == 1
     assert res["summary"]["unknown_progress"] == 1
+    # An unapplied policy is still outstanding even with a light transport.
+    assert res["summary"]["catching_up"] == 1
+    rows[0]["applied_policy_revision"] = rows[0]["desired_policy_revision"]
+    current = await fleet_svc.list_fleet_edges(SimpleNamespace(execute=AsyncMock()), tenant_id=uuid4())
+    assert current["summary"]["transmitting"] == 1
+    assert current["summary"]["catching_up"] == 0
 
 
 @pytest.mark.asyncio

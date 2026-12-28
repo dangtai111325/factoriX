@@ -36,6 +36,8 @@ The arrows describe ownership and recovery boundaries. They do not imply a singl
 
 #### Scope and compatibility of pending data
 
+Overview and the Fleet list count an initial sync or a backlog under `catching_up`. For compatibility an online peer with work in transit can still return `sync_state=CATCHING_UP`. If `sync_progress=TRANSMITTING` and no policy revision is outstanding, that peer alone does not raise a delay warning. Age over 12 seconds in the sender queue or the matching Center inbox, or more than 500 pending sender entries, indicates catch-up. Only RECEIVED, APPLYING and WAITING_METADATA rows for the current tenant, installation and origin tenant count as pending. Stale and delayed readings can independently raise an Overview warning.
+
 - Progress polls `view=active` using pending rows only. An explicit `view=ledger` reads retained counts and checkpoints together in a read-only repeatable snapshot. `sampled_at` dates the snapshot. Concurrent callers share that read within one HTTP process for the same tenant, installation, role and profile version. Completed batches can be reused for up to five seconds from the start of the read. The unqualified legacy view is unchanged.
 - A change in pending counts observed by an active poll invalidates the batch. During the 90 seconds after a detail request, a poll can start a background recount on such a difference, at least 30 seconds after the previous read started. Terminal-only changes require a fresh detail read after expiry. A failed refresh does not fall back to stale data. Each refresh still groups retained rows. This is an on-demand snapshot, not a durable per-write counter.
 

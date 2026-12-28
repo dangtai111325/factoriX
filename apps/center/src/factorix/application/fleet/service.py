@@ -27,6 +27,7 @@ from factorix.application.fleet.endpoint_policy import (
 from factorix.application.fleet.history import attach_history, public_summary
 from factorix.application.fleet.progress import (
     FLEET_HAS_PENDING_SQL,
+    counts_as_catching_up,
     fleet_sync_progress as _fleet_sync_progress,
     fleet_sync_state as _fleet_sync_state,
     optional_nonneg_int as _optional_nonneg_int,
@@ -1239,7 +1240,7 @@ async def list_fleet_edges(
         "total": len(items),
         "online": sum(1 for x in items if x["link_status"] == "ONLINE"),
         "offline": sum(1 for x in items if x["link_status"] == "OFFLINE"),
-        "catching_up": sum(1 for x in items if x["sync_state"] in {"INITIAL_SYNC", "CATCHING_UP"}),
+        "catching_up": sum(counts_as_catching_up(x) for x in items),
         "unknown_progress": sum(1 for x in items if x["sync_progress"] == "UNKNOWN"),
         "transmitting": sum(1 for x in items if x["sync_progress"] == "TRANSMITTING"),
         "revoked": sum(1 for x in items if x["enrollment_state"] == "REVOKED"),
