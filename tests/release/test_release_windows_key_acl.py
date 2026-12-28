@@ -97,13 +97,25 @@ def test_windows_broad_or_inherited_acl_is_rejected(tmp_path: Path) -> None:
         windows_key_acl.read_owner_only_key(inherited_file, 1024)
 
 
+def test_windows_key_with_an_additional_hard_link_is_rejected(tmp_path: Path) -> None:
+    directory, key = owner_only_fixture(tmp_path)
+    alias = directory / "alias.pem"
+    alias.hardlink_to(key)
+    assert key.stat().st_nlink == 2
+    for candidate in (key, alias):
+        with pytest.raises(windows_key_acl.WindowsKeyPolicyError, match="additional hard links"):
+            windows_key_acl.read_owner_only_key(candidate, 1024)
+
+
 def test_windows_reparse_link_is_rejected_when_supported(tmp_path: Path) -> None:
     _directory, key = owner_only_fixture(tmp_path)
     link = tmp_path / "link.pem"
     try:
         link.symlink_to(key)
-    except (OSError, NotImplementedError):
-        pytest.skip("Creating a Windows symlink is not permitted in this environment")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Windows requires the symbolic link privilege for this fixture (1314)")
     with pytest.raises(windows_key_acl.WindowsKeyPolicyError, match="link|reparse"):
         windows_key_acl.read_owner_only_key(link, 1024)
 

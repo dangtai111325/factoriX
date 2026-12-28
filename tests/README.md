@@ -21,6 +21,10 @@ tests/
 `tests/` **không** có `__init__.py`: `tests.simulators` là package thật, còn `tests.integration_guard` được import nhờ
 `rootdir` nằm trên `PYTHONPATH` (`pytest.ini` + `PYTHONPATH=".:…"` của CI).
 
+## Kiểm tra báo cáo bắt buộc
+
+Lệnh `python -B tests/required_report.py <đường-dẫn-xml>` đọc kết quả JUnit sau khi pytest thành công. Dùng `--require <tên-ca>` cho từng ca cần kiểm tra đích danh. Chạy các nhóm Windows, Linux và container riêng theo [quy trình xác minh](../harness/runbooks/verification.md). Khi máy Windows thiếu quyền tạo liên kết tượng trưng, ghi nhận ca chưa chạy. Bài kiểm liên kết cứng vẫn phải chạy riêng.
+
 ## `simulators/` — 5 giao thức OT
 
 `python -m tests.simulators` dựng một suite giả lập và in ra endpoint:

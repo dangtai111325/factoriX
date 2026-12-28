@@ -18,6 +18,12 @@ Identify the relevant layer: unit tests cover bounded logic, contract tests cros
 
 Use `firsthand`, `independently_reviewed`, `reported` or `unknown` for provenance, with sanitized evidence and observed revision/time where known. Do not upgrade reported evidence to firsthand. Required checks must pass; exceptions to scope must be explicit, not manufactured after failure. Verification, authorized technical disposition and owner business acceptance are separate; see [governance](../rules/governance.md).
 
+## Required release jobs
+
+The Linux release, recovery, listener and Windows contract jobs validate pytest exit status and JUnit evidence using `tests/required_report.py`. A missing or empty report, a skipped case, a failure, an error or a missing required test blocks that job. The Linux release command delegates the three Windows test modules to the Windows job and the entrypoint module to the container mounted at `/opt/factorix`. Check all of the jobs on the same SHA. A local user without the Windows file symlink privilege must record that limitation and use an authorized Windows runner for the outstanding case. A hard link test is a separate assertion.
+
+Keep the platform-specific XML artifacts and the native Windows Bootstrap test log with the revision. Native host discovery and child-process cancellation need Windows even after a successful Linux build. These CI checks neither publish a release nor authorize deployment.
+
 ## Separate test results from operational readiness
 
 For a distributed change follow [Edge and Center acceptance](edge-center-acceptance.md). Attach the exact SHA, image, roles, UTC interval, prerequisites, action, expected and observed result, metric definition, test counts and redacted evidence. Use PASS, FAIL, PARTIAL, BLOCKED, NOT_RUN or NOT_APPLICABLE per check. Record readiness, rollback image, cleanup and missing checks separately. A skipped isolated test, a green unit suite and a successful deployment each describe different evidence.
