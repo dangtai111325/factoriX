@@ -11,6 +11,7 @@ from uuid import UUID
 from fastapi import Depends, Header, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.data_api.contracts_v1 import wire_value
 from factorix.application.reports import calendar, catalog, definitions, engine, jobs, worker
 from factorix.application.reports import contracts as c
 from factorix.platform.errors import AppError
@@ -44,6 +45,7 @@ async def info(ctx: Ctx):
     return dict(
         role=ctx.who.role,
         capabilities=caps,
+        history_evidence=list(catalog.HISTORY_EVIDENCE),
         templates=list(get_args(c.TemplateKind)),
         limits=dict(
             max_blocks=c.MAX_BLOCKS,
@@ -80,11 +82,13 @@ async def templates(ctx: Ctx, q: Search = "", cursor: UUID | None = None, limit:
 
 @router.post(BASE + "/templates")
 async def create_template(body: c.Template, ctx: Ctx):
+    catalog.require_draft_evidence(body)
     return await definitions.save(ctx.session, ctx.who, "templates", body)
 
 
 @router.put(BASE + "/templates/{report_template_id}")
 async def update_template(report_template_id: UUID, body: c.TemplateEdit, ctx: Ctx):
+    catalog.require_draft_evidence(body)
     return await definitions.save(ctx.session, ctx.who, "templates", body, report_template_id)
 
 
@@ -94,6 +98,7 @@ async def duplicate(report_template_id: UUID, body: c.Revision, ctx: Ctx):
     if original["revision"] != body.expected_revision:
         raise definitions.changed()
     draft = c.Template.model_validate(original["spec"])
+    catalog.require_draft_evidence(draft)
     draft.name = draft.name[:150] + " (copy)"
     draft.destination_ids = []
     return await definitions.save(ctx.session, ctx.who, "templates", draft)
@@ -101,6 +106,7 @@ async def duplicate(report_template_id: UUID, body: c.Revision, ctx: Ctx):
 
 @router.post(BASE + "/templates/preview")
 async def preview(body: c.Preview, ctx: Ctx):
+    catalog.require_draft_evidence(body.template)
     rows, proof = await jobs.authorization(ctx.session, ctx.who, body.template)
     blocks = []
     left = engine.MAX_READINGS
@@ -116,7 +122,7 @@ async def preview(body: c.Preview, ctx: Ctx):
         raise AppError(503, "REPORT_PREVIEW_TIMEOUT", "Choose a smaller preview period.", retryable=True) from exc
     if proof != (await jobs.authorization(ctx.session, ctx.who, body.template))[1]:
         raise catalog.unavailable()
-    return worker.combine(blocks, body.range, sample=True)
+    return wire_value(worker.combine(blocks, body.range, sample=True))
 
 
 @router.get(BASE + "/runs")

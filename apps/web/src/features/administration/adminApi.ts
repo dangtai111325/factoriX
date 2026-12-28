@@ -3,7 +3,7 @@ import type { AuthUser } from '../auth/services/authClient';
 
 export type AdminUser = { id: string; login: string; email: string; full_name: string; role: string; locale: string; timezone: string; disabled: boolean; disabled_at: string | null; created_at: string | null };
 export type Role = { role: string; label: string; permissions: string[] };
-export type AuditEvent = { id: string; event_type: string; actor_id: string | null; entity_type: string | null; entity_id: string | null; occurred_at: string; severity: string; outcome: 'SUCCESS' | 'FAILED' | 'UNKNOWN'; before_json: Record<string, unknown> | null; after_json: Record<string, unknown> | null };
+export type AuditEvent = { id: string; actor_label?: string | null; object_label?: string | null; event_type: string; actor_id: string | null; entity_type: string | null; entity_id: string | null; occurred_at: string; severity: string; outcome: 'SUCCESS' | 'FAILED' | 'UNKNOWN'; before_json: Record<string, unknown> | null; after_json: Record<string, unknown> | null };
 export type AuditPage = { items: AuditEvent[]; next_cursor: string | null };
 export const hasPermission = (user: AuthUser | null | undefined, permission: string) => !!user?.permissions?.includes(permission);
 export function adminGet<T>(path: string, signal?: AbortSignal) { return api<T>('/api/v1' + path, { signal, cache: 'no-store' }); }

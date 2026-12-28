@@ -554,3 +554,49 @@ async def test_delete_journal_failure_retains_dashboard(env,monkeypatch):
     with pytest.raises(RuntimeError):
         await svc.delete_dashboard(SESSION,TENANT,ACTOR,UUID(d["id"]),CID,force=True)
     assert d["id"] in store.dashboards
+
+
+@pytest.mark.parametrize("kind,options,position", [
+    ("spatial_heatmap", {"coordinate_mode": "pixels"}, {"x": 121, "y": 45, "space": "pixels"}),
+    ("geomap", {}, {"x": 9.5, "y": 100, "space": "normalized"}),
+    ("node_graph", {"layout": "manual"}, {"x": 0, "y": 77, "space": "normalized"}),
+])
+async def test_dashboard_markers_round_trip(env, kind, options, position) -> None:
+    widget = kpi(**options)
+    widget["type"] = kind
+    widget["layout"]["lg"].update(w=6, h=6)
+    draft = await patch(await create(), document=document(widget))
+    assert "position" not in draft["document"]["widgets"][0]["bindings"][0]
+    widget["bindings"][0]["position"] = position
+    edited = await patch(draft, document=document(widget))
+    published = await publish(edited)
+    saved = published["document"]
+    assert saved["widgets"][0]["bindings"][0]["position"] == position
+    exported = await svc.export_dashboard(SESSION, TENANT, UUID(draft["id"]))
+    imported = await svc.import_dashboard(SESSION, TENANT, ACTOR, ImportIn(payload=exported), CID)
+    assert imported["document"] == saved
+    edited_again = await patch(published, document=draft["document"])
+    restored = await svc.restore_dashboard(SESSION, TENANT, ACTOR, UUID(draft["id"]),
+                                           RestoreIn(revision=1, version=edited_again["version"]), CID)
+    assert restored["document"] == saved
+
+
+@pytest.mark.parametrize("kind,position", [
+    ("geomap", {"x": 8}),
+    ("geomap", {"x": 0, "y": 101}),
+    ("geomap", {"x": 1, "y": 2, "space": "pixels"}),
+    ("node_graph", {"x": -1, "y": 0}),
+    ("node_graph", {"x": True, "y": 0}),
+    ("spatial_heatmap", {"x": 8193, "y": 1, "space": "pixels"}),
+    ("spatial_heatmap", {"x": "1", "y": 2}),
+    ("spatial_heatmap", {"x": 1, "y": 2, "latitude": 5}),
+    ("kpi", {"x": 1, "y": 2}),
+])
+async def test_dashboard_marker_rejects_invalid_coordinates_or_widget(env, kind, position) -> None:
+    widget = kpi()
+    widget["type"] = kind
+    widget["layout"]["lg"].update(w=6, h=6)
+    widget["bindings"][0]["position"] = position
+    err = await raises(patch(await create(), document=document(widget)))
+    assert err.code == "VALIDATION"
+    assert any("position" in issue["path"] for issue in err.extra["details"]["issues"])

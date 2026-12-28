@@ -1,8 +1,11 @@
-"""Demo V1 software update admin endpoints and authenticated agent poll endpoint."""
+"""Software update admin endpoints and authenticated agent poll endpoint."""
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
+
+import anyio
 
 from fastapi import Depends, Request
 from fastapi.responses import Response
@@ -13,6 +16,10 @@ from factorix.transport.http.deps import admin
 from factorix.transport.http.routing import RouteTable
 
 router = RouteTable()
+
+# Leave capacity for unrelated routes even if a slow filesystem blocks fsync
+# or the other listener owns the shared state lock.
+_state_io = anyio.CapacityLimiter(2)
 
 
 async def _read_bounded_poll_body(request: Request) -> bytes:
@@ -42,7 +49,7 @@ async def _read_bounded_poll_body(request: Request) -> bytes:
 @router.get("/api/software-updates/status")
 async def software_update_status(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
     del principal
-    return updates.admin_status()
+    return await anyio.to_thread.run_sync(updates.admin_status, limiter=_state_io)
 
 
 @router.post("/api/software-updates/check")
@@ -51,7 +58,7 @@ async def software_update_check(
     principal: dict[str, Any] = Depends(admin),
 ) -> dict[str, Any]:
     del body, principal
-    return updates.queue_check()
+    return await anyio.to_thread.run_sync(updates.queue_check, limiter=_state_io)
 
 
 @router.post("/api/software-updates/apply")
@@ -60,14 +67,14 @@ async def software_update_apply(
     principal: dict[str, Any] = Depends(admin),
 ) -> dict[str, Any]:
     del principal
-    return updates.queue_apply(body.release_id, body.plan_id)
+    return await anyio.to_thread.run_sync(updates.queue_apply, body.release_id, body.plan_id, limiter=_state_io)
 
 
 @router.post("/api/software-updates/agent/poll")
 async def software_update_agent_poll(request: Request) -> Response:
     raw_body = await _read_bounded_poll_body(request)
-    body_bytes, response_headers = updates.handle_agent_poll(
-        headers=request.headers,
-        raw_body=raw_body,
+    body_bytes, response_headers = await anyio.to_thread.run_sync(
+        partial(updates.handle_agent_poll, headers=request.headers, raw_body=raw_body),
+        limiter=_state_io,
     )
     return Response(content=body_bytes, media_type="application/json", headers=response_headers)

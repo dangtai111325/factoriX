@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from factorix.application.collector import connections
+from factorix.application.collector import collection_jobs, connections
 from factorix.application.collector.schemas import ConnectionPatch
 from factorix.application.replication import catalog_export
 from factorix.transport.http.routers import connections as job_routes
@@ -51,12 +51,12 @@ async def test_connection_patch_preserves_structured_job_fields(monkeypatch, pro
         if protocol == "siemens_s7":
             rev, version, timeout_ms, interval_ms = expected[0]
             monkeypatch.setattr(job_routes, "_ids", lambda _principal: (tenant, actor))
-            monkeypatch.setattr(job_routes, "_locked_job", AsyncMock(return_value={
+            monkeypatch.setattr(collection_jobs, "_locked_job", AsyncMock(return_value={
                 "id": first, "connection_id": connection_id, "name": "Default Job", "mode": "POLL", "version": version,
                 "timeout_ms": timeout_ms, "interval_ms": interval_ms, "enabled": True, "source_config_json": {}, "protocol": protocol,
             }))
-            monkeypatch.setattr(job_routes, "fetch_one", AsyncMock(side_effect=[None, {"id": first, "version": version + 1, "config_revision": rev + 1}]))
-            monkeypatch.setattr(job_routes, "notify_config_changed", AsyncMock())
+            monkeypatch.setattr(collection_jobs, "fetch_one", AsyncMock(side_effect=[None, {"id": first, "version": version + 1, "config_revision": rev + 1}]))
+            monkeypatch.setattr(collection_jobs, "notify_config_changed", AsyncMock())
             result = await job_routes.patch_job(str(first), job_routes.JobPatch(version=initial[0][1], interval_ms=1500), {}, session, {})
             assert result["version"] == initial[0][1] + 1
-            assert job_routes.fetch_one.await_args.args[2]["interval_ms"] == 1500
+            assert collection_jobs.fetch_one.await_args.args[2]["interval_ms"] == 1500

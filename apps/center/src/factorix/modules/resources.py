@@ -3281,14 +3281,21 @@ async def promote_resource(
 
 
 async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID, factory_id: UUID) -> dict[str, Any]:
-    """Read-only inventory for the owner's scoped Cell simplification; no source values or secrets."""
+    """Read-only preview of promoting Cell children within one selected subtree."""
     import hashlib
-    factory = await _resource(session,tenant_id,factory_id)
-    if factory.get("type_key") not in {"site","plant"} or not factory.get("parent_id") or factory.get("archived_at"):
-        raise AppError(409,"INVALID_FACTORY","Select an active factory below its enterprise.")
-    parent = await _resource(session,tenant_id,as_uuid(factory["parent_id"]))
-    if parent.get("type_key")!="enterprise":
-        raise AppError(409,"INVALID_FACTORY","Select a factory directly under its enterprise.")
+
+    factory = await _resource(session, tenant_id, factory_id)
+    if (factory["type_key"] not in {"site", "plant"} or not factory.get("parent_id")
+            or factory.get("archived_at") or factory.get("status") != "ACTIVE"):
+        raise AppError(409, "INVALID_FACTORY", "Select an active site or plant below an enterprise.")
+    parent = await _resource(session, tenant_id, as_uuid(factory["parent_id"]))
+    ancestors = await _ancestor_chain(session, tenant_id, parent)
+    root = ancestors[-1]
+    if root.get("parent_id"):
+        raise AppError(409, "INVALID_FACTORY", "The parent chain is incomplete or cyclic.")
+    enterprise = parent if len(ancestors) == 1 else await _resource(session, tenant_id, as_uuid(root["id"]))
+    if enterprise["type_key"] != "enterprise":
+        raise AppError(409, "INVALID_FACTORY", "Select a site or plant below an enterprise.")
     params={"tid":tenant_id,"fid":factory_id}
     rows=await fetch_all(session,"""WITH RECURSIVE subtree(id,path) AS (
         SELECT id,ARRAY[id] FROM resources WHERE tenant_id=:tid AND id=:fid
@@ -3307,16 +3314,24 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
     cells=[]
     blockers=[]
     by_id={str(row["id"]):row for row in rows}
-    all_cells=await fetch_all(session,"SELECT r.id FROM resources r JOIN resource_types t ON t.id=r.type_id WHERE r.tenant_id=:tid AND t.key='cell'",{"tid":tenant_id})
-    if {str(row["id"]) for row in all_cells}!={str(row["id"]) for row in rows if row["type_key"]=="cell"}:
-        blockers.append({"code":"OUTSIDE_FACTORY","message":"Other Cells exist outside the selected factory."})
-    permitted = {"enterprise": {"site", "plant"}, "site": {"zone"}, "plant": {"zone"}, "zone": {"line", "machine"}, "line": {"cell", "machine"}, "cell": {"machine"}}
+    # The scope is the selected branch. Other plants can have their own Cells.
+    policy = await _hierarchy_mode(session, tenant_id)
+    allowed = set(STRUCTURAL_CONTAINS_PAIRS)
+    if policy == "strict":
+        pairs = await fetch_all(
+            session,
+            """SELECT parent_type_key, child_type_key FROM type_adjacency
+               WHERE tenant_id = :tenant_id AND relation_code = 'CONTAINS'""",
+            {"tenant_id": tenant_id},
+        )
+        allowed.update((pair["parent_type_key"], pair["child_type_key"]) for pair in pairs)
     for row in rows:
         owner = parent if str(row["id"]) == str(factory_id) else by_id.get(str(row["parent_id"]))
-        if (owner is None or row["type_key"] not in permitted.get(owner["type_key"], set())
+        if (owner is None or not row["type_key"]
+                or (policy == "strict" and (owner["type_key"], row["type_key"]) not in allowed)
                 or row["path_code"] != join_path_code(owner["path_code"], row["code"])
                 or row["site_id"] != factory["site_id"] or row["status"] != "ACTIVE" or row.get("archived_at")):
-            blockers.append({"code":"INVALID_GRAPH","message":"Hierarchy type, path, status or operational site is inconsistent."})
+            blockers.append({"code": "INVALID_GRAPH", "message": "Hierarchy type, path, status or operational site is inconsistent."})
     edges = await fetch_all(session,"""SELECT rr.id,rr.from_id,rr.to_id,rr.revision FROM resource_relations rr JOIN relation_types rt ON rt.id=rr.relation_type_id
         WHERE rr.tenant_id=:tid AND rt.code='CONTAINS' AND rr.valid_to IS NULL
         AND (rr.from_id=ANY(CAST(:ids AS uuid[])) OR rr.to_id=ANY(CAST(:ids AS uuid[]))) ORDER BY rr.id""",{"tid":tenant_id,"ids":ids})
@@ -3327,8 +3342,9 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
     prefix=str(factory["path_code"])+"/"
     if await fetch_one(session,"SELECT id FROM resources WHERE tenant_id=:tid AND left(path_code,CAST(:n AS integer))=:prefix AND NOT id=ANY(CAST(:ids AS uuid[])) LIMIT 1",{"tid":tenant_id,"n":len(prefix),"prefix":prefix,"ids":ids}):
         blockers.append({"code":"PATH_CONFLICT","message":"Unrelated resources share the factory path."})
-    if parent.get("archived_at") or parent.get("status")!="ACTIVE" or any(not row.get("acquisition_job_id") for row in bindings):
-        blockers.append({"code":"INVALID_DEPENDENCY","message":"The enterprise or a source binding is inconsistent."})
+    if (any(row.get("archived_at") or row.get("status") != "ACTIVE" for row in ancestors)
+            or any(not row.get("acquisition_job_id") for row in bindings)):
+        blockers.append({"code": "INVALID_DEPENDENCY", "message": "An ancestor or a source binding is inconsistent."})
     final_siblings=set()
     for row in rows:
         if row["type_key"]=="cell": continue
@@ -3339,8 +3355,6 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
             if key in final_siblings:
                 blockers.append({"code":"DUPLICATE","message":"The final hierarchy would contain duplicate siblings."})
             final_siblings.add(key)
-    if await fetch_one(session,"SELECT id FROM resources WHERE tenant_id=:tid AND parent_id=:parent AND (lower(code)='binh-duong' OR lower(name)='binh duong')",{"tid":tenant_id,"parent":parent["id"]}):
-        blockers.append({"code":"SITE_EXISTS","message":"A Binh Duong grouping already exists; inspect it first."})
 
     cell_ids=[as_uuid(row["id"]) for row in rows if row["type_key"]=="cell"]
     pending_blockers: dict[UUID,set[str]] = {}
@@ -3351,20 +3365,32 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
         ):
             for pending in await fetch_all(session,query,{"tid":tenant_id,"ids":cell_ids}):
                 pending_blockers.setdefault(as_uuid(pending["resource_id"]),set()).add(code)
-    policy=await _hierarchy_mode(session,tenant_id)
     for row in rows:
-        if row["type_key"]!="cell": continue
-        parent_row=by_id.get(str(row["parent_id"]))
-        impact=await permanent_delete_impact(session,tenant_id,as_uuid(row["id"]),pending_blockers=pending_blockers)
-        if not parent_row or parent_row["type_key"]!="line":
-            impact["blockers"].append({"code":"INVALID_CELL_PARENT","message":"Cell parent must be a Line."})
-        if row.get("archived_at") or any(child.get("type_key")!="machine" for child in impact["direct_children"]):
-            impact["blockers"].append({"code":"INVALID_CELL_CHILD","message":"Only active Cells with direct Machine children are supported."})
+        if row["type_key"] != "cell":
+            continue
+        impact = await permanent_delete_impact(
+            session, tenant_id, as_uuid(row["id"]), pending_blockers=pending_blockers,
+        )
+        # Independent promotion plans cannot model multiple removed levels.
+        owner = by_id.get(str(row["parent_id"]))
+        if not owner or owner["type_key"] == "cell":
+            impact["blockers"].append({"code": "INVALID_CELL_PARENT", "message": "Review nested Cells separately."})
         blockers.extend(impact["blockers"]+impact["conflicts"]+impact["strict_violations"])
         cells.append(impact)
-    preserved=[row for row in rows if row["type_key"]!="cell"]
-    digest=hashlib.sha256(json.dumps({"factory":factory_id,"parent":parent["id"],"parent_version":parent["version"],"resources":rows,"signals":signals,"bindings":bindings,"edges":edges,"hierarchy_mode":policy,"cell_tokens":[cell["impact_token"] for cell in cells]},sort_keys=True,default=str).encode()).hexdigest()
-    return {"factory_id":str(factory_id),"factory_name":factory["name"],"enterprise_id":str(parent["id"]),"cell_ids":[cell["resource_id"] for cell in cells],"cells":cells,"machine_ids":[str(row["id"]) for row in preserved if row["type_key"]=="machine"],"resources":rows,"signals":signals,"bindings":bindings,"factory_code":factory["code"],"version":factory["version"],"inventory_digest":digest,"blockers":blockers,"can_apply":bool(cells) and not blockers,"target":"Enterprise / Binh Duong / Plant / Zone / Line / Machine"}
+    digest = hashlib.sha256(json.dumps({
+        "factory": factory_id, "enterprise": enterprise["id"], "parent": parent["id"],
+        "parent_version": parent["version"], "resources": rows, "signals": signals,
+        "bindings": bindings, "edges": edges, "hierarchy_mode": policy,
+        "cell_tokens": [cell["impact_token"] for cell in cells], "blockers": blockers,
+    }, sort_keys=True, default=str).encode()).hexdigest()
+    return {
+        "factory_id": str(factory_id), "factory_name": factory["name"], "enterprise_id": str(enterprise["id"]),
+        "cell_ids": [cell["resource_id"] for cell in cells], "cells": cells,
+        "machine_ids": [str(row["id"]) for row in rows if row["type_key"] == "machine"],
+        "resources": rows, "signals": signals, "bindings": bindings, "factory_code": factory["code"],
+        "version": factory["version"], "inventory_digest": digest, "blockers": blockers,
+        "can_apply": bool(cells) and not blockers, "target": factory["path_code"],
+    }
 
 
 async def factory_restructure_impact(session: AsyncSession, tenant_id: UUID, factory_id: UUID) -> dict[str, Any]:

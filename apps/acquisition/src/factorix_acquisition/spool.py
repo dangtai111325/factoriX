@@ -15,18 +15,28 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sqlite3
 import threading
+import time
+from datetime import datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Iterable
 
 logger = logging.getLogger(__name__)
 
+# One receipt per identified CloudEvent destination. A new packet beyond
+# this budget evicts old receipts only, never an observation.
+MQTT_RECEIPT_LIMIT = 65_536
+MQTT_RECEIPT_AGE_S = 24 * 3600
 TERMINAL_STATES = frozenset({"ACKED", "QUARANTINED", "DEAD"})
 # Full VACUUM copies every live page while holding the spool lock; only allow it when cheap.
 VACUUM_MAX_LIVE_BYTES = 64 * 1024 * 1024
 # Approximate per-row overhead (columns + 5 indexes) on top of the payload for the occupancy estimate.
 ROW_OVERHEAD_BYTES = 320
+# Leave free space for ACKs, checkpoint and bounded maintenance, even with an uncapped backlog.
+MAINTENANCE_FREE_BYTES = 64 * 1024 * 1024
 
 # (event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id)
 SpoolRow = tuple[str, str, int, str, bytes, int, str, str | None]
@@ -44,6 +54,10 @@ _SPOOL_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("created_at", "TEXT NOT NULL DEFAULT ''"),
     ("signal_id", "TEXT"),
 )
+
+
+class SpoolCapacityExceeded(Exception):
+    """The whole attempted spill was rolled back. The caller still owns the batch."""
 
 
 class AcquisitionSpool:
@@ -86,12 +100,16 @@ class AcquisitionSpool:
         )
         self.connection.commit()
         self._pending = 0
+        self._oldest_pending_created: str | None = None
         self.overflow_dropped_count = 0  # kept for metrics compatibility; pending rows are never evicted
         self.expired_count = 0
         self._count_alarm = False
         self._bytes_alarm = False
+        self._page_size = int(self.connection.execute("PRAGMA page_size").fetchone()[0])
+        self._wal_path = Path(str(path) + "-wal")
         self._occupied_estimate = 0
         self._newest: dict[str, int] = {}
+        self._epoch_floor: dict[str, int] = {}
         self._rebuild_counters()
         self.refresh_occupancy()
         self.expire_stale()
@@ -123,7 +141,6 @@ class AcquisitionSpool:
                 max_age_hours = 0.0
         if max_age_hours <= 0:
             return 0
-        from datetime import datetime, timezone, timedelta
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
         with self._lock:
             with self.connection:
@@ -147,13 +164,45 @@ class AcquisitionSpool:
 
     def _rebuild_counters(self) -> None:
         with self._lock:
+            self._data_version = self.connection.execute("PRAGMA data_version").fetchone()[0]
             self._pending = int(self.connection.execute("SELECT count(*) FROM spool WHERE state = 'PENDING'").fetchone()[0])
             self._newest = {
                 str(row[0]): int(row[1])
                 for row in self.connection.execute(
-                    "SELECT signal_id, max(seq) FROM spool WHERE state = 'PENDING' AND signal_id IS NOT NULL GROUP BY signal_id"
+                    "SELECT signal_id, max(seq) FROM spool WHERE state = 'PENDING' AND signal_id IS NOT NULL "
+                    "GROUP BY signal_id ORDER BY max(seq)"
                 )
             }
+            self._refresh_pending_head()
+
+    def _refresh_pending_head(self) -> None:
+        """One indexed lookup per rebuild or terminal batch, never from a heartbeat."""
+        self._oldest_pending_created = None
+        if self._pending:
+            try:
+                row = self.connection.execute(
+                    "SELECT created_at FROM spool INDEXED BY spool_pending_created_idx "
+                    "WHERE state = 'PENDING' ORDER BY created_at LIMIT 1"
+                ).fetchone()
+                if row and isinstance(row[0], str):
+                    self._oldest_pending_created = row[0]
+            except sqlite3.Error:
+                # Diagnostics must not change the outcome of a committed ACK.
+                pass
+
+    def oldest_pending_age_s(self) -> float | None:
+        """Age since SQLite admission, independent of the observation's source time."""
+        stamp = self._oldest_pending_created
+        if not stamp or not self._pending:
+            return None
+        try:
+            created = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                return None
+            age = (datetime.now(timezone.utc) - created).total_seconds()
+            return round(age, 3) if age >= 0 else None
+        except (ValueError, OverflowError):
+            return None
 
     def _compact_if_bloated(self) -> None:
         with self._lock:
@@ -181,71 +230,243 @@ class AcquisitionSpool:
     ) -> int:
         return self.add_many([(event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id)])
 
-    def add_many(self, rows: Iterable[SpoolRow]) -> int:
-        """Insert failed/spilled observations in one SQLite transaction (idempotent on event_uid)."""
+    def add_durable(
+        self, rows: Iterable[SpoolRow], *, max_pending: int = 0, max_bytes: int = 0,
+        receipts: dict[str, bytes] | None = None,
+    ) -> int:
+        """Commit a complete MQTT event fan-out before PUBACK, including a WAL sync."""
+        with self._lock:
+            self.connection.execute("PRAGMA synchronous=FULL")
+            try:
+                return self.add_many(rows, max_pending=max_pending, max_bytes=max_bytes, receipts=receipts)
+            finally:
+                self.connection.execute("PRAGMA synchronous=NORMAL")
+
+    def _wal_bytes(self) -> int:
+        try:
+            return self._wal_path.stat().st_size
+        except FileNotFoundError:
+            return 0
+
+    def _wal_reserve(self, rows: int, growth: int) -> int:
+        # SQLite exposes the current WAL size but not the dirty-page set via
+        # Python. Budget a frame per changed leaf (table plus five indexes),
+        # sequence and internal pages, and all newly allocated pages.
+        pages = int(self.connection.execute("PRAGMA page_count").fetchone()[0])
+        frames = min(pages, 6 + 6 * rows) + (max(0, growth) + self._page_size - 1) // self._page_size
+        return 32 + frames * (self._page_size + 24)
+
+    def _reserve_bytes(self, rows: int, live: int, growth: int, limit: int) -> None:
+        wal = self._wal_bytes()
+        reserve = self._wal_reserve(rows, growth)
+        if limit > 0 and live + wal + reserve > limit:
+            self._bytes_alarm = True
+            raise SpoolCapacityExceeded(f"live pages + WAL + write reserve exceed {limit} bytes")
+        # A checkpoint can extend the main file before the WAL is released.
+        checkpoint = max(0, live - self.path.stat().st_size)
+        if shutil.disk_usage(self.path.parent).free < MAINTENANCE_FREE_BYTES + checkpoint + reserve:
+            self._bytes_alarm = True
+            raise SpoolCapacityExceeded("insufficient disk space for WAL and maintenance")
+
+    def _new_rows(self, items: list[SpoolRow]) -> list[SpoolRow]:
+        # Do this under BEGIN IMMEDIATE. Even INSERT OR IGNORE advances
+        # sqlite_sequence on duplicates, which otherwise dirties the WAL at cap.
+        unique: dict[str, SpoolRow] = {}
+        for row in items:
+            if int(row[2]) >= self._epoch_floor.get(str(row[1]), 1):
+                unique.setdefault(row[0], row)
+        uids = list(unique)
+        for start in range(0, len(uids), 500):
+            chunk = uids[start : start + 500]
+            binds = ",".join("?" for _ in chunk)
+            for existing in self.connection.execute(f"SELECT event_uid FROM spool WHERE event_uid IN ({binds})", chunk):
+                del unique[existing[0]]
+        return list(unique.values())
+
+    def _unreceipted(self, rows: list[SpoolRow], receipts: dict[str, bytes], now: int) -> list[SpoolRow]:
+        # Create the optional schema only on the first identified packet.
+        # All DDL and writes are in the caller's BEGIN IMMEDIATE transaction.
+        self.connection.execute(
+            """CREATE TABLE IF NOT EXISTS mqtt_receipts (
+                ordinal INTEGER PRIMARY KEY,
+                receipt BLOB NOT NULL UNIQUE,
+                event_uid TEXT NOT NULL UNIQUE,
+                tenant_id TEXT NOT NULL,
+                stored_s INTEGER NOT NULL,
+                confirmed INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        # Keep evidence beyond ordinary pruning of ACKED rows. A missing
+        # spool row alone is not proof of delivery (e.g. expired or DEAD).
+        self.connection.execute(
+            """CREATE TRIGGER IF NOT EXISTS mqtt_receipt_confirm
+               AFTER DELETE ON spool WHEN OLD.state = 'ACKED'
+               BEGIN
+                 UPDATE mqtt_receipts SET confirmed = 1 WHERE event_uid = OLD.event_uid;
+               END"""
+        )
+        fresh = []
+        for row in rows:
+            prior = self.connection.execute(
+                """SELECT s.state, r.confirmed, r.stored_s FROM mqtt_receipts r
+                   LEFT JOIN spool s ON s.event_uid = r.event_uid
+                   WHERE r.receipt = ?""",
+                (receipts[row[0]],),
+            ).fetchone()
+            if prior and 0 <= now - prior["stored_s"] < MQTT_RECEIPT_AGE_S:
+                if prior["state"] in ("PENDING", "ACKED") or prior["confirmed"]:
+                    continue
+            fresh.append(row)
+        return fresh
+
+    def _save_receipts(self, rows: list[SpoolRow], receipts: dict[str, bytes], now: int, max_bytes: int) -> None:
+        self.connection.executemany(
+            """INSERT OR REPLACE INTO mqtt_receipts (receipt, event_uid, tenant_id, stored_s)
+               VALUES (?, ?, ?, ?)""",
+            ((receipts[row[0]], row[0], row[1], now) for row in rows),
+        )
+        # Small spools must leave room for payloads and WAL even at steady state.
+        limit = min(MQTT_RECEIPT_LIMIT, max(1, max_bytes // 4096)) if max_bytes > 0 else MQTT_RECEIPT_LIMIT
+        # Indexed range deletion. Explicit INTEGER PRIMARY KEY survives VACUUM.
+        self.connection.execute(
+            "DELETE FROM mqtt_receipts WHERE ordinal <= (SELECT max(ordinal) FROM mqtt_receipts) - ?",
+            (limit,),
+        )
+
+    def add_many(
+        self, rows: Iterable[SpoolRow], *, max_pending: int = 0, max_bytes: int = 0,
+        receipts: dict[str, bytes] | None = None,
+    ) -> int:
+        """Admit a complete spill under the SQLite writer lock, or roll it back.
+
+        The byte policy charges live DB pages, retained WAL and a write
+        reserve. It is an admission budget, not a hard filesystem quota.
+        """
         items = list(rows)
         if not items:
             return 0
         with self._lock:
             inserted_signals: dict[str, int] = {}
-            added = 0
-            added_bytes = 0
+            if max_bytes > 0:
+                wal = self._wal_bytes()
+                estimate = self._wal_reserve(len(items), sum(len(row[4]) + ROW_OVERHEAD_BYTES for row in items))
+                if wal and self._occupied_estimate + wal + estimate >= max_bytes:
+                    # Try to release old frames outside the transaction. Do not
+                    # wait for a pinned reader. Charge any WAL still present.
+                    self._checkpoint()
             with self.connection:
-                for event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id in items:
+                self.connection.execute("BEGIN IMMEDIATE")
+                if self.connection.execute("PRAGMA data_version").fetchone()[0] != self._data_version:
+                    self._rebuild_counters()
+                fresh = self._new_rows(items)
+                if receipts is not None and fresh:
+                    now = int(time.time())
+                    fresh = self._unreceipted(fresh, receipts, now)
+                added = len(fresh)
+                if not added:
+                    return 0
+                if max_pending > 0 and self._pending + added > max_pending:
+                    raise SpoolCapacityExceeded(f"pending row limit {max_pending}")
+                payload_bytes = sum(len(row[4]) for row in fresh)
+                before = self._occupied_bytes()
+                # Preflight large batches before SQLite can spill dirty pages.
+                writes = added if receipts is None else added * 2
+                estimate = payload_bytes if receipts is None else payload_bytes + added * ROW_OVERHEAD_BYTES
+                self._reserve_bytes(writes, max(before, estimate), estimate, max_bytes)
+                for event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id in fresh:
                     cur = self.connection.execute(
                         """
                         INSERT INTO spool (event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(event_uid) DO NOTHING
                         """,
                         (event_uid, tenant_id, int(data_epoch), observed_at, payload, int(config_revision), created_at, signal_id),
                     )
-                    if cur.rowcount > 0:
-                        added += 1
-                        added_bytes += len(payload) + ROW_OVERHEAD_BYTES
-                        if signal_id is not None and cur.lastrowid is not None:
-                            inserted_signals[str(signal_id)] = int(cur.lastrowid)
+                    if signal_id is not None and cur.lastrowid is not None:
+                        inserted_signals.pop(str(signal_id), None)
+                        inserted_signals[str(signal_id)] = int(cur.lastrowid)
+                if receipts is not None:
+                    self._save_receipts(fresh, receipts, now, max_bytes)
+                occupied = self._occupied_bytes()
+                self._reserve_bytes(writes, occupied, occupied - before, max_bytes)
             for sig_id, seq in inserted_signals.items():
-                prev = self._newest.get(sig_id, 0)
-                if seq > prev:
-                    self._newest[sig_id] = seq
+                self._newest.pop(sig_id, None)
+                self._newest[sig_id] = seq
+            # Spill timestamps use the same canonical UTC format as the partial index.
+            # Only committed, non-duplicate rows can move the head earlier.
+            earliest = min(row[6] if isinstance(row[6], str) else "" for row in fresh)
+            if not self._pending:
+                self._oldest_pending_created = earliest
+            elif self._oldest_pending_created is not None:
+                self._oldest_pending_created = min(self._oldest_pending_created, earliest)
+            else:
+                self._refresh_pending_head()
             self._pending += added
-            self._occupied_estimate += added_bytes
+            self._bytes_alarm = False
+            self._occupied_estimate = (
+                occupied if max_bytes > 0 or receipts is not None else self._occupied_estimate + payload_bytes + added * ROW_OVERHEAD_BYTES
+            )
             return added
 
     def pending(self, limit: int, exclude: set[int] | None = None) -> list[sqlite3.Row]:
+        """FIFO without fetching payloads already selected for the latest lane."""
+        if limit <= 0:
+            return []
+        select = "SELECT seq, event_uid, tenant_id, data_epoch, payload, attempts, signal_id FROM spool WHERE state = 'PENDING'"
         with self._lock:
-            rows = list(
-                self.connection.execute(
-                    "SELECT seq, event_uid, tenant_id, data_epoch, payload, attempts, signal_id FROM spool WHERE state = 'PENDING' ORDER BY seq LIMIT ?",
-                    (limit + len(exclude or ()),),
-                )
+            if not exclude:
+                return self.connection.execute(f"{select} ORDER BY seq LIMIT ?", (limit,)).fetchall()
+            if len(exclude) <= 500:
+                binds = ",".join("?" for _ in exclude)
+                return self.connection.execute(
+                    f"{select} AND seq NOT IN ({binds}) ORDER BY seq LIMIT ?", (*exclude, limit),
+                ).fetchall()
+            # Avoid SQLite's parameter limit for large latest batches. The
+            # partial pending index supplies just keys until we know the slice.
+            keys = self.connection.execute(
+                "SELECT seq FROM spool WHERE state = 'PENDING' ORDER BY seq LIMIT ?",
+                (limit + len(exclude),),
             )
-            if exclude:
-                rows = [row for row in rows if row["seq"] not in exclude]
-            return rows[:limit]
+            try:
+                wanted = islice((row[0] for row in keys if row[0] not in exclude), limit)
+                result: list[sqlite3.Row] = []
+                while chunk := list(islice(wanted, 500)):
+                    binds = ",".join("?" for _ in chunk)
+                    result.extend(self.connection.execute(f"{select} AND seq IN ({binds}) ORDER BY seq", chunk))
+                return result
+            finally:
+                keys.close()
 
     def latest_pending(self, limit: int) -> list[sqlite3.Row]:
+        """Read at most limit payloads, skipping newly terminal entries lazily."""
+        if limit <= 0:
+            return []
         with self._lock:
-            if not self._newest:
-                return []
-            seqs = sorted(self._newest.values())
+            # Both startup and add_many maintain ascending seq order. Never
+            # re-sort or materialize payloads for the full signal population.
+            candidates = iter(self._newest.items())
+            stale: list[str] = []
             rows: list[sqlite3.Row] = []
-            for start in range(0, len(seqs), 500):
-                chunk = seqs[start : start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                rows.extend(
-                    self.connection.execute(
-                        f"SELECT seq, event_uid, tenant_id, data_epoch, payload, attempts, signal_id, state FROM spool WHERE seq IN ({placeholders}) ORDER BY seq",
-                        chunk,
-                    )
-                )
-            live = [row for row in rows if row["state"] == "PENDING"]
-            found = {int(row["seq"]) for row in live}
-            for signal_id, seq in list(self._newest.items()):
-                if seq not in found:
-                    del self._newest[signal_id]
-            return live[:limit]
+            while len(rows) < limit:
+                wanted = limit - len(rows)
+                chunk = list(islice(candidates, 500 if stale else min(wanted, 500)))
+                if not chunk:
+                    break
+                seqs = [seq for _, seq in chunk]
+                placeholders = ",".join("?" for _ in seqs)
+                page = self.connection.execute(
+                    "SELECT seq, event_uid, tenant_id, data_epoch, payload, attempts, signal_id, state "
+                    f"FROM spool WHERE state = 'PENDING' AND seq IN ({placeholders}) ORDER BY seq LIMIT ?",
+                    (*seqs, wanted),
+                ).fetchall()
+                rows.extend(page)
+                # SQL may stop before inspecting the tail of a chunk. Keep all
+                # entries beyond that point for subsequent replay calls.
+                scanned = int(page[-1]["seq"]) if len(page) == wanted else seqs[-1]
+                found = {int(row["seq"]) for row in page}
+                stale.extend(sid for sid, seq in chunk if seq <= scanned and seq not in found)
+            for sid in stale:
+                del self._newest[sid]
+            return rows
 
     def mark_sent(self, event_uids: list[str]) -> None:
         self.mark_state(event_uids, "ACKED")
@@ -256,22 +477,32 @@ class AcquisitionSpool:
         if not event_uids:
             return
         with self._lock:
-            changed = 0
+            changed: list[sqlite3.Row] = []
             with self.connection:
                 for start in range(0, len(event_uids), 500):
                     chunk = event_uids[start : start + 500]
                     placeholders = ",".join("?" for _ in chunk)
                     cursor = self.connection.execute(
-                        f"UPDATE spool SET state = ? WHERE state = 'PENDING' AND event_uid IN ({placeholders})",
+                        f"UPDATE spool SET state = ? WHERE state = 'PENDING' AND event_uid IN ({placeholders}) "
+                        "RETURNING seq, signal_id",
                         (state, *chunk),
                     )
-                    changed += max(0, cursor.rowcount)
-            self._pending = max(0, self._pending - changed)
+                    changed.extend(cursor.fetchall())
+            self._remove_terminal(changed)
+
+    def _remove_terminal(self, changed: list[sqlite3.Row]) -> None:
+        """Apply committed transitions only. An ACK for an older sample must not evict its successor."""
+        self._pending = max(0, self._pending - len(changed))
+        if changed:
+            self._refresh_pending_head()
+        for seq, signal_id in changed:
+            if signal_id is not None and self._newest.get(signal_id) == seq:
+                del self._newest[signal_id]
 
     def note_attempt(self, event_uids: list[str], max_attempts: int | None = None) -> int:
         if not event_uids:
             return 0
-        killed = 0
+        killed: list[sqlite3.Row] = []
         with self._lock:
             with self.connection:
                 self.connection.executemany(
@@ -283,12 +514,13 @@ class AcquisitionSpool:
                         chunk = event_uids[start : start + 500]
                         placeholders = ",".join("?" for _ in chunk)
                         cursor = self.connection.execute(
-                            f"UPDATE spool SET state = 'DEAD' WHERE state = 'PENDING' AND attempts >= ? AND event_uid IN ({placeholders})",
+                            f"UPDATE spool SET state = 'DEAD' WHERE state = 'PENDING' AND attempts >= ? AND event_uid IN ({placeholders}) "
+                            "RETURNING seq, signal_id",
                             (max_attempts, *chunk),
                         )
-                        killed += max(0, cursor.rowcount)
-            self._pending = max(0, self._pending - killed)
-            return killed
+                        killed.extend(cursor.fetchall())
+            self._remove_terminal(killed)
+            return len(killed)
 
     def purge_old_epochs(self, active_epochs: dict[str, int]) -> int:
         """Delete or fence spooled rows belonging to epochs strictly older than active_epoch."""
@@ -298,6 +530,12 @@ class AcquisitionSpool:
             return 0
         removed = 0
         with self._lock:
+            # Install the fence even on an empty spool, in the same critical
+            # section as the purge and add_many. A lower snapshot cannot undo it.
+            for tenant_id, epoch in active_epochs.items():
+                key = str(tenant_id)
+                if int(epoch) > self._epoch_floor.get(key, 1):
+                    self._epoch_floor[key] = int(epoch)
             has_old = False
             for tenant_id, active_epoch in active_epochs.items():
                 ep = int(active_epoch)
@@ -323,6 +561,7 @@ class AcquisitionSpool:
                     removed += max(0, cur.rowcount)
             if removed:
                 self._rebuild_counters()
+                self.refresh_occupancy()
         return removed
 
     def purge_tenant(self, tenant_id: str | None = None) -> int:
@@ -334,8 +573,16 @@ class AcquisitionSpool:
                 else:
                     cur = self.connection.execute("DELETE FROM spool WHERE tenant_id = ?", (str(tenant_id),))
                 removed = max(0, cur.rowcount)
+                if self.connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mqtt_receipts'"
+                ).fetchone():
+                    if tenant_id is None:
+                        self.connection.execute("DELETE FROM mqtt_receipts")
+                    else:
+                        self.connection.execute("DELETE FROM mqtt_receipts WHERE tenant_id = ?", (str(tenant_id),))
             if removed:
                 self._rebuild_counters()
+                self.refresh_occupancy()
         return removed
 
     def prune(self, acked_before: str, chunk: int = 5000, max_chunks: int | None = None) -> int:
@@ -367,13 +614,14 @@ class AcquisitionSpool:
             placeholders = ",".join("?" for _ in seqs)
             with self.connection:
                 cursor = self.connection.execute(f"DELETE FROM spool WHERE seq IN ({placeholders})", seqs)
+            self.refresh_occupancy()
             return max(0, cursor.rowcount), more
 
     def enforce_cap(self, max_pending: int) -> int:
         """Report (never evict) pending rows above the count budget.
 
         Pending rows are unconfirmed source data: they are never marked DEAD or deleted to make
-        room. The publisher consults :meth:`is_full` and rejects *new* spills with an explicit,
+        room. The publisher handles :class:`SpoolCapacityExceeded` and rejects *new* spills with an explicit,
         counted acquisition gap instead (plan §4.1(6) "reject and alert, never silently drop").
         Returns the number of pending rows dropped, which is always 0.
         """
@@ -454,7 +702,12 @@ class AcquisitionSpool:
 
     def _checkpoint(self) -> bool:
         try:
-            busy = self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            timeout = int(self.connection.execute("PRAGMA busy_timeout").fetchone()[0])
+            self.connection.execute("PRAGMA busy_timeout=0")
+            try:
+                busy = self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                self.connection.execute(f"PRAGMA busy_timeout={timeout}")
         except sqlite3.Error:
             logger.warning("Spool WAL checkpoint failed", exc_info=True)
             return False
@@ -482,7 +735,7 @@ class AcquisitionSpool:
         """True when a new spill would exceed the count or byte budget (cheap; uses cached occupancy)."""
         if max_pending > 0 and self._pending >= max_pending:
             return True
-        return max_bytes > 0 and self._occupied_estimate >= max_bytes
+        return max_bytes > 0 and (self._bytes_alarm or self._occupied_estimate >= max_bytes)
 
     def pending_count(self) -> int:
         return self._pending

@@ -838,7 +838,7 @@
   },
   {
     "id": "feature-delivery",
-    "title": "Deliver a verified local commit from VPS main",
+    "title": "Deliver a verified local commit from VPS iiot-platform",
     "domains": [
       "docs-wiki"
     ],
@@ -851,12 +851,12 @@
       "phiếu duyệt đầu task",
       "feature delivery",
       "đồng bộ worktree sau merge",
-      "triển khai bản thử 8080"
+      "triển khai Edge và Center"
     ],
     "steps": [
       {
         "path": "harness/rules/workflow.md",
-        "note": "Confirm delivery once if unspecified; use existing VPS main by default."
+        "note": "Confirm delivery once if unspecified; use existing VPS iiot-platform by default."
       },
       {
         "path": "harness/rules/governance.md",
@@ -872,7 +872,7 @@
       },
       {
         "path": "harness/runbooks/feature-delivery.md",
-        "note": "Build the local commit, verify identity and test on the existing 8080; fix and retry before handoff."
+        "note": "Build the local commit, verify identity and test on each selected test instance; fix and retry before handoff."
       },
       {
         "path": "harness/tasks.py",
@@ -884,7 +884,7 @@
       "harness/tests/test_delivery.py",
       "harness/tests/test_governance.py"
     ],
-    "failure": "A local commit does not update 8080 by itself. Reconcile the running image SHA, browser checks and cleanup before claiming product delivery."
+    "failure": "A local commit does not update any running application by itself. Reconcile the running image SHA, browser checks and cleanup before claiming product delivery."
   },
   {
     "id": "first-run-after-start",

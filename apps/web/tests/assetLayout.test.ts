@@ -10,7 +10,7 @@ const edge = (source: string, target: string, relation_code = 'CONTAINS'): Edge 
 test('sibling subtrees occupy disjoint rows and wires stay in order in every column', () => {
   const nodes: Node[] = [];
   const edges: Edge[] = [];
-  for (const root of ['Edge 01', 'Edge 02']) {
+  for (const root of ['Edge Alpha', 'Edge Beta']) {
     nodes.push(node(root));
     for (let i = 0; i < 6; i++) {
       const line = root + '-' + i;

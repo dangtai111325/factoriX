@@ -1,6 +1,8 @@
 # FactoriX IIoT — Hướng dẫn sử dụng
 
-Tài liệu dành cho người bắt đầu với **một hệ thống chưa có tài sản, kết nối, tín hiệu, model hay dashboard của nhà máy**. Bạn cần một nguồn dữ liệu đọc được từ máy chạy Collector: thiết bị được cấp quyền hoặc simulator trong môi trường thử nghiệm. Không cần nhập dữ liệu được dùng để chụp ảnh. Các tên `TIPA / DongNai / Factory-1 / ASSY / AA10-01` và các số liệu trong ảnh chỉ minh họa; hãy thay bằng tài sản và nguồn của bạn.
+Tài liệu dành cho người bắt đầu với một hệ thống chưa có dữ liệu. Bạn cần một nguồn máy chạy Collector được phép đọc như thiết bị thử hoặc bộ mô phỏng. Tên và số liệu trong ảnh chỉ minh họa. Hãy chọn cấu trúc tài sản, cách đặt mã, đơn vị và chu kỳ phù hợp với quy trình của bạn.
+
+Xem [tạo và kiểm Data Model](data-models.md), [giám sát bằng Dashboard](thao-tac-web-console.md#tìm-và-dùng-ký-hiệu-trong-studio) và [xuất dữ liệu](outputs.md). Các tính năng trên nhánh phát triển có thể mới hơn bản đóng gói.
 
 Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn hình](thao-tac-web-console.md) để tra nút, menu, phím tắt, bộ lọc và trạng thái. Khi cấu hình hoặc sửa lỗi, xem [biểu mẫu, kiểm tra và xác nhận](cau-hinh-va-van-hanh.md).
 
@@ -16,6 +18,7 @@ Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn h
 ## Mục lục
 
 - [Đọc dữ liệu, cấp quyền ứng dụng, chuyển sự kiện và đối soát báo cáo](tich-hop-du-lieu.md)
+- [Outputs · Gửi dữ liệu tới MES, ERP và WMS, thử payload và chống ghi trùng](outputs.md)
 
 - [0. Quickstart từ hệ thống trống](#0-quickstart-từ-hệ-thống-trống)
 - [1. Kiến trúc và Overview](#1-kiến-trúc-và-overview)
@@ -111,7 +114,7 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 |---|---|---|
 | `MQTT` | Host/port broker, xác thực/TLS | Topic; đường dẫn trường trong payload nếu là JSON |
 | `Modbus TCP` | Host/port thiết bị hoặc gateway | Unit ID, vùng/register, địa chỉ, kiểu giải mã và thứ tự byte/word theo tài liệu thiết bị |
-| `OPC UA` | Endpoint và cấu hình bảo mật/xác thực | Node ID chính xác, chu kỳ lấy mẫu phù hợp |
+| [OPC UA](opc-ua.md) | Endpoint, chứng thư ứng dụng và chính sách máy chủ | Node ID chính xác, chu kỳ lấy mẫu phù hợp |
 | `HTTP / REST` | Base URL, xác thực và chu kỳ đọc | Path nguồn, kiểm tra response và đường dẫn trường |
 | `WebSocket` | URL kết nối, xác thực nếu nguồn yêu cầu | Định dạng message, trường nguồn và chu kỳ phát dữ liệu nếu áp dụng |
 
@@ -122,6 +125,8 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 | `Beckhoff ADS / AMS` | TCP 48898, TwinCAT route, cả hai AMS Net ID và ADS runtime port | `GVL.Speed`; symbol hoặc index group/offset |
 | `BACnet/IP` | IPv4 unicast UDP, thường 47808; Device Instance và DNET/DADR nếu qua route tĩnh | `analog-value,1,present-value`; chọn object, instance, property |
 | `SQL / Database` | PostgreSQL, MySQL/MariaDB hoặc SQL Server; tài khoản chỉ `SELECT`, database và CA tin cậy | Ví dụ `SELECT temperature FROM samples WHERE machine_id = :machine_id`; map cột `temperature` |
+
+Với MQTT lưu mọi sự kiện, nguồn nên gắn định danh riêng cho từng lần đo. Khi dùng [CloudEvents có định danh](../docs/README.md#mqtt-structured-event-receipts), thiết bị có thể phát lại cùng gói sau khi mất xác nhận mà không tạo thêm hàng khi biên nhận còn hiệu lực. Hai lần đo hợp lệ cùng giá trị cần hai mã khác nhau. Với JSON thông thường, cờ DUP không đủ để loại trùng.
 
 Để dùng UDP, chọn đúng `Transport` trong Advanced và cấp riêng `udp://host:port` trong allowlist Collector. Cổng TCP được phép không cấp quyền UDP. Không tự dò frame hay encoding. Mitsubishi hiện dùng định dạng thiết bị tương thích QnA; 1E (A-series), mã thiết bị iQ-R mở rộng và Rockwell PCCC (SLC/PLC-5) chưa hỗ trợ.
 
@@ -181,7 +186,7 @@ Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá tr�
 
 1. Vào `Data Models`, tạo model. Ở **`Basics`** đặt tên, mô tả và tài nguyên/ngữ cảnh phù hợp. Chọn một máy vừa có Signal để thử nhanh.
 2. Ở **`Body`**, xây cấu trúc trường, đặt tên, kiểu và đơn vị. Với một field nhiệt độ, gắn trực tiếp tín hiệu hoặc khai báo rule tính giá trị; giữ đúng kiểu mà widget/recorder cần.
-3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[AA10-01].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
+3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[UNIT-17].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
 4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Để chuyển kết quả, mở [Integrations](tich-hop-du-lieu.md) và kiểm tra quyền của từng trường đầu ra.
 5. Dùng `Duplicate` để tạo bản sao, hoặc `Duplicate to resources…` để tái sử dụng model cho nhiều tài nguyên. Kiểm tra nguồn tham chiếu đã được ánh xạ đúng cho từng tài nguyên; tài nguyên thiếu tín hiệu tương ứng phải được cấu hình trước.
 
@@ -216,6 +221,10 @@ Rule Engine phân tích AST (cây cú pháp), không chạy Python `eval`. Tham 
 | **String & Cast** | 11 | `str(x)`, `int(x)`, `float(x)`, `bool(x)`, `upper(s)`, `lower(s)`, `concat(a, b, ...)`, `len(s)`, `substr(s, start, length)`, `replace(s, old, new)`, `format(x, digits)` | Ép kiểu, xử lý chuỗi, ghép chuỗi và định dạng số cố định dấu thập phân |
 | **Time & Quality** | 6 | `now()`, `ts($ref)`, `latest_ts($ref, ...)`, `age($ref)`, `quality($ref)`, `value_at($ref, time)` | Lấy giờ hệ thống, timestamp nguồn mới nhất (`source_timestamp`), độ trễ `age`, chất lượng `GOOD`/`UNCERTAIN`/`BAD`, truy xuất giá trị quá khứ `value_at` |
 | **Logic** | 3 | `if(cond, a, b)`, `coalesce(a, b, ...)`, `isnull(x)` | Rẽ nhánh điều kiện (chỉ tính nhánh được chọn), lấy giá trị khác `null` đầu tiên, kiểm tra `null` |
+
+### Đối chiếu giá trị 0 trong KPI
+
+Mở **Calculation** rồi **Previous calculations** cho trường tính cục bộ dùng `coalesce`. Kiểm tra nhánh đã chọn và tuổi mẫu tại lúc tính. Kết quả 0 có chất lượng tốt vẫn có thể đến từ giá trị dự phòng. Hệ thống kiểm tra tối đa năm biên nhận ngay trước lần hiện tại. Mục thiếu quyền đọc, khác phiên bản hoặc thiếu bằng chứng sẽ không hiện. Không dùng giá trị hiện tại để giải thích một lần tính cũ.
 
 ## 5. Storage và Historian
 
@@ -267,6 +276,8 @@ Chuyển sang **`PostgreSQL (read-only)`** để tra metadata. `Relationships` x
 2. `Trend` vẽ chuỗi; dùng `Compare` nếu cần khoảng trước đó và `Point Inspector` để kiểm tra điểm cụ thể. Đối chiếu min/max, số hàng và coverage; khoảng rỗng không có nghĩa giá trị bằng 0.
 3. `Records` (hoặc `Records (buckets)` khi dữ liệu được downsample) xem hàng hoặc bucket; `Events` xem chuyển chất lượng và gap. `Exports` tạo job CSV/JSON, theo dõi và tải khi xong. Bảo vệ file xuất theo quyền và chính sách lưu giữ của nhà máy.
 4. Dùng `Save view…` để lưu lựa chọn chuỗi và thời gian thường dùng, mở lại qua `Views`. View lưu cấu hình truy vấn, không phải bản sao dữ liệu.
+
+Mỗi lượt xuất hỗ trợ tối đa 100.000 mẫu và 32 MiB sau mã hóa. Nếu vượt giới hạn, chia nhỏ khung thời gian hoặc chọn ít nguồn hơn. Giữ nguyên trang đến khi nhận kết quả. Nếu hủy gần lúc hoàn tất, kiểm tra danh sách **Exports** trước khi thử lại.
 
 > **Raw và Stored khác nhau ở nguồn ghi.** `Raw` đọc bảng vận hành của chính signal (mọi mẫu thu thập được). `Stored` chỉ đọc những gì một luật ghi đã lưu cho signal đó. Với signal của Data Model, luật ghi nằm trên **trường của model**, nên dữ liệu được ghi vào bảng riêng của từng máy, ví dụ `condition_aa10_01_ambient_temp`; panel `Stored` nêu rõ tên bảng đang đọc. Vì vậy cùng một khung giờ, `Raw` và `Stored` có thể khác số hàng mà không phải lỗi. Nếu `Stored` trống trong khi `Raw` có dữ liệu, kiểm tra luật ghi của trường model đang bật và đúng máy, không phải chỉ kiểm tra signal.
 
@@ -342,6 +353,8 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 *29 — Canvas v2 minh họa ở chế độ xem: sơ đồ đầy đủ tại zoom 49%, trend hai trục và KPI `Supply Pressure` đã hiển thị.*
 
 ### Lưu, xuất bản và vận hành
+
+Trong **Validate**, chọn một cảnh báo để mở đúng nguồn của biểu đồ. Đọc thứ tự nguồn, nhãn, tên model và đường dẫn trường. Tên thiết bị nhóm các nguồn trong danh mục chưa đủ để xác định nơi phát của một trường tổng hợp.
 
 - **`Preview`** để thử dữ liệu, time range và bố cục; **`Validate`** để sửa lỗi cấu hình; **`Save`** để lưu draft; **`Publish`** để tạo revision cho người xem. Mở lại qua `Open` để kiểm tra đúng revision và quyền.
 - Trong catalog, `Duplicate` để làm biến thể; `Import JSON`/`Export JSON` để chuyển cấu hình. Sau khi import, xem lại các tham chiếu dữ liệu vì ID tại môi trường khác có thể không tồn tại. `Archive` để đưa khỏi danh sách active; xem mục `Archived` để khôi phục khi cần.
@@ -466,6 +479,10 @@ sequenceDiagram
 *31 — `Policies` trong trạng thái `Edge Not Paired`; ảnh không hiển thị một chính sách đã áp dụng.*
 
 ### Đồng bộ trực tiếp, lịch sử và backfill
+
+Trên **Edge Instances**, xem **Last history write** để biết lần gần nhất Center xác nhận ghi lịch sử cho từng Edge. Nếu chưa có bằng chứng sau nâng cấp hoặc mất quyền xem, mốc này có thể để trống. Một lô bù dữ liệu cũ vẫn làm thay đổi mốc ghi. Xem tuổi mẫu và kết nối riêng.
+
+Trong **Progress**, số việc đang chờ được cập nhật riêng. Khi mở tổng các bản ghi còn giữ, hãy so thời điểm của hai lần đo. Các yêu cầu trong năm giây có thể dùng chung kết quả. Với **Historian**, nếu thiếu biên nhận khớp trường, bản ghi đó được bỏ khỏi kết quả. Nếu không xác minh được độ phủ hoặc vượt 5.000 hàng cần đối chiếu, chọn khoảng hẹp hơn. Trạng thái UNKNOWN chưa đủ để kết luận mất dữ liệu.
 
 - `latest_signal`/`latest_model` có thể gộp về giá trị mới nhất trên từng nguồn; khi hai sự kiện trùng epoch và timestamp, thứ tự đầy đủ `(epoch, timestamp, sequence)` quyết định giá trị mới nhất, nên event có sequence lớn hơn vẫn thắng. Không dùng lane latest để suy ra số bản ghi lịch sử. Catalog truyền metadata theo chunk và delta, bao gồm storage inventory/binding; mọi thay đổi metadata (resource, signal — kể cả bulk, connection, Data Model, dashboard đã xuất bản) đều ghi một delta trong cùng giao dịch nghiệp vụ, nên thay đổi không bị mất khi Edge offline. Revision catalog cấp tuần tự theo tenant bằng một counter có khóa; sender chỉ gửi dải revision **liên tục** và chỉ tiến `last_pushed_catalog_rev` sau khi gửi thành công, nên một lỗ hổng revision sẽ giữ các delta phía sau lại thay vì bỏ qua. Dữ liệu cần metadata tương ứng trước khi materialize. Mỗi chunk snapshot có tối đa 250 mục theo mặc định và payload JSON chuẩn hóa không vượt 512 KiB (không tính phần bao ngoài). Nếu riêng một mục không vừa, Edge báo `CATALOG_ITEM_TOO_LARGE` và không gửi snapshot; kiểm tra các mục metadata hoặc dashboard có cấu hình quá lớn trước khi thử lại.
 - Center kiểm tra phiên bản envelope và `canonical_hash`. `RECEIVED` xác nhận tiếp nhận, **không** xác nhận truy vấn Historian được. Bản ghi lịch sử chỉ `APPLIED` sau khi ghi TDengine thành công; các STables `rep_*` phân kiểu và dùng `(ts, event_key)` để không gộp nhầm hai sự kiện cùng timestamp. Checkpoint theo dải liên tiếp không che lỗ hổng giữa các dải.
@@ -656,3 +673,9 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
 Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Chỉ những gói online không hỗ trợ OTA và đáp ứng điều kiện trong runbook mới được dựng lại cùng phiên bản. Gói dựng lại có mã nhận dạng khác. Hãy dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
+
+## Khởi động và chuyển quyền thu thập trên Edge
+
+- Sau khi giành khóa PostgreSQL, Edge chờ 5 giây và kiểm tra lại trước khi đọc thiết bị. Khoảng chờ áp dụng khi khởi động và nhận lại khóa. Các lần kiểm tra định kỳ khi còn giữ khóa không bị chậm thêm. Hãy tính cả thời gian này khi đặt giới hạn khởi động.
+- Dùng `FACTORIX_ACQUISITION_TAKEOVER_POLICY=always` trên mọi tiến trình dự phòng. Đây là mặc định mới. Đặt `FACTORIX_ACQUISITION_TAKEOVER_DELAY_S` từ 1 đến 60 giây. Thiết lập cũ `contended` hoặc đặt riêng 0 giây có thể gây đọc chồng khi chia mạng. Chỉ dùng khi đã cô lập tác nhân cũ. Chọn rõ `always` với 0 giây sẽ ngăn khởi động.
+- Nếu thiết bị chỉ cho phép một tiến trình điều khiển, cần bảo đảm loại trừ tại thiết bị hoặc gateway. Chờ theo thời gian không bảo đảm độc quyền. Center không chạy tác nhân đọc thiết bị.

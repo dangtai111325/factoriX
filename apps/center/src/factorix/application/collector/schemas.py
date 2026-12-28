@@ -102,6 +102,7 @@ class SignalBulkActionIn(BaseModel):
 
 
 class CaptureIn(BaseModel):
+    approved_post_version: int | None = Field(default=None, ge=1, strict=True)
     topics: list[str] = Field(default_factory=list)
     topic_filter: str | None = None
     duration_seconds: int = 10

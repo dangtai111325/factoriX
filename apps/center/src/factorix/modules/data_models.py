@@ -9,6 +9,7 @@ Models live in ``output_groups`` (``spec_json``, ``sample_ms``, ``state``, ``des
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Iterable
@@ -23,6 +24,7 @@ from factorix.domain import body as B
 from factorix.domain import rules as R
 from factorix.application.live.freshness_service import freshness_service
 from factorix.modules import models_engine as E
+from factorix.modules.model_copy import CopyPlan, plan_digest, retarget_plan, validate_pairs
 from factorix.modules.common import as_uuid, audit, execute, execute_rowcount, fetch_all, fetch_one, iso_ms, jsonb, parse_uuid, utcnow
 from factorix.platform.errors import AppError
 
@@ -48,6 +50,7 @@ class DataModelIn(BaseModel):
 
 class DataModelPatch(BaseModel):
     version: int
+    resume_on_save: bool = Field(default=False, strict=True)
     name: str | None = None
     description: str | None = None
     sample_ms: int | None = None
@@ -74,6 +77,8 @@ class RetargetPair(BaseModel):
 
 
 class DuplicateIn(BaseModel):
+    source_version: int | None = Field(default=None, gt=0)
+    expected_plans: dict[str, CopyPlan] | None = None
     name: str | None = None
     retarget: list[RetargetPair] = Field(default_factory=list)
     targets: list[str] = Field(default_factory=list)
@@ -472,6 +477,10 @@ async def list_models(session: AsyncSession, tenant_id: UUID, *, q: str | None =
     return out
 
 
+def _resource_search_term(text: str) -> str:
+    return re.sub(r"[\s_\-‐‑–]+", "", text.casefold())
+
+
 async def model_page(session: AsyncSession, tenant_id: UUID, *, q: str = "", state: str = "",
                      machine: str = "", offset: int = 0, limit: int = 50) -> dict[str, Any]:
     """Page the local model catalog. Use its reference index for filtering, never read a model body."""
@@ -490,6 +499,7 @@ async def model_page(session: AsyncSession, tenant_id: UUID, *, q: str = "", sta
          WHERE r.tenant_id=:tenant AND g.tenant_id=:tenant AND g.status<>'ARCHIVED'
     """, params)
     machines = {}
+    options: dict[str, dict[str, str]] = {}
     counts = {}
     if refs:
         catalog = await E.load_catalog(session,tenant_id,{row["ref_id"] for row in refs if row["ref_kind"]=="signal"})
@@ -505,17 +515,36 @@ async def model_page(session: AsyncSession, tenant_id: UUID, *, q: str = "", sta
             resource = catalog.nearest_of_type(rid,"machine") or catalog.resource(rid)
             if resource:
                 machines.setdefault(mid,{})[resource.id] = resource.name
+                options[resource.id] = {"id": resource.id, "name": resource.name, "code": resource.code}
     needle = q.strip().casefold()
+    compact = _resource_search_term(needle)
+    matching_resources = {
+        rid for rid, option in options.items()
+        if needle and any(
+            needle in value.casefold() or (compact and compact in _resource_search_term(value))
+            for value in (option["name"], option["code"])
+        )
+    }
     state = state.strip().upper()
     machine = machine.strip().casefold()
+    try:
+        machine_id = str(UUID(machine)) if machine else None
+    except ValueError:
+        machine_id = None
     matching = []
     for row in rows:
         labels = machines.get(row["id"],{})
         if state and row["state"] != state:
             continue
-        if machine and not any(machine == s.casefold() for s in (*labels.keys(), *labels.values())):
-            continue
-        if needle and not any(needle in s.casefold() for s in (row["display_name"],row["description"] or "",*labels.values())):
+        # Current clients select a stable resource ID. Keep plain names for legacy clients.
+        if machine:
+            if machine_id is not None or machine in options:
+                if (machine_id or machine) not in labels:
+                    continue
+            elif not any(machine == name.casefold() for name in labels.values()):
+                continue
+        if (needle and matching_resources.isdisjoint(labels)
+                and not any(needle in s.casefold() for s in (row["display_name"],row["description"] or ""))):
             continue
         matching.append(row)
     offset = min(offset, ((len(matching)-1)//limit)*limit) if matching else 0
@@ -536,6 +565,7 @@ async def model_page(session: AsyncSession, tenant_id: UUID, *, q: str = "", sta
                       "last_sampled_at":iso_ms(row["sampled_at"]),"error_count":row["error_count"] or 0})
     return {"items":items,"offset":offset,"limit":limit,"total":len(rows),"matched":len(matching),
             "running":sum(r["state"]=="RUNNING" for r in matching),
+            "machine_options": sorted(options.values(), key=lambda item: (item["name"].casefold(), item["id"])),
             "machines":sorted({name for owners in machines.values() for name in owners.values()},key=str.casefold)}
 
 
@@ -739,6 +769,11 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
     current = await _model_row(session, tenant_id, model_id, lock=True)
     if int(current["version"]) != body.version:
         raise _version_conflict(int(current["version"]))
+    if body.resume_on_save:
+        from factorix.platform.permissions import MODELS_OPERATE
+        if MODELS_OPERATE not in permissions:
+            raise AppError(403, "FORBIDDEN", "You need model operation permission to resume this model.")
+    next_state = "RUNNING" if body.resume_on_save else str(current.get("state") or "RUNNING")
     name = _name(body.name) if body.name is not None else current["display_name"]
     if name.lower() != str(current["display_name"]).lower() and await _name_taken(session, tenant_id, name, exclude=model_id):
         raise _duplicate_name()
@@ -760,7 +795,7 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
             session,
             """
             UPDATE output_groups
-            SET display_name = :name, description = :description, sample_ms = :sample_ms, spec_json = CAST(:spec AS jsonb),
+            SET display_name = :name, description = :description, sample_ms = :sample_ms, state = :state, spec_json = CAST(:spec AS jsonb),
                 version = version + 1, updated_at = :now
             WHERE id = :id AND tenant_id = :tenant_id AND version = :version AND status <> 'ARCHIVED'
             """,
@@ -768,6 +803,7 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
                 "name": name,
                 "description": description,
                 "sample_ms": sample_ms,
+                "state": next_state,
                 "spec": jsonb(stored),
                 "now": utcnow(),
                 "id": model_id,
@@ -792,10 +828,17 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
         after={"version": int(current["version"]) + 1, "name": name, "sample_ms": sample_ms, "spec_changed": body.spec is not None},
         correlation_id=correlation_id,
     )
+    if current.get("state") == "PAUSED" and next_state == "RUNNING":
+        await audit(
+            session, tenant_id=tenant_id, actor_id=actor, event_type="DATA_MODEL_RESUMED",
+            entity_type="data_model", entity_id=model_id, correlation_id=correlation_id,
+            before={"state": "PAUSED", "version": body.version},
+            after={"state": "RUNNING", "version": body.version + 1},
+        )
     _changed(session, tenant_id, model_id)
     await _emit_model_catalog(
         session, tenant_id, model_id, name=name,
-        state=str(current.get("state") or "RUNNING"), version=int(current["version"]) + 1, stored=stored,
+        state=next_state, version=int(current["version"]) + 1, stored=stored,
     )
     return await get_model(session, tenant_id, model_id, catalog=catalog)
 
@@ -1082,94 +1125,6 @@ def functions() -> dict[str, Any]:
 # ============================================================================================
 
 
-def _relative_path(catalog: R.Catalog, ancestor_id: str, resource_id: str) -> list[R.ResourceInfo] | None:
-    """Resources from just below ``ancestor_id`` down to ``resource_id``; None when not below it."""
-    if resource_id == ancestor_id:
-        return []
-    chain: list[R.ResourceInfo] = []
-    for item in catalog.lineage(resource_id):
-        if item.id == ancestor_id:
-            return list(reversed(chain))
-        chain.append(item)
-    return None
-
-
-def _follow(catalog: R.Catalog, start_id: str, path: list[R.ResourceInfo]) -> R.ResourceInfo | None:
-    current = catalog.resource(start_id)
-    for step in path:
-        if current is None:
-            return None
-        kids = [r for r in catalog.children(current.id) if r.active and r.type_key == step.type_key]
-        match = [r for r in kids if r.name == step.name] or [r for r in kids if r.code == step.code]
-        current = match[0] if len(match) == 1 else None
-    return current
-
-
-def retarget_plan(stored: dict[str, Any], catalog: R.Catalog, pairs: list[tuple[str, str]]) -> tuple[dict[str, str], list[dict[str, Any]], int]:
-    """Token mapping for re-pointing references from resource A to B (pure).
-
-    Returns ``(mapping, unmatched, replaced)``; ``mapping`` is ``{"sig:<old>": "<new>", "res:<old>": "<new>"}``.
-    """
-    mapping: dict[str, str] = {}
-    unmatched: list[dict[str, Any]] = []
-    by_ref: dict[str, dict[str, Any]] = {}  # one entry per unmatched reference, listing every field using it (R4-DM-15)
-    labels = stored.get("labels") or {}
-
-    def miss(key: str, path: str, node: dict[str, Any], label: str, reason: str) -> None:
-        entry = by_ref.get(key)
-        if entry is None:
-            entry = {"path": path, **({"node_id": node["id"]} if node.get("id") else {}), "ref": label, "reason": reason, "paths": [], "count": 0}
-            by_ref[key] = entry
-            unmatched.append(entry)
-        if path not in entry["paths"]:
-            entry["paths"].append(path)
-            entry["count"] = len(entry["paths"])
-
-    failed: set[str] = set()
-    for path_parts, node in B.iter_fields(stored):
-        path = B.pointer(path_parts)
-        if node.get("mode") == "mapping":
-            sid = (node.get("ref") or {}).get("signal_id")
-            tokens = [("sig", sid)] if sid else []
-        else:
-            tokens = [(t.kind, t.id) for t in R.token_refs(str(node.get("expr") or ""))]
-        for kind, ident in tokens:
-            key = f"{kind}:{ident}"
-            if key in mapping:
-                continue
-            if key in failed:
-                miss(key, path, node, by_ref[key]["ref"], by_ref[key]["reason"])
-                continue
-            owner = catalog.signal(ident).resource_id if kind == "sig" and catalog.signal(ident) else (ident if kind == "res" else None)
-            if owner is None:
-                continue
-            for source, target in pairs:
-                rel = _relative_path(catalog, source, owner)
-                if rel is None:
-                    continue
-                target_res = _follow(catalog, target, rel)
-                label = R.current_label(catalog, kind, ident) or labels.get(key) or key
-                target_info = catalog.resource(target)
-                target_name = target_info.name if target_info else target
-                if target_res is None:
-                    miss(key, path, node, label, f"No resource {' › '.join(r.name for r in rel)} under {target_name}")
-                    failed.add(key)
-                    break
-                if kind == "res":
-                    mapping[key] = target_res.id
-                    break
-                sig = catalog.signal(ident)
-                assert sig is not None
-                new = catalog.signal_by_key(target_res.id, sig.key)
-                if new is None:
-                    miss(key, path, node, label, f"No signal '{sig.key}' under {target_res.name}")
-                    failed.add(key)
-                else:
-                    mapping[key] = new.id
-                break
-    return mapping, unmatched, len(mapping)
-
-
 def copy_name(name: str, source_name: str | None, target_name: str | None) -> str:
     if target_name is None:
         return f"{name} (copy)"
@@ -1188,14 +1143,18 @@ async def _free_name(session: AsyncSession, tenant_id: UUID, base: str, reserved
 
 
 async def duplicate(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, body: DuplicateIn, correlation_id: str) -> dict[str, Any]:
-    source = await _model_row(session, tenant_id, model_id)
+    source = await _model_row(session, tenant_id, model_id, lock=not body.dry_run)
+    if body.source_version is not None and int(source["version"]) != body.source_version:
+        raise _version_conflict(int(source["version"]))
     catalog = await E.load_catalog(session, tenant_id)
     stored = _spec_of(source)
     extra = [(str(parse_uuid(p.from_resource_id)), str(parse_uuid(p.to_resource_id))) for p in body.retarget]
     for _from, to in extra:
         if not catalog.resource_live(to):
             raise AppError(422, "INVALID_TARGET", "A retarget resource does not exist or is archived.")
-    targets = [str(parse_uuid(t)) for t in dict.fromkeys(body.targets)]
+    targets = list(dict.fromkeys(str(parse_uuid(t)) for t in body.targets))
+    if body.expected_plans is not None and (not targets or set(body.expected_plans) != set(targets)):
+        raise AppError(409, "COPY_PLAN_CHANGED", "Check all selected targets again before copying.")
     if len(targets) > MAX_TARGETS:
         raise AppError(422, "LIMIT", f"Duplicate to at most {MAX_TARGETS} resources at once.")
     state = _state(body.state, default=source.get("state") or "RUNNING")
@@ -1224,12 +1183,23 @@ async def duplicate(session: AsyncSession, tenant_id: UUID, actor: UUID, model_i
         plans.append((None, extra, body.name.strip() if body.name and body.name.strip() else None))
     reserved: set[str] = set()
     created: list[dict[str, Any]] = []
+    # Resolve all targets before creating any copy. A single stale confirmation
+    # must not allow an earlier target through, even in a multi-target request.
+    prepared = []
     for target, pairs, explicit in plans:
+        validate_pairs(stored, catalog, pairs)
         mapping, unmatched, replaced = retarget_plan(stored, catalog, pairs)
         skipped = bool(body.skip_unmatched and target is not None and unmatched)
         copy_spec = B.retarget_spec(stored, mapping)
-        copy_spec, _issues = B.resolve_spec(copy_spec, catalog, stored.get("labels") or {})
+        copy_spec, issues = B.resolve_spec(copy_spec, catalog, stored.get("labels") or {})
+        if not skipped:
+            issues.extend(await _strict_issues(session, tenant_id, copy_spec))
+            if B.has_errors(issues):
+                raise _spec_error(issues)
         target_info = catalog.resource(target) if target else None
+        confirmed = (body.expected_plans or {}).get(target) if target else None
+        if confirmed:
+            explicit = confirmed.name
         if explicit is not None:
             name = _name(explicit)
             if name.lower() in reserved or await _name_taken(session, tenant_id, name):
@@ -1237,9 +1207,17 @@ async def duplicate(session: AsyncSession, tenant_id: UUID, actor: UUID, model_i
             reserved.add(name.lower())
         else:
             name = await _free_name(session, tenant_id, copy_name(source["display_name"], source_name, target_info.name if target_info else None), reserved)
-        new_id: UUID | None = None
+        fingerprint = plan_digest(source=str(model_id), version=int(source["version"]), name=name, pairs=pairs,
+                                  catalog=catalog, mapping=mapping, unmatched=unmatched)
+        if confirmed and confirmed.fingerprint != fingerprint:
+            raise AppError(409, "COPY_PLAN_CHANGED", "Source or target signals changed. Review the target mappings again.")
         if skipped:
             reserved.discard(name.lower())
+        # Never start a partial copy against the old machine automatically.
+        copy_state = "PAUSED" if unmatched else state
+        prepared.append((target, name, copy_spec, unmatched, replaced, skipped, fingerprint, copy_state))
+    for target, name, copy_spec, unmatched, replaced, skipped, fingerprint, copy_state in prepared:
+        new_id: UUID | None = None
         if not body.dry_run and not skipped:
             new_id = await _insert(
                 session,
@@ -1247,7 +1225,7 @@ async def duplicate(session: AsyncSession, tenant_id: UUID, actor: UUID, model_i
                 name=name,
                 description=source.get("description") or "",
                 sample_ms=int(source["sample_ms"]),
-                state=state,
+                state=copy_state,
                 stored=copy_spec,
             )
             await audit(
@@ -1258,15 +1236,19 @@ async def duplicate(session: AsyncSession, tenant_id: UUID, actor: UUID, model_i
                 entity_type="data_model",
                 entity_id=new_id,
                 before={"source_id": str(model_id), "name": source["display_name"]},
-                after={"name": name, "target_resource_id": target, "replaced": replaced, "unmatched": len(unmatched)},
+                after={"name": name, "target_resource_id": target, "replaced": replaced, "unmatched": len(unmatched),
+                       "state": copy_state, "source_version": int(source["version"])},
                 correlation_id=correlation_id,
             )
             _changed(session, tenant_id, new_id)
+            await _emit_model_catalog(session, tenant_id, new_id, name=name, state=copy_state, version=1, stored=copy_spec)
         created.append(
             {
                 "id": str(new_id) if new_id else None,
                 "name": name,
                 "target_resource_id": target,
+                "plan_fingerprint": fingerprint,
+                "state": copy_state,
                 "replaced": replaced,
                 "unmatched": unmatched,
                 "unmatched_fields": sum(int(u.get("count") or 1) for u in unmatched),
@@ -1293,14 +1275,15 @@ async def catalog_tree(session: AsyncSession, tenant_id: UUID, *, resource_id: s
         scope = {root} | {r.id for r in catalog.descendants(root) if r.active}
     else:
         scope = {r.id for r in active}
-    needle = (q or "").strip().lower()
+    needle = _resource_search_term(q or "")
     signals_by_res: dict[str, list[R.SignalInfo]] = {}
+    matching_resources = {
+        r.id for r in active if needle and any(needle in _resource_search_term(v) for v in (r.id, r.name, r.code))
+    }
     for rid in scope:
         sigs = catalog.signals_of(rid)
-        if needle:
-            res = catalog.resource(rid)
-            res_hit = res is not None and (needle in res.name.lower() or needle in res.code.lower())
-            sigs = sigs if res_hit else [s for s in sigs if needle in s.key.lower() or needle in s.name.lower()]
+        if needle and rid not in matching_resources and not any(a.id in matching_resources for a in catalog.ancestors(rid)):
+            sigs = [s for s in sigs if any(needle in _resource_search_term(v) for v in (s.id, s.key, s.name))]
         if sigs:
             signals_by_res[rid] = sorted(sigs, key=lambda s: s.key)
     include = set(signals_by_res)

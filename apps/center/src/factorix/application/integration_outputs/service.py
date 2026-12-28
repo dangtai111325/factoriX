@@ -26,10 +26,27 @@ from .transport import MAX_BODY, parse_endpoint, resolve
 _FIELDS = """
 o.id,o.name,o.kind,o.endpoint,o.topic,o.scope_json AS scope,o.point_ids,o.trigger,o.interval_ms,o.qos,o.deadband,
 o.state,o.revision,o.created_at,o.updated_at,o.last_success_at,o.last_error,
-(SELECT count(*) FROM integration_deliveries d WHERE d.output_id=o.id AND d.status IN ('PENDING','SENDING')) AS pending,
-(SELECT count(*) FROM integration_deliveries d WHERE d.output_id=o.id AND d.status='FAILED') AS failed
+CASE WHEN o.state='ACTIVE' AND o.trigger IN ('periodic','change') THEN o.next_read_at END AS next_read_at,
+stats.pending,stats.failed,stats.live_pending,stats.live_failed,stats.last_live_success_at,stats.last_live_failure_at
+FROM integration_outputs o
+CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE d.status IN ('PENDING','SENDING')) AS pending,
+           count(*) FILTER (WHERE d.status='FAILED') AS failed,
+           count(*) FILTER (WHERE NOT d.test AND NOT d.replay AND d.status IN ('PENDING','SENDING')) AS live_pending,
+           count(*) FILTER (WHERE NOT d.test AND NOT d.replay AND d.status='FAILED'
+                              AND d.updated_at>=now()-interval '7 days') AS live_failed,
+           max(d.updated_at) FILTER (WHERE NOT d.test AND NOT d.replay AND d.status='SUCCESS'
+                              AND d.updated_at>=now()-interval '7 days') AS last_live_success_at,
+           max(d.updated_at) FILTER (WHERE NOT d.test AND NOT d.replay AND d.status='FAILED'
+                              AND d.updated_at>=now()-interval '7 days') AS last_live_failure_at
+      FROM integration_deliveries d
+     WHERE d.tenant_id=o.tenant_id AND d.output_id=o.id AND d.status IN ('PENDING','SENDING','FAILED','SUCCESS')
+) stats
 """
-_DELIVERY = "id,event_id,output_id,revision,expires_at,status,created_at,updated_at,next_attempt_at,attempts,last_error,test,replay"
+_DELIVERY = (
+    "id,event_id,output_id,revision,expires_at,status,created_at,updated_at,next_attempt_at,"
+    "attempts,last_error,test,replay,(envelope IS NOT NULL) AS body_retained"
+)
 
 
 def _conflict() -> AppError:
@@ -118,7 +135,7 @@ class OutputService:
         rows = await fetch_all(
             self.session,
             f"""
-            SELECT {_FIELDS} FROM integration_outputs o
+            SELECT {_FIELDS}
              WHERE o.tenant_id=:tenant AND o.installation_id=:installation ORDER BY o.created_at DESC,o.id
         """,
             self._params(),
@@ -129,7 +146,7 @@ class OutputService:
         row = await fetch_one(
             self.session,
             f"""
-            SELECT {_FIELDS} FROM integration_outputs o
+            SELECT {_FIELDS}
              WHERE o.tenant_id=:tenant AND o.installation_id=:installation AND o.id=:id
         """,
             self._params(id=output_id),
@@ -313,9 +330,14 @@ class OutputService:
         await execute(
             self.session,
             """
-            UPDATE integration_deliveries SET status='CANCELLED',envelope=NULL,updated_at=now(),last_error='STATE_CHANGED',
-                lease_id=NULL,lease_until=NULL,next_attempt_at=NULL
+            -- Discard replay data for terminal failures without rewriting their outcome or retention clock.
+            UPDATE integration_deliveries SET
+                status=CASE WHEN status='FAILED' THEN status ELSE 'CANCELLED' END,
+                updated_at=CASE WHEN status='FAILED' THEN updated_at ELSE now() END,
+                last_error=CASE WHEN status='FAILED' THEN last_error ELSE 'STATE_CHANGED' END,
+                envelope=NULL,lease_id=NULL,lease_until=NULL,next_attempt_at=NULL
               WHERE output_id=:id AND status IN ('PENDING','SENDING','FAILED') AND revision=:revision
+                AND (status<>'FAILED' OR envelope IS NOT NULL)
         """,
             {"id": output_id, "revision": row["revision"]},
         )
@@ -382,14 +404,24 @@ class OutputService:
         return Delivery(**delivery)
 
     async def deliveries(
-        self, output_id: UUID, *, limit: int, after: UUID | None
+        self, output_id: UUID, *, limit: int, after: UUID | None,
+        status: str | None = None, trace_id: UUID | None = None,
     ) -> tuple[list[Delivery], UUID | None]:
         await self.get(output_id)
+        filters = []
+        params = self._params(id=output_id, after=after, limit=limit + 1)
+        if status is not None:
+            filters.append("status=:status")
+            params["status"] = status
+        if trace_id is not None:
+            filters.append("(event_id=:trace OR id=:trace)")
+            params["trace"] = trace_id
+        extra = "".join(" AND " + clause for clause in filters)
         rows = await fetch_all(
             self.session,
             f"""
             SELECT {_DELIVERY} FROM integration_deliveries
-            WHERE tenant_id=:tenant AND output_id=:id AND (
+            WHERE tenant_id=:tenant AND output_id=:id{extra} AND (
                 CAST(:after AS uuid) IS NULL OR (created_at,id) < (
                     SELECT created_at,id FROM integration_deliveries
                     WHERE tenant_id=:tenant AND output_id=:id AND id=:after
@@ -397,7 +429,7 @@ class OutputService:
             )
             ORDER BY created_at DESC,id DESC LIMIT :limit
         """,
-            self._params(id=output_id, after=after, limit=limit + 1),
+            params,
         )
         page = rows[:limit]
         by_id = {row["id"]: [] for row in page}

@@ -10,6 +10,7 @@
 import { api, ApiError } from '../../api/client';
 import { ProtocolType, SignalItem } from '../../types';
 import { isNewProtocol } from '../../lib/protocols';
+import { countLabel } from '../../lib/countLabel';
 
 export type AddressFieldKind = 'text' | 'int' | 'select' | 'bool' | 'timestamp_path';
 
@@ -435,7 +436,10 @@ export function describeAddressError(error: unknown): { message: string; fields:
   if (error.code === 'RESOURCE_VERSION_CONFLICT') {
     message = 'A signal was changed elsewhere in the meantime. Refresh the list and apply again.';
   } else if (error.code === 'BULK_ADDRESS_REJECTED') {
-    message = `Nothing was changed: ${error.itemErrors.length || 'some'} signal(s) were rejected. Fix the rows marked red.`;
+    const rejected = new Set(error.itemErrors.map(item => item.index)).size;
+    message = rejected
+      ? `No changes were saved. Correct the errors in ${countLabel(rejected, 'row')} and try again.`
+      : 'No changes were saved. Check the signal addresses and try again.';
   } else if (error.code === 'ADDRESS_AND_MOVE') {
     message = 'Change the address or move the signal to another connection, not both at once.';
   }

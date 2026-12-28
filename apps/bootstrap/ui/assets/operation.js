@@ -4,8 +4,7 @@
 // running, and the terminal state the dispatcher actually reported. The strip is the only place a
 // status appears, so a step can never look finished before the console says it is.
 
-import * as api from './api.js';
-import { cancel, clock, follow, formatElapsed } from './ops.js';
+import { begin, cancel, clock, follow, formatElapsed, run } from './ops.js';
 import { el, text } from './ui.js';
 
 export function operationStrip(title, { cancellable = true, cancelBody = null } = {}) {
@@ -58,20 +57,32 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
   };
 
   if (cancelButton) {
+    cancelButton.disabled = true;
     cancelButton.addEventListener('click', async () => {
-      if (!operationId || cancelButton.disabled) return;
+      if (!operationId || cancelButton.disabled || node.dataset.state !== 'running') return;
       cancelButton.disabled = true;
       cancelButton.textContent = 'Cancelling…';
       try {
         const answer = await cancel(operationId, cancellation);
-        const detail0 = answer.answer && answer.answer.message;
-        if (answer.accepted === true) detail = 'cancel accepted; stopping at the next safe boundary';
-        else if (detail0) detail = `cancel not queued: ${detail0}`;
-        else if (answer.accepted === false) detail = 'cancel refused by the installer; still running';
-        else detail = 'cancel requested; the installer has not confirmed a boundary yet';
+        if (node.dataset.state !== 'running') return;
+        const message = answer.answer?.message;
+        if (answer.accepted === true) {
+          cancelButton.textContent = 'Cancel accepted';
+          detail = 'The installer will stop at the next safe step.';
+        } else if (answer.accepted === false) {
+          cancelButton.textContent = 'Cancellation closed';
+          detail = message || 'This operation can no longer be cancelled.';
+        } else {
+          cancelButton.textContent = 'Awaiting confirmation';
+          detail = message || 'The installer has not confirmed cancellation yet.';
+        }
         if (answer.note) metaNode.title = answer.note;
       } catch (error) {
-        detail = `cancel could not be delivered: ${error.message}`;
+        if (node.dataset.state !== 'running') return;
+        const finished = error.code === 'too_late';
+        cancelButton.textContent = finished ? 'Cancellation closed' : 'Retry cancellation';
+        cancelButton.disabled = finished;
+        detail = finished ? 'The operation has already finished.' : error.message;
       }
       if (node.dataset.state === 'running') render();
     });
@@ -80,7 +91,9 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
   return {
     node,
     bind(id) {
+      if (operationId || !id) return;
       operationId = id;
+      if (cancelButton) cancelButton.disabled = false;
     },
     requestCancel() {
       if (cancelButton && !cancelButton.disabled) cancelButton.click();
@@ -123,7 +136,7 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
     },
     onState(snapshot) {
       if (snapshot.cancel_requested && node.dataset.state === 'running') {
-        detail = 'running; cancel requested';
+        detail = 'Waiting for the installer to stop safely.';
         render();
       }
     },
@@ -148,19 +161,20 @@ export async function execute({
   progress = null,
   onStrip = null,
 }) {
-  const view = operationStrip(title, { cancellable, cancelBody });
+  const canStop = cancellable && ['install', 'resume', 'repair', 'start', 'restart'].includes(name);
+  const view = operationStrip(title, { cancellable: canStop, cancelBody });
   host.prepend(view.node);
   if (onStrip) onStrip(view);
 
-  let created;
+  let id;
   try {
-    created = await api.action(name, body);
+    id = await begin(name, body);
   } catch (error) {
     view.finish('failed', error.message);
     throw error;
   }
 
-  view.bind(created.operation_id);
+  view.bind(id);
 
   // Real progress, from the core's own operation view — the same action the operator could call
   // from a terminal. A poll that fails is not a verdict and never changes the strip's state.
@@ -183,18 +197,14 @@ export async function execute({
   }
 
   try {
-    const result = await follow(created.operation_id, { onState: view.onState });
+    const result = await follow(id, { action: name, instance: body.instance, onState: view.onState });
     if (ticks) clearInterval(ticks);
     view.finish('succeeded', 'console reported success');
-    return result || {};
+    return result;
   } catch (error) {
     if (ticks) clearInterval(ticks);
     if (error.status === 'cancelled') {
       view.finish('cancelled', error.message);
-    } else if (error.status === 'failed' && error.snapshot && error.snapshot.cancel_requested) {
-      // The operator asked to stop and the run ended unsuccessfully: say that plainly instead of
-      // reporting it as an unrelated failure, and keep the installer's own words.
-      view.finish('cancelled', `stopped after a cancel request: ${error.message}`);
     } else {
       view.finish('failed', error.message);
     }
@@ -204,9 +214,7 @@ export async function execute({
 
 /** Read-only load for a section: same real operation path, no strip, no cancel affordance. */
 export async function query(name, body = {}) {
-  const created = await api.action(name, body);
-  const result = await follow(created.operation_id);
-  return result || {};
+  return run(name, body);
 }
 
 /** Render a `log` array from a result, if the dispatcher returned one. */

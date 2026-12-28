@@ -24,6 +24,8 @@ import {
   FieldError,
   FieldNode,
   KEY_MAX,
+  STRICT_MIN_ORIGINS,
+  STRICT_MAX_ORIGINS,
   StrictFactorySpec,
   StrictSpec,
   ValueType,
@@ -118,7 +120,7 @@ export function fromApi(spec: ApiSpec): ContainerNode {
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STRICT_FACTORY_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
-/** Normalize optional strict two-Edge config; returns undefined when absent/invalid so legacy specs stay byte-identical. */
+/** Normalize optional strict multi-Edge config; returns undefined when absent/invalid so legacy specs stay byte-identical. */
 export function normalizeStrictSpec(raw: unknown): StrictSpec | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
@@ -128,7 +130,7 @@ export function normalizeStrictSpec(raw: unknown): StrictSpec | undefined {
     return text.length <= 32 ? text : '';
   };
   const rawFactories = Array.isArray(r.factories) ? r.factories : [];
-  if (rawFactories.length !== 2) return undefined;
+  if (rawFactories.length < STRICT_MIN_ORIGINS || rawFactories.length > STRICT_MAX_ORIGINS) return undefined;
   const facts: StrictFactorySpec[] = [];
   const keys = new Set<string>();
   const origins = new Set<string>();
@@ -143,7 +145,7 @@ export function normalizeStrictSpec(raw: unknown): StrictSpec | undefined {
     if (!STRICT_FACTORY_KEY_RE.test(key) || keys.has(key)) return undefined;
     if (!STRICT_UUID_RE.test(origin) || origins.has(origin)) return undefined;
     if (!STRICT_UUID_RE.test(rate) || !STRICT_UUID_RE.test(power)) return undefined;
-    if (signals.has(rate) || signals.has(power)) return undefined;
+    if (rate === power || signals.has(rate) || signals.has(power)) return undefined;
     keys.add(key);
     origins.add(origin);
     signals.add(rate);
@@ -478,6 +480,16 @@ export function localErrors(root: ContainerNode): Map<string, string> {
   const count = allFields(root).length;
   if (count > FIELDS_MAX) out.set(root.uid, `A model can have at most ${FIELDS_MAX} fields (${count}).`);
   return out;
+}
+
+/** Validation and live evaluation can describe the same issue. Keep actionable
+ * blocking messages ahead of warnings without hiding independent runtime failures. */
+export function fieldMessages(issues: readonly FieldError[], runtime?: string | null): string[] {
+  const messages = new Set<string>();
+  for (const issue of issues) if (issue.severity !== 'warning') messages.add(issue.message);
+  if (runtime) messages.add(runtime);
+  for (const issue of issues) if (issue.severity === 'warning') messages.add(issue.message);
+  return [...messages];
 }
 
 /**

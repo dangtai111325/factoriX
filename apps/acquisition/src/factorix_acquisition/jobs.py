@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import time
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Awaitable, Callable, Protocol
@@ -25,7 +26,7 @@ from factorix_acquisition.aio import bounded
 from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.connectors.http_pull import HttpPullConnector, prewarm_http_ssl
 from factorix_acquisition.connectors.modbus import ModbusConnector, decode_block
-from factorix_acquisition.connectors.mqtt import Message, MqttConnector
+from factorix_acquisition.connectors.mqtt import Message, MqttConnector, has_topic_wildcard
 from factorix_acquisition.connectors.opcua import CONNECT_FACTOR as OPC_CONNECT_FACTOR, OpcUaConnector
 from factorix_acquisition.connectors.ws import WebSocketConnector
 from factorix_acquisition.mapping import Sample, field_address, project_field, project_json
@@ -41,6 +42,7 @@ DEFAULT_MODBUS_MERGE_GAP = 16
 # the connection-health window instead of staying "down" for up to 30 s after it came back.
 MAX_BACKOFF_S = 10.0
 MIN_BACKOFF_S = 0.2
+_MAX_BACKOFF_EXPONENT = math.ceil(math.log2(MAX_BACKOFF_S / MIN_BACKOFF_S))
 # Failures caused by the control plane (e.g. a temporary PG outage fetching a newly needed
 # secret) say nothing about the OT device itself. Reported failed only after this many tries
 # in a row, so transient hiccups do not mark a healthy source DOWN.
@@ -70,6 +72,9 @@ class JobSpec:
     config_revision: int = 1
     name: str = "Default Job"
     source_config: dict[str, Any] = dc_field(default_factory=dict)
+    # Each polling loop, subscription and message queue belongs to exactly one generation.
+    data_epoch: int = 1
+    durable_mqtt: bool = False
 
     @property
     def config(self) -> dict[str, Any]:
@@ -100,13 +105,16 @@ def _transport_config(connection: dict[str, Any]) -> Any:
     return config
 
 
-def connection_fingerprint(connection: dict[str, Any]) -> str:
+def connection_fingerprint(connection: dict[str, Any], *, data_epoch: int = 1) -> str:
     return _digest(
         {
             "protocol": connection.get("protocol"),
+            "tenant_id": connection.get("tenant_id"),
+            "data_epoch": data_epoch,
             "config": _transport_config(connection),
             "secret_ref": connection.get("secret_ref"),
             "secret_hash": connection.get("secret_hash"),
+            "ca_hash": connection.get("ca_hash"),
             "status": connection.get("status"),
         }
     )
@@ -118,6 +126,9 @@ def build_specs(snapshot: dict[str, Any]) -> dict[str, JobSpec]:
     for item in snapshot.get("source_fields") or []:
         fields_by_job.setdefault(str(item["acquisition_job_id"]), []).append(item)
     bindings = {str(item["source_field_id"]): item for item in snapshot.get("signal_bindings") or []}
+    epochs = snapshot.get("tenant_epochs", {})
+    if not isinstance(epochs, dict):
+        raise ValueError("Invalid tenant epoch map.")
     default_rev = max(1, int(snapshot.get("revision") or 1))
     specs: dict[str, JobSpec] = {}
     for job in snapshot.get("jobs") or []:
@@ -143,11 +154,14 @@ def build_specs(snapshot: dict[str, Any]) -> dict[str, JobSpec]:
             if protocol == "modbus_tcp" and native in {"ascii", "string"}:
                 address.setdefault("nullable", True)  # all-zero text registers mean "no value"
             coerce_address[str(item["id"])] = address
-        conn_fp = connection_fingerprint(connection)
         tenant_id = str(connection.get("tenant_id") or "")
         if not tenant_id:
             first_binding = next(iter(job_bindings.values()))
             tenant_id = str(first_binding.get("tenant_id") or "")
+        data_epoch = max(1, int(epochs.get(tenant_id, 1)))
+        # Rotate the transport, not just the job. Reusing a connection can feed
+        # a new subscriber a buffered message from before the tenant reset.
+        conn_fp = connection_fingerprint(connection, data_epoch=data_epoch)
         site_id = str(connection["site_id"]) if connection.get("site_id") else None
         job_rev = max(1, int(job.get("config_revision") or default_rev))
         spec = JobSpec(
@@ -164,6 +178,7 @@ def build_specs(snapshot: dict[str, Any]) -> dict[str, JobSpec]:
             fingerprint="",
             connection_fingerprint=conn_fp,
             tenant_id=tenant_id,
+            data_epoch=data_epoch,
             site_id=site_id,
             config_revision=job_rev,
             name=str(job.get("name") or "Default Job"),
@@ -183,6 +198,17 @@ def build_specs(snapshot: dict[str, Any]) -> dict[str, JobSpec]:
             }
         )
         specs[spec.job_id] = spec
+    # A durable MQTT connection projects all event destinations atomically.
+    # A changed event mapping must therefore replace the shared sink too.
+    event_jobs: dict[str, list[str]] = {}
+    for spec in specs.values():
+        if spec.protocol == "mqtt" and any(delivery_policy(f, spec.config) == "ALL_EVENTS" for f in spec.fields):
+            event_jobs.setdefault(spec.connection_id, []).append(spec.fingerprint)
+    for spec in specs.values():
+        if spec.connection_id in event_jobs:
+            spec.durable_mqtt = True
+            spec.connection_fingerprint = _digest([spec.connection_fingerprint, sorted(event_jobs[spec.connection_id])])
+            spec.fingerprint = _digest([spec.fingerprint, spec.connection_fingerprint])
     return specs
 
 
@@ -217,16 +243,31 @@ def as_connector_error(exc: BaseException) -> ConnectorError:
 
 
 def backoff_delay(failures: int, interval_s: float, retry_after: float | None = None) -> float:
-    delay = min(MAX_BACKOFF_S, max(MIN_BACKOFF_S, interval_s) * (2 ** max(0, failures - 1)))
+    # Saturate before exponentiation: a disconnected device can fail for days.
+    exponent = min(_MAX_BACKOFF_EXPONENT, max(0, failures - 1))
+    delay = min(MAX_BACKOFF_S, max(MIN_BACKOFF_S, interval_s) * (2 ** exponent))
     if retry_after:
         delay = max(delay, float(retry_after))
     return delay
 
 
+def http_read_plan(
+    fields: list[dict[str, Any]], config: dict[str, Any],
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """One request per effective method and path, in source-field order."""
+    plan: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in fields:
+        address = field_address(item)
+        method = str(address.get("method") or config.get("method") or "GET").upper()
+        path = str(address.get("path") or config.get("path") or "/")
+        plan.setdefault((method, path), []).append(item)
+    return plan
+
+
 def read_budget_s(spec: JobSpec) -> float:
     timeout_s = max(int(spec.config.get("timeout_ms") or spec.timeout_ms or 3000), 200) / 1000
     if spec.protocol == "http":
-        paths = {(str(field_address(f).get("method") or "GET"), str(field_address(f).get("path") or spec.config.get("path") or "/")) for f in spec.fields}
+        paths = http_read_plan(spec.fields, spec.config)
         rate = float(spec.config.get("rate_limit_per_min") or 60)
         return min(120.0, len(paths) * (timeout_s + 60.0 / rate) + 1.0)
     if spec.protocol == "modbus_tcp":
@@ -346,6 +387,7 @@ async def read_modbus(
     *,
     merge_gap: int,
     split_cache: set[tuple[int, str, int, int]] | None = None,
+    successful_reads: set[tuple[str, int]] | None = None,
 ) -> list[Sample]:
     """Read every unit block, decode per field, and apply the per-unit ``source_timestamp`` role."""
     by_id = {item.span.field_id: item for item in fields}
@@ -386,6 +428,8 @@ async def read_modbus(
             decoded.extend({"field_id": f.field_id, "value": None, "error_code": exc.code, "error": str(exc)} for f in block.fields)
             continue
         succeeded += 1
+        if successful_reads is not None:
+            successful_reads.add((block.area, block.unit_id))
         decoded.extend(decode_block(block, data))
     if block_errors and not succeeded:
         raise block_errors[0]
@@ -446,14 +490,12 @@ def opc_sample(field_id: str, row: dict[str, Any], ts_row: dict[str, Any] | None
 
 
 async def read_opc(connector: OpcUaConnector, nodes: list[tuple[str, str, str | None]]) -> list[Sample]:
-    wanted: list[str] = []
-    for _, node_id, ts_node in nodes:
-        for item in (node_id, ts_node):
-            if item and item not in wanted:
-                wanted.append(item)
+    wanted = list(dict.fromkeys(item for _, node_id, ts_node in nodes for item in (node_id, ts_node) if item))
     rows = await connector.read_values(wanted)
     received = now_iso()
     by_node = {row["node_id"]: row for row in rows}
+    if any(item not in by_node for item in wanted):
+        raise ConnectorError("PROTOCOL", "OPC UA Read returned an incomplete set of nodes.")
     return [opc_sample(field_id, by_node[node_id], by_node.get(ts_node) if ts_node else None, received) for field_id, node_id, ts_node in nodes]
 
 
@@ -481,23 +523,71 @@ def delivery_policy(item: dict[str, Any], config: dict[str, Any]) -> str:
     return str(item.get("delivery_policy") or field_address(item).get("delivery_policy") or config.get("delivery_policy") or "LATEST_ONLY").upper()
 
 
-def map_mqtt_messages(fields: list[dict[str, Any]], config: dict[str, Any], messages: list[Message]) -> tuple[list[Sample], dict[str, Sample]]:
-    """Map messages (arrival order) to fields by topic."""
-    events: list[Sample] = []
-    latest: dict[str, Sample] = {}
-    routes = [(item, mqtt_topic(item, config), delivery_policy(item, config)) for item in fields]
-    for topic, payload, arrival, *_raw in messages:
-        for item, field_topic, policy in routes:
-            if not field_topic or not mqtt_client.topic_matches_sub(field_topic, topic):
+_MqttRoute = tuple[int, dict[str, Any], str]
+
+
+class MqttRoutes:
+    """One index per job configuration, preserving field order across overlapping filters."""
+
+    def __init__(self, fields: list[dict[str, Any]], config: dict[str, Any]) -> None:
+        self.topics: dict[str, int] = {}
+        self.coalesced = 0
+        self._exact: dict[str, list[_MqttRoute]] = {}
+        self._filters: dict[str, list[_MqttRoute]] = {}
+        for index, item in enumerate(fields):
+            topic = mqtt_topic(item, config)
+            if not topic:
                 continue
-            sample = project_field(item, payload, arrival)
-            if sample is None:
+            self.topics[topic] = max(self.topics.get(topic, 0), mqtt_qos(item, config))
+            routes = self._filters if has_topic_wildcard(topic) else self._exact
+            routes.setdefault(topic, []).append((index, item, delivery_policy(item, config)))
+
+    def _matching(self, topic: str) -> list[_MqttRoute]:
+        exact = self._exact.get(topic, [])
+        if not self._filters:
+            return exact
+        matches = list(exact)
+        for pattern, routes in self._filters.items():
+            if mqtt_client.topic_matches_sub(pattern, topic):
+                matches.extend(routes)
+        matches.sort(key=lambda row: row[0])
+        return matches
+
+    def event_samples(self, message: Message, invalid_json: bool) -> list[Sample]:
+        topic, document, arrival, _ = message
+        events = []
+        for _, field, policy in self._matching(topic):
+            if policy != "ALL_EVENTS":
                 continue
-            if policy == "ALL_EVENTS":
+            if invalid_json:
+                events.append(Sample(str(field["id"]), None, "BAD", None, "INVALID_JSON", arrival))
+            elif (sample := project_field(field, document, arrival)) is not None:
                 events.append(sample)
-            else:
-                latest[sample.field_id] = sample
-    return events, latest
+        return events
+
+    def project(self, messages: list[Message]) -> tuple[list[Sample], dict[str, Sample]]:
+        self.coalesced = 0
+        events: list[Sample] = []
+        latest: dict[str, Sample] = {}
+        for topic, payload, arrival, *_raw in messages:
+            for _, item, policy in self._matching(topic):
+                sample = project_field(item, payload, arrival)
+                if sample is None:
+                    continue
+                if policy == "ALL_EVENTS":
+                    events.append(sample)
+                else:
+                    if sample.field_id in latest:
+                        self.coalesced += 1
+                    latest[sample.field_id] = sample
+        return events, latest
+
+
+def map_mqtt_messages(
+    fields: list[dict[str, Any]], config: dict[str, Any], messages: list[Message],
+) -> tuple[list[Sample], dict[str, Sample]]:
+    """One-off projection for commissioning. Running jobs reuse their compiled routes."""
+    return MqttRoutes(fields, config).project(messages)
 
 
 class FieldThrottle:
@@ -591,12 +681,7 @@ class JobRunner:
     async def _read_http(self, connector: HttpPullConnector) -> list[Sample]:
         spec = self.spec
         headers = await http_headers(spec.config, spec.connection.get("secret_ref"), self.host.secret)
-        by_path: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for item in spec.fields:
-            address = field_address(item)
-            method = str(address.get("method") or spec.config.get("method") or "GET").upper()
-            path = str(address.get("path") or spec.config.get("path") or "/")
-            by_path.setdefault((method, path), []).append(item)
+        by_path = http_read_plan(spec.fields, spec.config)
         samples: list[Sample] = []
         errors: list[ConnectorError] = []
         deadline = time.monotonic() + read_budget_s(spec) - 0.5
@@ -732,18 +817,30 @@ class JobRunner:
 
     async def _consume_mqtt(self, connector: MqttConnector) -> None:
         spec = self.spec
-        topics: dict[str, int] = {}
-        for item in spec.fields:
-            topic = mqtt_topic(item, spec.config)
-            if topic:
-                topics[topic] = max(topics.get(topic, 0), mqtt_qos(item, spec.config))
+        routes = MqttRoutes(spec.fields, spec.config)
+        topics = routes.topics
         if not topics:
             raise ConnectorError("TOPIC", "No topic to collect.")
-        listener = connector.add_listener(topics=list(topics))
-        connector.set_topics(spec.job_id, list(topics.items()))
+        if spec.durable_mqtt:
+            # The shared sink already persisted ALL_EVENTS before this fan-out.
+            latest_fields = [f for f in spec.fields if delivery_policy(f, spec.config) != "ALL_EVENTS"]
+            routes = MqttRoutes(latest_fields, spec.config)
+        listener = connector.add_listener(topics=list(routes.topics)) if routes.topics else None
         throttle = FieldThrottle(self.interval_s)
+        acknowledged = -1
         try:
+            connector.set_topics(spec.job_id, list(topics.items()))
             while True:
+                if acknowledged != connector.subscription_revision:
+                    await connector.wait_connected(10.0)
+                    granted = await connector.wait_subscribed(list(topics))
+                    if spec.durable_mqtt and any(qos != 1 for qos in granted.values()):
+                        raise ConnectorError("SUBSCRIBE", "The MQTT event stream requires granted QoS 1.")
+                    acknowledged = connector.subscription_revision
+                if listener is None:
+                    await asyncio.sleep(1.0)
+                    self._push_state(connector)
+                    continue
                 held = throttle.wait(time.monotonic())
                 batch: list[Message] = []
                 try:
@@ -752,7 +849,8 @@ class JobRunner:
                     pass
                 batch.extend(listener.drain_nowait())
                 if batch:
-                    events, latest = map_mqtt_messages(spec.fields, spec.config, batch)
+                    events, latest = routes.project(batch)
+                    connector.coalesced += routes.coalesced + sum(fid in throttle.pending for fid in latest)
                     throttle.offer(latest)
                     if events:
                         await self._emit_push(events)
@@ -762,8 +860,10 @@ class JobRunner:
                 if ready:
                     await self._emit_push(ready)
         finally:
-            connector.set_topics(spec.job_id, [])
-            connector.remove_listener(listener)
+            if not connector.preserve_subscriptions:
+                connector.set_topics(spec.job_id, [])
+            if listener is not None:
+                connector.remove_listener(listener)
 
     async def _emit_push(self, samples: list[Sample]) -> None:
         self.stats.failures = 0
@@ -803,41 +903,102 @@ class JobRunner:
                 ts_nodes.add(ts_node)
         all_nodes = list(dict.fromkeys([*fields_by_node, *ts_nodes]))
         latest_rows: dict[str, dict[str, Any]] = {}
-        changed: asyncio.Queue[str] = asyncio.Queue()
+        pending: dict[str, None] = {}
+        changed = asyncio.Event()
 
         def on_change(node_id: str, row: dict[str, Any]) -> None:
-            latest_rows[node_id] = row
-            changed.put_nowait(node_id)
+            if node_id not in fields_by_node and node_id not in ts_nodes:
+                return
+            # Match the monitored item's latest-value policy. Even if the
+            # consumer is blocked, at most one entry per node can accumulate.
+            latest_rows[node_id] = row if row.get("received_time") else {**row, "received_time": now_iso()}
+            if node_id in fields_by_node:
+                pending[node_id] = None
+                changed.set()
 
         await connector.ensure_connected()
         generation = connector.generation
-        subscription, refused = await connector.subscribe(all_nodes, on_change, period_ms=min(spec.interval_ms, 1000))
+        period_ms = min(spec.interval_ms, 1000)
+        subscription, refused = await connector.subscribe(all_nodes, on_change, period_ms=period_ms)
+        started = time.monotonic()
+        # The connector asks for a keepalive every publishing interval. Bound
+        # silence even when no first Publish arrives or the TCP session is UP.
+        silence_s = max(1.0, period_ms * 3 / 1000, spec.timeout_ms / 1000)
+
+        def check_session() -> None:
+            if not connector.connected or connector.generation != generation:
+                raise ConnectorError("NETWORK", "OPC UA session lost; re-subscribing.")
+            last = subscription.last_publish_at
+            if time.monotonic() - (last if last is not None else started) >= silence_s:
+                raise ConnectorError("TIMEOUT", "OPC UA subscription stopped publishing.")
+
         try:
-            refused_fields = [Sample(fid, None, "BAD", None, "OPC_MONITOR_FAILED", now_iso()) for node in refused for fid, _ in fields_by_node.get(node, [])]
+            check_session()
+            refused_set = set(refused)
+            active = [
+                (fid, node, None if ts_node in refused_set else ts_node)
+                for fid, node, ts_node in nodes if node not in refused_set
+            ]
+            missing_timestamp = {fid for fid, _, ts_node in nodes if ts_node in refused_set}
+            if not active:
+                raise ConnectorError("OPC_MONITOR_FAILED", "No OPC UA monitored item was accepted.")
+            refused_fields = [
+                Sample(fid, None, "BAD", None, "OPC_MONITOR_FAILED", now_iso())
+                for fid, node, _ in nodes if node in refused_set
+            ]
             if refused_fields:
                 await self.host.emit(spec, refused_fields)
-            next_tick = time.monotonic() + self.interval_s
-            while connector.connected and connector.generation == generation:
-                nodes_changed: set[str] = set()
+            next_tick = started + self.interval_s
+            observed: set[str] = set()
+            last_verified_publish: float | None = None
+            while True:
                 try:
-                    nodes_changed.add(await bounded(changed.get(), timeout=max(0.0, next_tick - time.monotonic())))
+                    # Long sample intervals must not delay session/identity checks.
+                    wait = min(period_ms / 1000, max(0.0, next_tick - time.monotonic()))
+                    await bounded(changed.wait(), timeout=wait)
                 except asyncio.TimeoutError:
                     pass
-                while not changed.empty():
-                    nodes_changed.add(changed.get_nowait())
-                emit_nodes = set(fields_by_node) if time.monotonic() >= next_tick else {n for n in nodes_changed if n in fields_by_node}
-                if time.monotonic() >= next_tick:
-                    next_tick = time.monotonic() + self.interval_s
+                check_session()
+                changed.clear()
                 samples: list[Sample] = []
-                for node_id in emit_nodes:
-                    row = latest_rows.get(node_id)
-                    if row is None:
+                for node in pending:
+                    if node in refused_set:
                         continue
-                    received = row.get("received_time") if node_id in nodes_changed else now_iso()
-                    for field_id, ts_node in fields_by_node[node_id]:
-                        samples.append(opc_sample(field_id, row, latest_rows.get(ts_node) if ts_node else None, received or now_iso()))
+                    observed.add(node)
+                    row = latest_rows[node]
+                    for fid, ts_node in fields_by_node[node]:
+                        timestamp = latest_rows.get(ts_node) if ts_node else None
+                        if fid in missing_timestamp:
+                            timestamp = {"error_code": "OPC_MONITOR_FAILED"}
+                        samples.append(opc_sample(fid, row, timestamp, row["received_time"]))
+                pending.clear()
                 if samples:
                     await self._emit_push(samples)
-            raise ConnectorError("NETWORK", "OPC UA session lost; re-subscribing.")
+                now = time.monotonic()
+                if now < next_tick:
+                    continue
+                next_tick = now + self.interval_s
+                check_session()
+                # A keepalive proves subscription liveness, never value age.
+                # Only a fresh server Read can resample a quiet item. Never
+                # issue reads for refused items or for a silent subscription.
+                published = subscription.last_publish_at
+                quiet = [entry for entry in active if entry[1] not in observed and entry[1] not in pending]
+                observed.clear()
+                if published is None or published == last_verified_publish:
+                    continue
+                last_verified_publish = published
+                if not quiet:
+                    continue
+                verified = await bounded(read_opc(connector, quiet), timeout=read_budget_s(spec))
+                check_session()
+                # A newer DataChange may have arrived while Read was in flight.
+                # Let the pending callback win instead of emitting an older value.
+                ready = [sample for sample, (_, node, _) in zip(verified, quiet) if node not in pending]
+                for sample in ready:
+                    if sample.field_id in missing_timestamp and sample.reason is None:
+                        sample.reason = "SOURCE_TIME_UNAVAILABLE"
+                if ready:
+                    await self._emit_push(ready)
         finally:
             await connector.unsubscribe(subscription)

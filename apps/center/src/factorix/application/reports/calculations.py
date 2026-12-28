@@ -48,19 +48,29 @@ class Segment:
         return Segment(left, right, at(left), at(right), self.delta)
 
 
-def coverage(intervals, period):
+def coverage_evidence(intervals, period):
+    """Measure sorted intervals, keeping the earliest longest gap without storing all gaps."""
     cursor = period.start
-    longest = 0.0
+    gap_start = gap_end = cursor
     valid = 0.0
     for segment in intervals:
         left, right = max(segment.start, cursor), min(segment.end, period.end)
         if right <= left:
             continue
-        longest = max(longest, (left - cursor).total_seconds())
+        if left - cursor > gap_end - gap_start:
+            gap_start, gap_end = cursor, left
         valid += (right - left).total_seconds()
         cursor = right
-    longest = max(longest, (period.end - cursor).total_seconds())
-    return min(1.0, valid / (period.end - period.start).total_seconds()), round(longest * 1000)
+    if period.end - cursor > gap_end - gap_start:
+        gap_start, gap_end = cursor, period.end
+    duration = round((gap_end - gap_start).total_seconds() * 1000)
+    fraction = min(1.0, valid / (period.end - period.start).total_seconds())
+    return fraction, duration, (gap_start, gap_end) if gap_end > gap_start else None
+
+
+def coverage(intervals, period):
+    fraction, duration, _ = coverage_evidence(intervals, period)
+    return fraction, duration
 
 
 def intersection(a, b):
@@ -141,6 +151,8 @@ def total(segments, method):
     if not segments:
         return None
     if method == "counter_delta":
+        if all(type(s.delta) is int for s in segments):
+            return sum(s.delta for s in segments)
         return fsum(s.delta for s in segments)
     area = fsum((s.value + s.last) * 0.5 * s.seconds() for s in segments)
     if method == "time_mean":
@@ -263,7 +275,13 @@ def summarize(readings: list[Reading], period: Period, binding: Binding, expecte
         spans = []
     if method in ("min", "max", "sample_mean"):
         if numeric:
-            values[method] = {"min": min, "max": max, "sample_mean": fmean}[method](numeric)
+            if method == "sample_mean" and all(type(value) is int for value in numeric):
+                # Sum before division. An integral mean needs no conversion to float.
+                numerator = sum(numeric)
+                quotient, remainder = divmod(numerator, len(numeric))
+                values[method] = numerator / len(numeric) if remainder else quotient
+            else:
+                values[method] = {"min": min, "max": max, "sample_mean": fmean}[method](numeric)
     elif method in ("time_mean", "integral", "counter_delta"):
         if method in ("time_mean", "integral") and binding.interpolation == "none":
             spans = []
@@ -290,7 +308,8 @@ def summarize(readings: list[Reading], period: Period, binding: Binding, expecte
             else:
                 batches[r.batch_id] = r.value
         if batches and "BATCH_CONFLICT" not in flags:
-            values[method] = fsum(batches.values())
+            add = sum if all(type(value) is int for value in batches.values()) else fsum
+            values[method] = add(batches.values())
     if not values:
         flags.add("NO_VALID_RESULT")
     count = len(numeric) if method in ("min", "max", "sample_mean", "time_mean", "integral", "counter_delta") else len(samples)

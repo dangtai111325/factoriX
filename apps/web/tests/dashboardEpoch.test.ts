@@ -57,9 +57,16 @@ test('an Edge epoch reset detaches only that origin from a pending mixed history
   assert.deepEqual(calls[1].sources, ['a', 'c']);
   calls[0].finish(Response.json({ series_list: calls[0].sources.map((series_key) => ({
     series_key, points: [{ ts: params.range.kind === 'absolute' ? params.range.start : '', value: 42 }],
+    stats: { endpoint_policy: 'numeric_contributors' },
+    quality_segments: [{ start: '2026-01-01T00:00:00Z', end: '2026-01-01T00:00:23Z', quality: 'STALE' }],
   })) }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(store.getHistory(b)?.data?.points[0]?.v, 42);
+  assert.equal(store.getHistory(b)?.data?.endpointPolicy, 'numeric_contributors');
+  assert.equal(store.getHistory(b)?.data?.points[0]?.endpointPolicy, 'numeric_contributors');
+  assert.deepEqual(store.getHistory(b)?.data?.qualitySegments, [{
+    start: Date.parse('2026-01-01T00:00:00Z'), end: Date.parse('2026-01-01T00:00:23Z'), quality: 'STALE',
+  }]);
   assert.equal(store.getHistory(a)?.data, null);
   assert.equal(store.getHistory(c)?.data, null);
   calls[1].finish(Response.json({ series_list: [] }));
@@ -96,4 +103,59 @@ test('an Edge epoch reset detaches only that origin from a pending mixed history
   assert.equal(store.getLatestSignal('local-2'), null);
   assert.equal(store.getLatestSignal('b')?.found, false);
   assert.equal(store.getHistory(b)?.data?.points[0]?.v, 42);
+});
+
+test('the freshness badge counts each bound field once and agrees with its latest value', (t) => {
+  const store = new DashboardRuntimeStore();
+  const speed = 'mod:line:speed';
+  const load = 'mod:line:load,1';
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  store['lastContactAt'] = now;
+  // Seed one subscription, bypassing the external transport, and feed the actual push handler.
+  store['emitQueued'] = true;
+  store['models'].set('line', {
+    fieldRefs: new Map([[speed, 1]]), expired: false, unsub: null, body: null, hasBody: false,
+    sampledAt: null, errors: [], fieldQuality: null, loaded: false, loadError: null, version: 0, lastFetch: now, fetching: false,
+  });
+  const sample = (quality: string, value: number | null | undefined = 0, errors: Array<{ path?: string; code: string }> = []) =>
+    store['onModelMsg']('line', {
+      type: 'model_body', group_id: 'line', sampled_at: new Date(now).toISOString(),
+      body: JSON.stringify({ speed: value, 'load,1': 42 }),
+      errors, fields: [{ path: '/speed', quality }, { path: 'load,1', quality: 'good' }],
+    });
+  assert.equal(store.freshnessSummary().state, 'unknown');
+  sample('bad');
+  assert.equal(store.freshnessSummary().state, 'bad');
+  store.retainModel(speed);
+  store.retainModel(load);
+  assert.equal(store.freshnessSummary().state, 'mixed');
+  assert.equal(store.freshnessSummary().total, 2);
+  assert.equal(store.modelLatest(load)?.value, 42);
+  store.releaseModel(speed);
+  assert.equal(store.freshnessSummary().bad, 1);
+  store.releaseModel(load);
+  sample('stale');
+  assert.equal(store.freshnessSummary().state, 'stale');
+  sample('uncertain');
+  assert.equal(store.freshnessSummary().state, 'unknown');
+  sample('good', null);
+  assert.equal(store.modelLatest(speed)?.found, false);
+  assert.equal(store.freshnessSummary().state, 'no_data');
+  sample('good', 0, [{ path: 'speed', code: 'SENSOR' }]);
+  assert.equal(store.freshnessSummary().bad, 1);
+  assert.equal(store.modelLatest(speed)?.freshness, null);
+  sample('good', 0, [{ path: 'load,1', code: 'OTHER_FIELD' }]);
+  assert.equal(store.freshnessSummary().state, 'fresh');
+  assert.equal(store.modelLatest(speed)?.value, 0);
+  store['models'].get('line')!.loadError = 'read failed';
+  assert.equal(store.freshnessSummary().state, 'bad');
+  sample('good');
+  const snapshot = store.signature([], [speed], []);
+  store['models'].get('line')!.sampledAt = now - 120_001;
+  assert.notEqual(store.signature([], [speed], []), snapshot);
+  assert.equal(store.freshnessSummary().state, 'stale');
+  assert.equal(store.modelLatest(speed)?.freshness, 'STALE');
+  sample('good');
+  assert.equal(store.freshnessSummary().state, 'fresh');
 });

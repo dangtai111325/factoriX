@@ -75,8 +75,8 @@ export const DataModelsPage: React.FC = () => {
     const resume = m.state !== 'RUNNING';
     try {
       // `once` keeps a double click (card menu + header button) to a single request.
-      await once(`dm-run:${m.id}`, () => setRunning(m.id, resume));
-      list.setModels((prev) => prev.map((x) => (x.id === m.id ? { ...x, state: resume ? 'RUNNING' : 'PAUSED' } : x)));
+      const updated = await once(`dm-run:${m.id}`, () => setRunning(m.id, resume, m.version));
+      list.setModels((prev) => prev.map((x) => (x.id === m.id ? { ...x, version: updated?.version ?? x.version + 1, state: resume ? 'RUNNING' : 'PAUSED' } : x)));
       setRefreshToken((n) => n + 1);
       notifyCatalogChanged('data_models');
       show({ message: `${resume ? 'Resumed' : 'Paused'} “${m.name}”.`, tone: 'success' });
@@ -136,7 +136,7 @@ export const DataModelsPage: React.FC = () => {
       models.map(async (m) => {
         try {
           if (kind === 'delete') await once(`dm-del:${m.id}`, () => deleteModel(m.id, m.version));
-          else await once(`dm-run:${m.id}`, () => setRunning(m.id, kind === 'resume'));
+          else await once(`dm-run:${m.id}`, () => setRunning(m.id, kind === 'resume', m.version));
           done += 1;
         } catch (err) {
           failed.push(`${m.name}: ${errorText(err, 'failed')}`);
@@ -165,6 +165,7 @@ export const DataModelsPage: React.FC = () => {
       {editParam && access.canConfigure ? (
         <ModelWizard
           key={editParam}
+          canOperate={access.canOperate}
           allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_manage_fleet && capabilities.can_view_mirrors}
           modelId={editParam === 'new' ? null : editParam}
           models={nameIndex.length ? nameIndex : list.models}

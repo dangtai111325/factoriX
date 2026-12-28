@@ -11,34 +11,20 @@ use crate::{
 use anyhow::{Context, ensure, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
     fs,
     path::Path,
-    sync::{Mutex, OnceLock},
 };
 use uuid::Uuid;
 
-static CANCELLED: OnceLock<Mutex<BTreeSet<Uuid>>> = OnceLock::new();
-fn cancellations() -> &'static Mutex<BTreeSet<Uuid>> {
-    CANCELLED.get_or_init(|| Mutex::new(BTreeSet::new()))
+pub fn cancel_boundary(root: &Path, j: &mut Journal) -> Result<()> {
+    check_boundary(root, j, false)
 }
 
-pub fn request_cancel(id: Uuid) -> Result<()> {
-    cancellations()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Cancellation state unavailable"))?
-        .insert(id);
-    Ok(())
-}
-pub fn cancel_boundary(root: &Path, j: &mut Journal) -> Result<()> {
-    if cancellations()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Cancellation state unavailable"))?
-        .remove(&j.deployment_id)
-    {
+pub fn check_boundary(root: &Path, j: &mut Journal, last: bool) -> Result<()> {
+    if crate::cancellation::boundary(j.deployment_id, last)? {
         j.state = "CANCELLED".into();
         j.stage(root, "CancelledAtSafeBoundary")?;
-        anyhow::bail!("Installation cancelled at a safe boundary; resume with the same package or remove its owned resources");
+        return Err(crate::cancellation::Cancelled.into());
     }
     Ok(())
 }
@@ -56,6 +42,8 @@ pub fn install(d: &Docker, r: &Registry, p: &Package, plan: Plan) -> Result<Valu
     let _daemon = r.lock("local-daemon")?;
     let _instance = r.lock(&plan.id.to_string())?;
     plan.recheck(d)?;
+    // Do not create another installation if the index cannot safely be rebuilt.
+    r.list()?;
     let manager = r.install_manager()?;
     let root = r.instance(plan.id);
     ensure!(
@@ -427,6 +415,7 @@ pub fn manage(
     }
     let _daemon = r.lock("local-daemon")?;
     let _instance = r.lock(&id.to_string())?;
+    crate::update_agent::maintenance::ensure_settled(&root, id)?;
     (i, j) = current(d, r, id)?;
     d.check_identity()?;
     ensure!(
@@ -435,7 +424,7 @@ pub fn manage(
     );
     match action {
         "stop" => {
-            lifecycle::stop(d, &i, &j)?;
+            lifecycle::stop(d, &root, &mut i, &j)?;
             i.state = "STOPPED".into();
             registry::write_json(&root.join("installation.json"), &i)?;
             Ok(instance_view(&i))
@@ -450,7 +439,7 @@ pub fn manage(
                 );
             }
             if action == "restart" {
-                lifecycle::stop(d, &i, &j)?;
+                lifecycle::stop(d, &root, &mut i, &j)?;
             }
             let fresh = action == "resume" && j.kind == "install" && j.state != "COMPLETE";
             j.begin_attempt(&root)?;
@@ -512,6 +501,7 @@ mod tests {
         daemon_id: String,
         project: String,
         containers: Vec<MockContainer>,
+        stop_state: Option<Value>,
         calls: Mutex<Vec<Vec<String>>>,
     }
 
@@ -544,6 +534,12 @@ mod tests {
                         .map(|container| format!("{}\n", container.id))
                         .collect::<String>()
                 }
+                Some("stop") if self.stop_state.is_some() => {
+                    assert_eq!(&args[..3], &["stop", "--time", "25"]);
+                    assert_eq!(_timeout, Duration::from_secs(50));
+                    assert!(self.containers.iter().any(|c| c.id == args[3]));
+                    args[3].clone()
+                }
                 Some("container") => {
                     assert_eq!(args.get(1).map(String::as_str), Some("inspect"));
                     assert_eq!(args.get(2).map(String::as_str), Some("--format"));
@@ -555,6 +551,10 @@ mod tests {
                         .find(|container| &container.id == id)
                         .ok_or_else(|| anyhow::anyhow!("unknown fixture container"))?;
                     match format.as_str() {
+                        "{{json .State}}" if self.stop_state.is_some() => {
+                            assert_eq!(container.service, "app");
+                            serde_json::to_string(self.stop_state.as_ref().unwrap())?
+                        }
                         "{{json .Config.Labels}}" => serde_json::to_string(&container.labels)? + "\n",
                         "{{.Image}}" => format!("{}\n", container.image_id),
                         "{{json .Mounts}}" => serde_json::to_string(&container.mounts)? + "\n",
@@ -754,10 +754,15 @@ mod tests {
         }
 
         fn docker(&self) -> (Docker, Arc<ObserverDocker>) {
+            self.docker_with_stop_state(None)
+        }
+
+        fn docker_with_stop_state(&self, stop_state: Option<Value>) -> (Docker, Arc<ObserverDocker>) {
             let mock = Arc::new(ObserverDocker {
                 daemon_id: "fixture-daemon".into(),
                 project: self.installation.plan.project.clone(),
                 containers: self.containers.clone(),
+                stop_state,
                 calls: Mutex::new(Vec::new()),
             });
             let docker = Docker::with_mock("fixture-daemon", mock.clone());
@@ -776,6 +781,59 @@ mod tests {
                 .unwrap()
                 .id
         }
+    }
+
+    #[test]
+    fn manager_stop_checks_the_app_exit_before_recording_success() -> Result<()> {
+        let state = json!({"Running":false,"Status":"exited","ExitCode":0,"OOMKilled":false});
+        for (action, change, expected, stops) in [
+            ("stop", json!({}), "STOPPED", 4),
+            ("stop", json!({"ExitCode":1}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"ExitCode":137}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"OOMKilled":true}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"ExitCode":null}), "RECOVERY_REQUIRED", 4),
+            ("stop", json!({"Running":true,"Status":"running"}), "RECOVERY_REQUIRED", 1),
+            ("restart", json!({"ExitCode":1}), "RECOVERY_REQUIRED", 4),
+        ] {
+            let f = TestInstall::new()?;
+            let mut observed = state.clone();
+            for (key, val) in change.as_object().unwrap() {
+                observed[key] = val.clone();
+            }
+            let (d, mock) = f.docker_with_stop_state(Some(observed));
+            let result = manage(&d, &f.registry, f.id, action, None, None, false);
+            if expected == "STOPPED" {
+                assert_eq!(result?["state"], expected);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("pending data"));
+            }
+            let saved: Installation = registry::read_json(&f.root.join("installation.json"))?;
+            assert_eq!(saved.state, expected);
+            let calls = mock.calls.lock().unwrap();
+            assert_eq!(calls.iter().filter(|call| call[0] == "stop").count(), stops);
+            assert_eq!(calls.iter().find(|call| call[0] == "stop").unwrap()[3], "4".repeat(64));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inventory_isolates_partial_directories_without_losing_valid_instances() -> Result<()> {
+        let fixture = TestInstall::new()?;
+        let partial = Uuid::new_v4();
+        let malformed = Uuid::new_v4();
+        fs::create_dir(fixture.registry.instance(partial))?;
+        fs::create_dir(fixture.registry.instance(malformed))?;
+        fs::write(fixture.registry.instance(malformed).join("installation.json"), b"{")?;
+        let (healthy, unavailable) = fixture.registry.inventory()?;
+        assert_eq!(healthy.len(), 1);
+        assert_eq!(healthy[0].plan.id, fixture.id);
+        assert_eq!(unavailable.len(), 2);
+        assert!(unavailable.contains(&partial));
+        assert!(unavailable.contains(&malformed));
+        assert!(fixture.registry.update_index().is_err());
+        assert!(fixture.registry.read(fixture.id).is_ok());
+        assert!(fixture.registry.instance(partial).exists());
+        Ok(())
     }
 
     #[test]

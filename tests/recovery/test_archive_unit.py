@@ -583,3 +583,30 @@ def test_toctou_verified_descriptor_and_in_place_tamper(tmp_path: Path) -> None:
         assert not dest.exists()
     finally:
         verified_c.close()
+
+
+def test_staged_payload_is_included_but_cannot_authorize_full_recovery(tmp_path: Path) -> None:
+    out = _private_dir(tmp_path, "staged")
+    _, source = _key_source(out)
+    for partial in (False, True):
+        archive = out / f"sample-{partial}.fxr"
+        with ArchiveWriter(archive, key_source=source) as writer:
+            entries = {}
+            for key in manifest.COMPONENT_KEYS:
+                rel = f"{key}/data"
+                writer.add_file_stream(rel, [key.encode()], component=key)
+                entries[key] = {"status": "BACKED_UP", "files": [rel], "reason": None}
+            entries["rmq"]["details"] = {"staged": True}
+            if not partial:
+                with pytest.raises(ManifestError):
+                    writer.finish(components=entries)
+                continue
+            writer.finish(components=entries, allow_partial=True)
+        with verify_archive(archive, source) as verified:
+            m = verified.manifest
+            assert m["scope"]["included_components"] == sorted(manifest.COMPONENT_KEYS)
+            assert m["scope"]["excluded_components"] == {}
+            assert b"".join(verified.iter_file("rmq/data")) == b"rmq"
+            with pytest.raises(ManifestError, match="staged: rmq"):
+                require_complete_archive(m)
+            require_complete_archive(m, allow_partial_drill=True)

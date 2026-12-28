@@ -8,6 +8,7 @@ import { useDialogA11y } from './useDialogA11y';
 import { ModalPortal } from './ModalPortal';
 import { ArchiveImpact, ImpactModel, fetchArchiveImpact, modelStatusLabel } from '../../lib/impactApi';
 import { useSubmit } from '../../lib/useSubmit';
+import { countLabel } from '../../lib/countLabel';
 import { promotionDestination } from '../../utils/resourceHierarchy';
 
 export interface PromoteImpact {
@@ -48,10 +49,6 @@ export interface ArchiveResourceModalProps {
   onConfirm: (options: { archiveModels: boolean; models: ImpactModel[] }) => Promise<{ success: boolean; error?: string }>;
   /** Soft-remove this resource while promoting its direct children to its parent (plan 6.4). */
   onPromote?: () => Promise<{ success: boolean; error?: string }>;
-}
-
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }
 
 type ImpactState =
@@ -279,14 +276,14 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
             )}
             {hasReferences && (
               <div role="alert" className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs space-y-1">
-                <p className="font-semibold">This resource is linked by {plural(references.length, 'reference', 'references')}.</p>
-                <p>Remove the secondary reference(s) first so no path is left pointing at a removed asset.</p>
+                <p className="font-semibold">This resource has {countLabel(references.length, 'secondary reference')}.</p>
+                <p>Remove {references.length === 1 ? 'it' : 'them'} first to avoid leaving a path to a removed asset.</p>
               </div>
             )}
             {blocked ? (
               <div className="space-y-3">
                 <p>
-                  This {typeLabel} still contains {plural(childCount, 'direct sub-unit', 'direct sub-units')}. You can archive
+                  This {typeLabel} still contains {countLabel(childCount, 'direct sub-unit')}. You can archive
                   them first, or remove this {typeLabel} while promoting its direct children
                   {destination && <> to <span className="font-semibold text-slate-800">{destination}</span></>}.
                 </p>
@@ -358,7 +355,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                 <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
                   {signalsStopping > 0 ? (
                     <li>
-                      <span className="font-semibold text-slate-800">{plural(signalsStopping, 'signal stops', 'signals stop')}</span>{' '}
+                      <span className="font-semibold text-slate-800">{countLabel(signalsStopping, 'signal stops', 'signals stop')}</span>{' '}
                       collecting. The collector receives an updated configuration.
                     </li>
                   ) : (
@@ -397,7 +394,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                     ) : (
                       <>
                         <p className="text-slate-700">
-                          {plural(models.length, 'data model uses', 'data models use')} it
+                          {countLabel(models.length, 'data model uses', 'data models use')} it
                           {runningCount > 0 ? ` (${runningCount} running)` : ''}. Unless you archive them too, they
                           keep {runningCount > 0 ? 'running' : 'their definition'}, but the fields that read this {typeLabel} output null.
                         </p>
@@ -459,7 +456,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                 className="h-8 px-3 bg-[#DB2028] hover:bg-[#C21A21] text-white rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
               >
                 <Archive className="w-3.5 h-3.5" aria-hidden="true" />
-                {submitting ? 'Archiving…' : archiveModels && models.length > 0 ? `Archive with ${plural(models.length, 'model', 'models')}` : 'Archive'}
+                {submitting ? 'Archiving…' : archiveModels && models.length > 0 ? `Archive with ${countLabel(models.length, 'model')}` : 'Archive'}
               </button>
             )}
             {canPromote && (
@@ -470,7 +467,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                 className="h-8 px-3 bg-[#DB2028] hover:bg-[#C21A21] text-white rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
               >
                 <Archive className="w-3.5 h-3.5" aria-hidden="true" />
-                {submitting ? 'Promoting…' : `Promote ${plural(childCount, 'child', 'children')} & remove`}
+                {submitting ? 'Promoting…' : `Promote ${countLabel(childCount, 'child', 'children')} & remove`}
               </button>
             )}
           </div>

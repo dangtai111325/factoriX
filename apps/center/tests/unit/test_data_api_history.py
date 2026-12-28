@@ -84,6 +84,26 @@ def test_contract_accepts_utc_windows_and_rejects_ambiguous_or_unbounded():
 
 
 @pytest.mark.asyncio
+async def test_int64_and_text_history_change_type_only_when_serialized(history):
+    boundaries = [2**53 - 1, 2**53, 2**53 + 1, 2**63 - 1]
+    values = [*boundaries, *(-n for n in boundaries), -(2**63)]
+    history.rows[SID]["data_type"] = "int64"
+    history.provider.query_raw.return_value = HistoricalPage(
+        [replace(point(i, value=value), value_type="int64") for i, value in enumerate(values)], None,
+    )
+    series = (await history.service.query(PRINCIPAL, request(SID, limit=len(values)))).series[0]
+    assert [p.value for p in series.points] == values and all(type(p.value) is int for p in series.points)
+    assert [p["value"] for p in series.model_dump(mode="json")["points"]] == [
+        str(v) if abs(v) >= 2**53 else v for v in values
+    ]
+    for value in ("0012", "9007199254740993", False, None):
+        sample = h.HistoryPoint(id="sample", timestamp=START, source_time=None, value=value, quality="GOOD", unit=None)
+        assert sample.value == value and sample.model_dump(mode="json")["value"] == value
+    with pytest.raises(ValidationError):
+        h.HistoryPoint(id="sample", timestamp=START, source_time=None, value=float("inf"), quality="GOOD", unit=None)
+
+
+@pytest.mark.asyncio
 async def test_local_quality_gap_and_pagination(history):
     history.provider.query_raw.side_effect = [
         HistoricalPage([point(1, value=0.0), point(13, quality="BAD"), point(35)], None),
@@ -238,6 +258,13 @@ async def test_aggregate_quality_and_half_open_buckets(history):
     assert buckets[2].status == "EMPTY" and buckets[2].value is None
     assert buckets[0].end == buckets[1].start
     assert buckets[-1].end == END
+    from factorix.application.data_api.history_contracts import DetailedAggregateResponse
+
+    detail = DetailedAggregateResponse.model_validate(result, from_attributes=True)
+    assert [(b.used_count, b.excluded_count, b.ineligible_count) for b in detail.series[0].buckets[:3]] == [
+        (2, 0, 0), (0, 2, 1), (0, 0, 0),
+    ]
+    assert "used_count" not in result.model_dump_json()
     history.provider.query_raw.return_value = HistoricalPage([point(1), point(2), point(3)], None)
     with pytest.raises(AppError) as error:
         await history.service.aggregate(PRINCIPAL, query.model_copy(update={"limit": 2}))

@@ -92,8 +92,8 @@ ready = markers / f"{role}.ready"
 pending = ready.with_suffix(".pending")
 pending.write_text(str(os.getpid()), encoding="ascii")
 pending.replace(ready)
-if role == "http" and os.environ.get("FX_TEST_HTTP_ABNORMAL_EXIT"):
-    trigger = markers / "http.trigger"
+if role == os.environ.get("FX_TEST_LISTENER") and os.environ.get("FX_TEST_HTTP_ABNORMAL_EXIT"):
+    trigger = markers / f"{role}.trigger"
     deadline = time.monotonic() + 10.0
     while not trigger.exists():
         if time.monotonic() >= deadline:
@@ -153,7 +153,7 @@ def _stop_owned_group(proc: subprocess.Popen[bytes]) -> None:
 
 def _start_entrypoint(
     tmp_path: Path, role: str, *, exits: dict[str, int] | None = None,
-    http_abnormal: int | None = None,
+    http_abnormal: int | None = None, listener: str = "http",
 ) -> tuple[subprocess.Popen[bytes], Path, Path, Path]:
     markers = tmp_path / "markers"
     markers.mkdir()
@@ -179,6 +179,7 @@ def _start_entrypoint(
         env[f"FX_TEST_EXIT_{key.upper()}"] = str(code)
     if http_abnormal is not None:
         env["FX_TEST_HTTP_ABNORMAL_EXIT"] = str(http_abnormal)
+        env["FX_TEST_LISTENER"] = listener
     stdout_path = tmp_path / "stdout.log"
     stderr_path = tmp_path / "stderr.log"
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
@@ -256,5 +257,19 @@ def test_http_abnormal_exit_propagates_original_code_and_stops_remaining_childre
             assert (markers / f"{name}.stopped").is_file(), f"{name} was left running after HTTP failure"
             assert _read_marker(markers, f"{name}.stopped") == "0"
         assert not log_path.exists(), log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+    finally:
+        _stop_owned_group(proc)
+
+@pytest.mark.parametrize("code,expected", [(19, 19), (0, 1)])
+def test_losing_https_fails_closed_and_reaps_all_siblings(tmp_path: Path, code: int, expected: int) -> None:
+    names = ["acq", "ing", "http", "https"]
+    proc, markers, log_path, stderr_path = _start_entrypoint(tmp_path, "EDGE", http_abnormal=code, listener="https")
+    try:
+        _wait_ready(proc, markers, names, stderr_path)
+        (markers / "https.trigger").write_text("go", encoding="ascii")
+        assert _wait_exit(proc) == expected
+        for name in ("acq", "ing", "http"):
+            assert _read_marker(markers, f"{name}.stopped") == "0"
+        assert not log_path.exists()
     finally:
         _stop_owned_group(proc)

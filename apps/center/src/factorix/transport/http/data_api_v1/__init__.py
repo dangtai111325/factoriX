@@ -34,7 +34,8 @@ from factorix.application.data_api.monitoring import (
 from factorix.application.data_api.points import PointReader
 from factorix.application.data_api.history import HistoryReader, HistoryRequest, HistoryResponse
 from factorix.application.data_api.history_contracts import (
-    MAX_LIMIT, MAX_ROWS, MAX_SERIES, MAX_WINDOW, AggregateRequest, AggregateResponse,
+    MAX_BYTES, MAX_LIMIT, MAX_ROWS, MAX_SERIES, MAX_WINDOW, AggregateRequest, AggregateResponse,
+    DetailedAggregateResponse,
     HistoryAvailability, HistoryQuery, HistorySeries,
 )
 from factorix.application.data_api.signal_reader import SignalReader
@@ -98,10 +99,39 @@ def public_info(role: str) -> dict:
                         "history_rows_max": MAX_ROWS, "history_days_max": MAX_WINDOW.days}).model_dump()
 
 
-public_api = FastAPI(title="FactoriX Data API", version="1.0.0", docs_url=None, redoc_url=None,
-                     openapi_url=None, redirect_slashes=False,
-                     servers=[{"url": "/api/integration/v1"}],
-                     responses={code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 413, 422, 429, 503)})
+_REQUEST_HEADERS = {
+    "X-Request-ID": {
+        "description": "Server request identifier. Matches request_id in an error response.",
+        "schema": {"type": "string", "format": "uuid"},
+    }
+}
+
+
+def _error_contract(code: int) -> dict[str, Any]:
+    headers = dict(_REQUEST_HEADERS)
+    if code in (429, 503):
+        headers["Retry-After"] = {
+            "description": "Minimum delay in seconds before a retry. Check error.retryable and bound the retry count.",
+            "schema": {"type": "integer", "minimum": 0},
+        }
+    if code == 401:
+        headers["WWW-Authenticate"] = {"schema": {"type": "string", "const": "Bearer"}}
+    return {"model": ErrorResponse, "headers": headers}
+
+
+public_api = FastAPI(
+    title="FactoriX Data API", version="1.0.0", docs_url=None, redoc_url=None,
+    description=(
+        "The v1 Latest batch schema is closed. Check each status before using values. "
+        "A new response field requires compatibility review for clients enforcing that schema."
+    ),
+    openapi_url=None, redirect_slashes=False,
+    servers=[{"url": "/api/integration/v1"}],
+    responses={
+        200: {"headers": _REQUEST_HEADERS},
+        **{code: _error_contract(code) for code in (401, 403, 404, 409, 413, 422, 429, 500, 503)},
+    },
+)
 
 
 def public_schema() -> dict:
@@ -219,7 +249,7 @@ def read(path: str, operation: str, *, post: bool = False, permission: str | Non
             path, handler, methods=[method], operation_id=operation,
             dependencies=[Depends(guard, scope="function")],
             openapi_extra={"x-required-permission": permission} if permission else None,
-            **({"response_class": Response, "responses": {200: {"content": {
+            **({"response_class": Response, "responses": {200: {"headers": _REQUEST_HEADERS, "content": {
                 "application/pdf": {"schema": {"type": "string", "format": "binary"}},
                 "text/csv": {"schema": {"type": "string", "format": "binary"}},
             }}}} if binary else {}),
@@ -393,6 +423,17 @@ async def query_history(ctx: Auth, args: HistoryRequest) -> HistoryResponse:
 async def aggregate_history(ctx: Auth, args: AggregateRequest) -> AggregateResponse:
     async with _history(ctx) as reader:
         return await reader.aggregate(ctx.principal, args)
+
+
+@read("/history/aggregate/details", "aggregateHistoryWithCounts", post=True, permission="history.read")
+async def aggregate_history_with_counts(ctx: Auth, args: AggregateRequest) -> DetailedAggregateResponse:
+    """Aggregate with separate quality and contribution counts. The original aggregate schema is unchanged."""
+    async with _history(ctx) as reader:
+        base = await reader.aggregate(ctx.principal, args)
+        result = DetailedAggregateResponse.model_validate(base, from_attributes=True)
+        if len(result.model_dump_json().encode("utf-8")) > MAX_BYTES:
+            raise AppError(422, "HISTORY_TOO_LARGE", "Reduce the window or increase the bucket size to fit 1 MiB.")
+        return result
 
 
 @read("/points/{point_id}/history/availability", "getHistoryAvailability", permission="history.read")

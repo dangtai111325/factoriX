@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {makeSignalExportBatch,setSignalExportBatch,type ExportConsent} from '../src/features/integrations/applicationsApi';
 const center=randomUUID();
 const signal=(overrides:Partial<ExportConsent>={}):ExportConsent=>({
-  signal_id:randomUUID(),label:'Temperature',path:'Kiln / Temperature',enabled:false,peer_installation_id:center,
+  signal_id:randomUUID(),label:'Temperature',path:'Unit / Temperature',enabled:false,peer_installation_id:center,
   origin_epoch:4,policy_revision:7,...overrides,
 });
 test('bounded consent preserves an exact set, peer identity, epoch, revision and chosen action',()=>{

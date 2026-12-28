@@ -781,7 +781,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
             setSearch(v.slice(0, 200));
             setPage(1);
           }}
-          placeholder="Search by name, e.g. st_equipment_state_t101"
+          placeholder="Search by name, e.g. st_unit_state"
           ariaLabel="Search storage objects"
         />
         <select aria-label="Filter by type" value={typeFilter} onChange={(e) => onTypeFilter(e.target.value as ObjectTypeFilter)} className={selectCls}>

@@ -14,7 +14,7 @@ import { serverNowMs } from '../../lib/serverClock';
 import { listApplications, permissionLabels, type Application } from './applicationsApi';
 import { activeApplication, explorerBase, preview, type Point } from './explorerApi';
 import { curlExample, safeExample } from './explorerExamples';
-import { endpoints, endpointGroup, endpointPermitted, publicBase, resolvePath, type Endpoint, type Schema } from './explorerModel';
+import { isAggregate, isHistoryPost, endpoints, endpointGroup, endpointPermitted, publicBase, resolvePath, type Endpoint, type Schema } from './explorerModel';
 import { LatestReadings } from './LatestReadings';
 import { PointBrowser } from './PointBrowser';
 import { AssetBrowser } from './AssetBrowser';
@@ -256,7 +256,7 @@ export function ExplorerPage() {
       if (value) query[param.name] = value;
     }
     let parsed: object | null = null;
-    if (endpoint.method === 'POST' && endpoint.path === '/history/aggregate') {
+    if (endpoint.method === 'POST' && isAggregate(endpoint.path)) {
       if (!scopeInfo?.capabilities.includes('history.read')) throw new Error('History access requires history.read.');
       return { path, query, body: validateAggregate(history.from, history.to, history.series, history.limit, aggregateMethod, bucketMs) };
     }
@@ -455,9 +455,12 @@ export function ExplorerPage() {
                   {availabilityMessage && <p role="status" className="text-xs text-fx-muted">{availabilityMessage}</p>}
                   <p className="text-xs text-fx-muted">Use a mode from the point's history availability. Cursors belong to the original window.</p>
                 </fieldset>}
-                {current.method === 'POST' && ['/history/query', '/history/aggregate'].includes(current.path) &&
+                {current.method === 'POST' && isHistoryPost(current.path) &&
                   <HistoryEditor value={history} onChange={value => { resetResult(); setHistory(value); }} />}
-                {current.path === '/history/aggregate' && <div className="grid gap-2 sm:grid-cols-2">
+                {current.path === '/history/aggregate/details' && (
+                  <p className="text-xs text-slate-600">Each interval shows observed, usable and excluded samples. An incomplete interval has no result, even if some samples are good.</p>
+                )}
+                {isAggregate(current.path) && <div className="grid gap-2 sm:grid-cols-2">
                   <label className="fx-field-label">Method
                     <SelectControl className="mt-1 w-full" value={aggregateMethod} onChange={e => { resetResult(); setAggregateMethod(e.target.value); }}>
                       {['min', 'max', 'sum', 'avg', 'count'].map(method => <option key={method}>{method}</option>)}
@@ -468,7 +471,7 @@ export function ExplorerPage() {
                       onChange={e => { resetResult(); setBucketMs(e.target.value); }} />
                   </label>
                 </div>}
-                {current.method === 'POST' && !['/history/query', '/history/aggregate'].includes(current.path) && <label className="fx-field-label block">JSON request body
+                {current.method === 'POST' && !isHistoryPost(current.path) && <label className="fx-field-label block">JSON request body
                   <TextAreaControl className="mt-1 min-h-32 w-full" value={body} onChange={e => { resetResult(); setBody(e.target.value); }} />
                 </label>}
                 <div className="flex flex-wrap gap-2">

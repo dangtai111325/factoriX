@@ -34,6 +34,9 @@ from factorix_core.tdengine.sql import IDENT_RE
 from factorix_core.tdengine.sql import quote_ident, ts_iso_literal
 
 from factorix.modules import storage_bindings as SB
+from factorix.modules.history_budget import MAX_ROWS, aligned_buckets
+from factorix.platform.errors import AppError
+from factorix.platform.operational_v2 import OfflineOperationalV2
 
 _IDENT = IDENT_RE  # B-18: the shared kernel pattern (same object)
 NUMERIC_TYPES = {"DOUBLE", "FLOAT", "BIGINT", "INT", "SMALLINT", "TINYINT", "BIGINT UNSIGNED", "INT UNSIGNED",
@@ -62,13 +65,31 @@ def _utc(val: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def sample_timestamp(ts: datetime) -> str:
+    """Keep the millisecond representation where exact, otherwise retain all six digits."""
+    if ts.tzinfo is not timezone.utc:
+        ts = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    precision = "microseconds" if ts.microsecond % 1000 else "milliseconds"
+    return ts.replace(tzinfo=None).isoformat(timespec=precision) + "Z"
+
+
 def choose_bucket_ms(start: datetime, end: datetime, max_points: int) -> int:
-    span_ms = max(1, int((end - start).total_seconds() * 1000))
-    target = span_ms / max(1, max_points)
-    for b in NICE_BUCKETS_MS:
-        if b >= target:
-            return b
+    for width in NICE_BUCKETS_MS:
+        if aligned_buckets(start, end, width) <= max(1, max_points):
+            return width
     return NICE_BUCKETS_MS[-1]
+
+
+def check_buckets(start: datetime, end: datetime, bucket_ms: int, *, limit: int = MAX_ROWS) -> None:
+    count = aligned_buckets(start, end, bucket_ms)
+    if count > limit:
+        suggested = choose_bucket_ms(start, end, limit)
+        raise AppError(
+            422, "HISTORY_TOO_LARGE",
+            f"Requested {count:,} intervals per series. The limit is {limit:,}. "
+            f"Try bucket_ms={suggested} or a shorter time range.",
+            extra={"suggested_bucket_ms": suggested},
+        )
 
 
 @dataclass
@@ -90,6 +111,7 @@ class SeriesSource:
     snapshot_group: UUID | None = None
     expected_interval_ms: int | None = None
     subtable_units: dict[str, str] = field(default_factory=dict)
+    model_revision: int | None = None
 
 
 def parse_source_token(token: Any, kind_hint: str | None = None) -> SeriesSource | None:
@@ -151,7 +173,8 @@ OP_VALUE_TYPES = {"float64": "DOUBLE", "int64": "BIGINT", "bool": "BOOL", "strin
 
 def operational_schema(value_type: str) -> list[tuple[str, str, str]]:
     return [("ts", "TIMESTAMP", ""), ("val", OP_VALUE_TYPES.get(str(value_type).lower(), "VARCHAR"), ""),
-            ("source_time", "TIMESTAMP", ""), ("raw_quality", "VARCHAR", ""), ("data_epoch", "BIGINT", "")]
+            ("source_time", "TIMESTAMP", ""), ("raw_quality", "VARCHAR", ""), ("data_epoch", "BIGINT", ""),
+            ("event_uid", "VARCHAR", "")]
 
 
 #: Column holding the source's own time, by table family (R2-24): operational tables store the
@@ -183,11 +206,11 @@ class TableSeriesReader:
         self._schemas[key] = (time.monotonic(), cols)
         return cols
 
-    @staticmethod
-    def _where(ts_col: str, start: datetime, end: datetime, epoch_col: bool, epoch: int, extra: str = "") -> str:
+    def _where(self, ts_col: str, start: datetime, end: datetime, epoch_col: bool, epoch: int, extra: str = "") -> str:
         where = f"{_q(ts_col)} >= {ts_literal(start)} AND {_q(ts_col)} < {ts_literal(end)}"
         if epoch_col:
-            where += f" AND `data_epoch` >= {int(epoch)}"
+            op = "=" if isinstance(self.client, OfflineOperationalV2) else ">="
+            where += f" AND `data_epoch` {op} {int(epoch)}"
         return where + extra
 
     async def count(self, db: str, table: str, ts_col: str, value_col: str, start: datetime, end: datetime,
@@ -203,43 +226,64 @@ class TableSeriesReader:
     async def raw(self, db: str, table: str, ts_col: str, value_col: str, quality_col: str | None,
                   start: datetime, end: datetime, epoch_col: bool, epoch: int, limit: int,
                   *, after: datetime | None = None, newest_first: bool = False,
-                  source_time_col: str | None = None) -> list[dict[str, Any]]:
+                  source_time_col: str | None = None, composite: str | None = None,
+                  at_offset: int = 0, event_uid_col: bool = False) -> list[dict[str, Any]]:
         cols = [f"{_q(ts_col)} AS `ts`", f"{_q(value_col)} AS `value`"]
         if quality_col:
             cols.append(f"{_q(quality_col)} AS `quality`")
         if source_time_col:
             cols.append(f"{_q(source_time_col)} AS `source_time`")
-        extra = f" AND {_q(ts_col)} > {ts_literal(after)}" if after is not None else ""
+        if epoch_col:
+            cols.append("`data_epoch`")
+        if event_uid_col:
+            cols.append("`event_uid`")
+        op = ">=" if at_offset else ">"
+        extra = f" AND {_q(ts_col)} {op} {ts_literal(after)}" if after is not None else ""
         order = "DESC" if newest_first else "ASC"
+        secondary = f", {_q(composite)} {order}" if composite else ""
+        offset = f" OFFSET {int(at_offset)}" if at_offset else ""
         rows = await self.client.query_rows(
             f"SELECT {', '.join(cols)} FROM {_q(db)}.{_q(table)} "
-            f"WHERE {self._where(ts_col, start, end, epoch_col, epoch, extra)} ORDER BY `ts` {order} LIMIT {int(limit)}"
+            f"WHERE {self._where(ts_col, start, end, epoch_col, epoch, extra)} "
+            f"ORDER BY `ts` {order}{secondary} LIMIT {int(limit)}{offset}"
         )
         out = [{"ts": _utc(r.get("ts")), "value": r.get("value"), "quality": r.get("quality"),
-                "source_time": _utc(r.get("source_time")) if source_time_col else None} for r in rows or []]
+                "source_time": _utc(r.get("source_time")) if source_time_col else None,
+                "event_uid": r.get("event_uid") if event_uid_col else None,
+                "data_epoch": r.get("data_epoch") if epoch_col else None} for r in rows or []]
         out = [r for r in out if r["ts"] is not None]
         out.sort(key=lambda r: r["ts"])
         return out
 
     async def buckets(self, db: str, table: str, ts_col: str, value_col: str, quality_col: str | None,
                       start: datetime, end: datetime, epoch_col: bool, epoch: int, bucket_ms: int) -> list[dict[str, Any]]:
+        check_buckets(start, end, bucket_ms)
         v = _q(value_col)
         good = f" AND {_q(quality_col)} IN ('GOOD', 'UNCERTAIN')" if quality_col else ""
+        qualities = (
+            f", FIRST({_q(quality_col)}) AS `first_quality`, LAST({_q(quality_col)}) AS `last_quality`"
+            if quality_col else ""
+        )
         rows = await self.client.query_rows(
             f"SELECT _WSTART AS `bucket`, AVG({v}) AS `avg`, MIN({v}) AS `min`, MAX({v}) AS `max`, "
-            f"COUNT({v}) AS `count`, LAST({v}) AS `last` FROM {_q(db)}.{_q(table)} "
+            f"COUNT({v}) AS `count`, FIRST({v}) AS `first`, LAST({v}) AS `last`, "
+            f"FIRST({_q(ts_col)}) AS `first_ts`, LAST({_q(ts_col)}) AS `last_ts`{qualities} FROM {_q(db)}.{_q(table)} "
             f"WHERE {self._where(ts_col, start, end, epoch_col, epoch, good)} AND {v} IS NOT NULL "
-            f"INTERVAL({int(bucket_ms)}a) FILL(NONE) ORDER BY `bucket` ASC"
+            f"INTERVAL({int(bucket_ms)}a) FILL(NONE) ORDER BY `bucket` ASC LIMIT {MAX_ROWS + 1}"
         )
+        if rows and len(rows) > MAX_ROWS:
+            raise AppError(422, "HISTORY_TOO_LARGE", "Increase bucket_ms or select a shorter time range.")
         out = []
         for r in rows or []:
             b = _utc(r.get("bucket"))
             if b is None:
                 continue
 
-            def num(x: Any) -> float | None:
+            def num(x: Any) -> int | float | None:
                 if x is None:
                     return None
+                if type(x) is int or (isinstance(x, str) and re.fullmatch(r"[+-]?[0-9]{1,20}", x)):
+                    return int(x)
                 try:
                     f = float(x)
                 except (TypeError, ValueError):
@@ -247,7 +291,9 @@ class TableSeriesReader:
                 return f if math.isfinite(f) else None
 
             out.append({"ts": b, "avg": num(r.get("avg")), "min": num(r.get("min")), "max": num(r.get("max")),
-                        "count": int(r.get("count") or 0), "last": num(r.get("last"))})
+                        "count": int(r.get("count") or 0), "first": num(r.get("first")), "last": num(r.get("last")),
+                        "first_quality": r.get("first_quality"), "last_quality": r.get("last_quality"),
+                        "first_ts": _utc(r.get("first_ts")), "last_ts": _utc(r.get("last_ts"))})
         return out
 
 
@@ -257,6 +303,18 @@ def decode_value(raw: Any, base_type: str) -> Any:
     if base_type == "BOOL":
         return bool(raw) if not isinstance(raw, str) else raw.lower() in ("true", "1")
     if base_type in NUMERIC_TYPES:
+        if base_type not in ("DOUBLE", "FLOAT"):
+            # TDengine may return BIGINT as a number or a decimal string. Preserve the
+            # integer before any floating-point conversion, including 64-bit counters.
+            if type(raw) is int:
+                return raw
+            if isinstance(raw, (str, bytes, bytearray)):
+                try:
+                    return int(raw, 10)
+                except ValueError:
+                    return raw
+            if isinstance(raw, float) and abs(raw) > 2**53 - 1:
+                return None  # The driver has already rounded this input. Do not invent the lost bit.
         try:
             f = float(raw)
         except (TypeError, ValueError):

@@ -5,7 +5,9 @@ export type Cursor = string;
 export type Page<T> = { items: T[]; next_cursor: Cursor | null };
 export type Revision = number;
 export type ReportCapability = 'reports.read' | 'reports.manage' | 'reports.generate' | 'reports.schedule' | 'reports.download' | 'reports.shifts';
+export type HistoryEvidence = 'batch_id' | 'reset_marker';
 export type ReportInfo = {
+  history_evidence?: HistoryEvidence[];
   role: 'EDGE' | 'CENTER';
   capabilities: ReportCapability[];
   limits: { max_blocks: number; max_sources: number; max_window_days: number; max_preview_rows: number };
@@ -51,14 +53,15 @@ export type TemplateDraft = {
 export type ReportTemplate = TemplateDraft & {
   id: UUID; owner_id: UUID; revision: Revision; updated_at: UTC; can_edit: boolean; can_generate: boolean;
 };
-export type BlockIssue = { block_id: UUID; source_id: UUID | null; code: string; message: string };
+export type BlockIssue = { block_id: UUID; source_id: UUID | null; code: string; message: string;
+  source_label?: string; gap_from?: UTC; gap_to?: UTC };
 export type Coverage = {
   required_sources: number; valid_sources: number; expected_samples: number | null; valid_samples: number;
   time_fraction: number | null; longest_gap_ms: number | null;
 };
 export type SourceEvidence = SourceBinding & {
   label: string; epoch: number | null; result_unit: string | null;
-  extrema: { min: number | null; max: number | null } | null;
+  extrema: { min: number | string | null; max: number | string | null } | null;
   coverage: Coverage; issues: string[];
 };
 export type PreviewBlock = { sources?: SourceEvidence[]; block_id: UUID; coverage: Coverage; issues: BlockIssue[]; rows: Record<string, unknown>[] };

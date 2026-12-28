@@ -3,6 +3,11 @@ import { getViewportForBounds, type Rect } from '@xyflow/react';
 const READABLE_PAIR_ZOOM = 0.8;
 const MATCH_VIEW = { padding: 0.18, maxZoom: 1.15, duration: 250 };
 
+/** A viewport-only shortcut must stay inside the current origin and visible branch. */
+export function graphZoomTarget(visible: ReadonlySet<string>, ...candidates: (string | undefined)[]) {
+  return candidates.find((id): id is string => Boolean(id && visible.has(id)));
+}
+
 /** A distant signal group must never pull the matched resource off screen. */
 export function graphMatchView(id: string, pair: Rect | null, width: number, height: number) {
   const nodes = [{ id }];

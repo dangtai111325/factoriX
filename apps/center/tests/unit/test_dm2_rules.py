@@ -28,14 +28,14 @@ S_DUP_B = "00000000-0000-0000-0000-00000000d00b"
 S_GONE = "00000000-0000-0000-0000-00000000d0ff"
 
 
-def catalog(m1_name: str = "AA10-01", status_key: str = "status") -> R.Catalog:
+def catalog(m1_name: str = "EQ47-01", status_key: str = "status") -> R.Catalog:
     return R.Catalog(
         [
-            {"id": ZONE, "type_key": "zone", "name": "ASSY", "code": "ASSY", "parent_id": None},
-            {"id": LINE1, "type_key": "line", "name": "Assembly - AA10-01 (A1)", "code": "L1", "parent_id": ZONE},
-            {"id": LINE2, "type_key": "line", "name": "Assembly - AA10-02 (AB)", "code": "L2", "parent_id": ZONE},
+            {"id": ZONE, "type_key": "zone", "name": "WORK", "code": "WORK", "parent_id": None},
+            {"id": LINE1, "type_key": "line", "name": "Workcell - EQ47-01 (A1)", "code": "L1", "parent_id": ZONE},
+            {"id": LINE2, "type_key": "line", "name": "Workcell - EQ47-02 (AB)", "code": "L2", "parent_id": ZONE},
             {"id": M1, "type_key": "machine", "name": m1_name, "code": "M-01", "parent_id": LINE1},
-            {"id": M2, "type_key": "machine", "name": "AA10-02", "code": "M-02", "parent_id": LINE2},
+            {"id": M2, "type_key": "machine", "name": "EQ47-02", "code": "M-02", "parent_id": LINE2},
             {"id": DUP_A, "type_key": "machine", "name": "Press", "code": "PA", "parent_id": LINE1},
             {"id": DUP_B, "type_key": "machine", "name": "Press", "code": "PB", "parent_id": LINE2},
         ],
@@ -291,7 +291,7 @@ def test_every_listed_function_is_documented_and_callable() -> None:
         ("round(x=1)", "ARGS"),
         ("foo(1)", "UNKNOWN_FUNCTION"),
         ("ts(1)", "ARGS"),
-        ("latest_ts($machine[AA10-01].status, 1)", "ARGS"),
+        ("latest_ts($machine[EQ47-01].status, 1)", "ARGS"),
         ("value_at(5, now())", "ARGS"),
         ("abs", "SYNTAX"),
         ("speed + 1", "UNKNOWN_NAME"),
@@ -308,7 +308,7 @@ def test_unknown_function_suggests_close_names() -> None:
 
 
 def test_syntax_error_position_points_into_the_typed_text() -> None:
-    text = "$machine[AA10-01].status + * 2"
+    text = "$machine[EQ47-01].status + * 2"
     error = err(text)
     assert error.code == "SYNTAX" and error.pos is not None and text.index("$") <= error.pos <= len(text)
     resolved = R.resolve(text, CAT)
@@ -325,12 +325,12 @@ def test_now_and_timestamp_arithmetic() -> None:
     assert ev("now()") == NOW
     t1 = NOW - timedelta(seconds=30)
     samples = {S_STATUS: R.Sample(1, source_time=t1, received_time=NOW), S_TEMP: R.Sample(2.0, source_time=None, received_time=NOW - timedelta(seconds=5))}
-    assert ev("ts($machine[AA10-01].status)", samples) == t1
-    assert ev("ts($machine[AA10-01].temp_1)", samples) == NOW - timedelta(seconds=5)  # falls back to received_time
-    assert ev("now() - ts($machine[AA10-01].status)", samples) == 30.0
-    assert ev("ts($machine[AA10-01].status) + 30 == now()", samples) is True
-    assert ev("ts($machine[AA10-01].status) - 0.5 < ts($machine[AA10-01].status)", samples) is True
-    assert ev("age($machine[AA10-01].temp_1)", samples) == 5.0
+    assert ev("ts($machine[EQ47-01].status)", samples) == t1
+    assert ev("ts($machine[EQ47-01].temp_1)", samples) == NOW - timedelta(seconds=5)  # falls back to received_time
+    assert ev("now() - ts($machine[EQ47-01].status)", samples) == 30.0
+    assert ev("ts($machine[EQ47-01].status) + 30 == now()", samples) is True
+    assert ev("ts($machine[EQ47-01].status) - 0.5 < ts($machine[EQ47-01].status)", samples) is True
+    assert ev("age($machine[EQ47-01].temp_1)", samples) == 5.0
     assert ev("int(now())", samples) == int(round(NOW.timestamp() * 1000))
     assert ev("str(now())") == "2026-11-09T10:00:00.123Z"
     assert R.fmt_ts(datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)) == "2026-01-02T03:04:05.000Z"
@@ -340,7 +340,7 @@ def test_now_and_timestamp_arithmetic() -> None:
 
 def test_latest_ts_picks_the_later_group_timestamp() -> None:
     t1, t2 = NOW - timedelta(seconds=10), NOW - timedelta(seconds=3)
-    expr = "latest_ts($machine[AA10-01].status, $machine[AA10-01].temp_1)"
+    expr = "latest_ts($machine[EQ47-01].status, $machine[EQ47-01].temp_1)"
     assert ev(expr, {S_STATUS: R.Sample(1, source_time=t1), S_TEMP: R.Sample(1, source_time=t2)}) == t2
     assert ev(expr, {S_STATUS: R.Sample(1, source_time=t2), S_TEMP: R.Sample(1, source_time=t1)}) == t2
     assert ev(expr, {S_STATUS: R.Sample(1, source_time=t1), S_TEMP: R.Sample(1, source_time=t1)}) == t1  # equal
@@ -350,9 +350,9 @@ def test_latest_ts_picks_the_later_group_timestamp() -> None:
 
 def test_quality_reports_actual_latest_quality() -> None:
     samples = {S_STATUS: R.Sample(1, quality="UNCERTAIN")}
-    assert ev("quality($machine[AA10-01].status)", samples) == "UNCERTAIN"
-    assert ev("quality($machine[AA10-01].status)", samples, qualities={S_STATUS: "BAD"}) == "BAD"
-    assert ev("quality($machine[AA10-01].temp_1)") is None
+    assert ev("quality($machine[EQ47-01].status)", samples) == "UNCERTAIN"
+    assert ev("quality($machine[EQ47-01].status)", samples, qualities={S_STATUS: "BAD"}) == "BAD"
+    assert ev("quality($machine[EQ47-01].temp_1)") is None
 
 
 def test_value_at_uses_the_injected_lookup() -> None:
@@ -364,19 +364,19 @@ def test_value_at_uses_the_injected_lookup() -> None:
         return R.Sample("SO-1") if when <= at else R.Sample("SO-2")
 
     samples = {S_TEMP: R.Sample(9, source_time=at)}
-    assert ev("value_at($machine[AA10-01].status, ts($machine[AA10-01].temp_1))", samples, lookup=lookup) == "SO-1"
+    assert ev("value_at($machine[EQ47-01].status, ts($machine[EQ47-01].temp_1))", samples, lookup=lookup) == "SO-1"
     assert calls == [(S_STATUS, at)]
-    assert ev("value_at($machine[AA10-01].status, '2026-11-09T09:55:00.123Z')", lookup=lookup) == "SO-1"
-    assert ev("value_at($machine[AA10-01].status, null)", lookup=lookup) is None
-    assert ev("value_at($machine[AA10-01].status, now())", lookup=lambda s, w: None) is None
-    assert err("value_at($machine[AA10-01].status, 'soon')", lookup=lookup).code == "TYPE"
-    assert err("value_at($machine[AA10-01].status, now())").code == "UNSUPPORTED"
+    assert ev("value_at($machine[EQ47-01].status, '2026-11-09T09:55:00.123Z')", lookup=lookup) == "SO-1"
+    assert ev("value_at($machine[EQ47-01].status, null)", lookup=lookup) is None
+    assert ev("value_at($machine[EQ47-01].status, now())", lookup=lambda s, w: None) is None
+    assert err("value_at($machine[EQ47-01].status, 'soon')", lookup=lookup).code == "TYPE"
+    assert err("value_at($machine[EQ47-01].status, now())").code == "UNSUPPORTED"
 
     def pending(signal_id: str, when: datetime) -> R.Sample | None:
         raise R.LookupPending(signal_id, when)
 
     with pytest.raises(R.LookupPending):
-        ev("value_at($machine[AA10-01].status, now())", lookup=pending)
+        ev("value_at($machine[EQ47-01].status, now())", lookup=pending)
 
 
 # ---- stateful filters --------------------------------------------------------------------------
@@ -395,28 +395,28 @@ def run_filter(expr: str, xs: list[Any], step_ms: int = 1000) -> list[Any]:
 
 def test_debounce() -> None:
     xs = [0, 1, 1, 1, 0, 1, 1, 1, 1]
-    assert run_filter("debounce($machine[AA10-01].temp_1, 2000)", xs) == [0, 0, 0, 1, 1, 1, 1, 1, 1]
+    assert run_filter("debounce($machine[EQ47-01].temp_1, 2000)", xs) == [0, 0, 0, 1, 1, 1, 1, 1, 1]
 
 
 def test_hold() -> None:
-    assert run_filter("hold($machine[AA10-01].temp_1, 2000)", [5, None, None, None, 7, None]) == [5, 5, 5, None, 7, 7]
+    assert run_filter("hold($machine[EQ47-01].temp_1, 2000)", [5, None, None, None, 7, None]) == [5, 5, 5, None, 7, 7]
 
 
 def test_avg_ema_delta_rate() -> None:
-    assert run_filter("avg($machine[AA10-01].temp_1, 3)", [1, 2, 3, 4, None, 9]) == [1.0, 1.5, 2.0, 3.0, 3.0, pytest.approx(16 / 3)]
-    assert run_filter("ema($machine[AA10-01].temp_1, 0.5)", [10, 20, None, 0]) == [10.0, 15.0, 15.0, 7.5]
-    assert run_filter("delta($machine[AA10-01].temp_1)", [1, 4, None, 10]) == [None, 3, None, 6]
-    assert run_filter("rate($machine[AA10-01].temp_1)", [0, 10, 30], step_ms=2000) == [None, 5.0, 10.0]
+    assert run_filter("avg($machine[EQ47-01].temp_1, 3)", [1, 2, 3, 4, None, 9]) == [1.0, 1.5, 2.0, 3.0, 3.0, pytest.approx(16 / 3)]
+    assert run_filter("ema($machine[EQ47-01].temp_1, 0.5)", [10, 20, None, 0]) == [10.0, 15.0, 15.0, 7.5]
+    assert run_filter("delta($machine[EQ47-01].temp_1)", [1, 4, None, 10]) == [None, 3, None, 6]
+    assert run_filter("rate($machine[EQ47-01].temp_1)", [0, 10, 30], step_ms=2000) == [None, 5.0, 10.0]
 
 
 def test_hysteresis_changed_count_changes() -> None:
-    assert run_filter("hysteresis($machine[AA10-01].temp_1, 10, 20)", [5, 15, 25, 15, 10, 15]) == [False, False, True, True, False, False]
-    assert run_filter("changed($machine[AA10-01].temp_1)", [1, 1, 2, 2, 1]) == [False, False, True, False, True]
-    assert run_filter("count_changes($machine[AA10-01].temp_1)", [1, 1, 2, 2, 1]) == [0, 0, 1, 1, 2]
+    assert run_filter("hysteresis($machine[EQ47-01].temp_1, 10, 20)", [5, 15, 25, 15, 10, 15]) == [False, False, True, True, False, False]
+    assert run_filter("changed($machine[EQ47-01].temp_1)", [1, 1, 2, 2, 1]) == [False, False, True, False, True]
+    assert run_filter("count_changes($machine[EQ47-01].temp_1)", [1, 1, 2, 2, 1]) == [0, 0, 1, 1, 2]
 
 
 def test_filter_state_is_per_call_site_and_discardable() -> None:
-    program = R.compile_rule(R.resolve("delta($machine[AA10-01].temp_1) + 0 * count_changes($machine[AA10-01].temp_1)", CAT).stored)
+    program = R.compile_rule(R.resolve("delta($machine[EQ47-01].temp_1) + 0 * count_changes($machine[EQ47-01].temp_1)", CAT).stored)
     assert program.stateful_calls == 2
     state = R.FilterState()
     ctx = R.EvalContext(now=NOW, samples={S_TEMP: R.Sample(1)}, catalog=CAT, state=state)
@@ -430,7 +430,7 @@ def test_filter_state_is_per_call_site_and_discardable() -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["avg($machine[AA10-01].temp_1, 0)", "avg($machine[AA10-01].temp_1, 5000)", "ema($machine[AA10-01].temp_1, 2)", "debounce($machine[AA10-01].temp_1, -1)", "hysteresis($machine[AA10-01].temp_1, 5, 1)"],
+    ["avg($machine[EQ47-01].temp_1, 0)", "avg($machine[EQ47-01].temp_1, 5000)", "ema($machine[EQ47-01].temp_1, 2)", "debounce($machine[EQ47-01].temp_1, -1)", "hysteresis($machine[EQ47-01].temp_1, 5, 1)"],
 )
 def test_filter_parameter_errors(text: str) -> None:
     assert err(text, samples={S_TEMP: R.Sample(1)}).code == "ARGS"
@@ -440,32 +440,32 @@ def test_filter_parameter_errors(text: str) -> None:
 
 
 def test_resolve_to_tokens_and_render_with_current_names() -> None:
-    text = "latest_ts($machine[AA10-01].status, $machine[AA10-01].temp_1) "
+    text = "latest_ts($machine[EQ47-01].status, $machine[EQ47-01].temp_1) "
     resolved = R.resolve(text, CAT)
     assert resolved.ok and resolved.stored == f"latest_ts({{{{sig:{S_STATUS}}}}}, {{{{sig:{S_TEMP}}}}}) "
-    assert resolved.labels == {f"sig:{S_STATUS}": "$machine[AA10-01].status", f"sig:{S_TEMP}": "$machine[AA10-01].temp_1"}
+    assert resolved.labels == {f"sig:{S_STATUS}": "$machine[EQ47-01].status", f"sig:{S_TEMP}": "$machine[EQ47-01].temp_1"}
     assert R.render(resolved.stored, CAT, resolved.labels) == (text, [])
     # auto-fix: rename the machine and the signal key; the stored rule renders the new names
-    renamed = catalog(m1_name="AA10-01X", status_key="state")
-    assert R.render(resolved.stored, renamed)[0] == "latest_ts($machine[AA10-01X].state, $machine[AA10-01X].temp_1) "
+    renamed = catalog(m1_name="EQ47-01X", status_key="state")
+    assert R.render(resolved.stored, renamed)[0] == "latest_ts($machine[EQ47-01X].state, $machine[EQ47-01X].temp_1) "
 
 
 def test_resource_attributes() -> None:
-    assert ev("$machine[AA10-01].@name") == "AA10-01"
-    assert ev("$machine[AA10-01].@code") == "M-01"
-    assert ev("$machine[AA10-01].@type") == "machine"
-    assert ev("$machine[AA10-01].@zone.@name") == "ASSY"
-    assert ev("$machine[AA10-01].@line.@name") == "Assembly - AA10-01 (A1)"
-    assert ev("$machine[AA10-01].@line.@zone.@code") == "ASSY"
-    assert ev("$zone[ASSY].@zone.@name") == "ASSY"  # the resource itself counts
-    resolved = R.resolve("$machine[AA10-01].@zone.@name", CAT)
+    assert ev("$machine[EQ47-01].@name") == "EQ47-01"
+    assert ev("$machine[EQ47-01].@code") == "M-01"
+    assert ev("$machine[EQ47-01].@type") == "machine"
+    assert ev("$machine[EQ47-01].@zone.@name") == "WORK"
+    assert ev("$machine[EQ47-01].@line.@name") == "Workcell - EQ47-01 (A1)"
+    assert ev("$machine[EQ47-01].@line.@zone.@code") == "WORK"
+    assert ev("$zone[WORK].@zone.@name") == "WORK"  # the resource itself counts
+    resolved = R.resolve("$machine[EQ47-01].@zone.@name", CAT)
     assert resolved.stored == f"{{{{res:{M1}}}}}.@zone.@name"
     assert R.render(resolved.stored, catalog(m1_name="Renamed"))[0] == "$machine[Renamed].@zone.@name"
 
 
 def test_match_by_code_and_case_insensitively() -> None:
     assert R.resolve("$machine[M-01].status", CAT).stored == f"{{{{sig:{S_STATUS}}}}}"
-    assert R.resolve("$machine[aa10-01].status", CAT).stored == f"{{{{sig:{S_STATUS}}}}}"
+    assert R.resolve("$machine[eq47-01].status", CAT).stored == f"{{{{sig:{S_STATUS}}}}}"
 
 
 def test_ambiguous_reference_suggests_disambiguated_chains() -> None:
@@ -473,27 +473,27 @@ def test_ambiguous_reference_suggests_disambiguated_chains() -> None:
     assert not resolved.ok
     issue = resolved.issues[0]
     assert issue.code == "AMBIGUOUS_REF" and issue.pos == 0
-    assert issue.suggestions == ["$line[Assembly - AA10-01 (A1)].machine[Press].speed", "$line[Assembly - AA10-02 (AB)].machine[Press].speed"]
-    chained = R.resolve("$line[Assembly - AA10-02 (AB)].machine[Press].speed", CAT)
+    assert issue.suggestions == ["$line[Workcell - EQ47-01 (A1)].machine[Press].speed", "$line[Workcell - EQ47-02 (AB)].machine[Press].speed"]
+    chained = R.resolve("$line[Workcell - EQ47-02 (AB)].machine[Press].speed", CAT)
     assert chained.ok and chained.refs[0].id == S_DUP_B
-    assert R.resolve("$zone[ASSY].machine[AA10-01].status", CAT).ok  # any ancestor, not only the parent
-    assert R.render(chained.stored, CAT)[0] == "$line[Assembly - AA10-02 (AB)].machine[Press].speed"
+    assert R.resolve("$zone[WORK].machine[EQ47-01].status", CAT).ok  # any ancestor, not only the parent
+    assert R.render(chained.stored, CAT)[0] == "$line[Workcell - EQ47-02 (AB)].machine[Press].speed"
 
 
 @pytest.mark.parametrize(
     ("text", "code", "suggestion"),
     [
-        ("$machin[AA10-01].status", "UNKNOWN_TYPE", "$machine[...]"),
-        ("$machine[AA10-0l].status", "UNKNOWN_RESOURCE", "$machine[AA10-01].status"),
-        ("$machine[AA10-01].staus", "UNKNOWN_SIGNAL", "$machine[AA10-01].status"),
-        ("$machine[AA10-01].@nam", "UNKNOWN_ATTRIBUTE", ".@name"),
-        ("$machine[AA10-01].@zone", "UNKNOWN_ATTRIBUTE", "$machine[AA10-01].@zone.@name"),
-        ("$machine[AA10-01]", "BAD_REF", "$machine[AA10-01].@name"),
-        ("$line[Assembly - AA10-02 (AB)].machine[AA10-01].status", "UNKNOWN_RESOURCE", None),
-        ("$zone[ASSY].@site.@name", "NO_ANCESTOR", None),
-        ("$machine[AA10-01", "BAD_REF", None),
+        ("$machin[EQ47-01].status", "UNKNOWN_TYPE", "$machine[...]"),
+        ("$machine[EQ47-0l].status", "UNKNOWN_RESOURCE", "$machine[EQ47-01].status"),
+        ("$machine[EQ47-01].staus", "UNKNOWN_SIGNAL", "$machine[EQ47-01].status"),
+        ("$machine[EQ47-01].@nam", "UNKNOWN_ATTRIBUTE", ".@name"),
+        ("$machine[EQ47-01].@zone", "UNKNOWN_ATTRIBUTE", "$machine[EQ47-01].@zone.@name"),
+        ("$machine[EQ47-01]", "BAD_REF", "$machine[EQ47-01].@name"),
+        ("$line[Workcell - EQ47-02 (AB)].machine[EQ47-01].status", "UNKNOWN_RESOURCE", None),
+        ("$zone[WORK].@site.@name", "NO_ANCESTOR", None),
+        ("$machine[EQ47-01", "BAD_REF", None),
         ("$ + 1", "BAD_REF", None),
-        ("$machine[AA10-01].status.@name", "BAD_REF", None),
+        ("$machine[EQ47-01].status.@name", "BAD_REF", None),
     ],
 )
 def test_reference_errors_are_precise(text: str, code: str, suggestion: str | None) -> None:
@@ -506,8 +506,8 @@ def test_reference_errors_are_precise(text: str, code: str, suggestion: str | No
 
 
 def test_backquoted_keys_and_escaped_names() -> None:
-    assert R.resolve("$machine[AA10-01].`temp-2 (C)` * 2", CAT).refs[0].id == S_ODD
-    assert CAT.signal_text(S_ODD) == "$machine[AA10-01].`temp-2 (C)`"
+    assert R.resolve("$machine[EQ47-01].`temp-2 (C)` * 2", CAT).refs[0].id == S_ODD
+    assert CAT.signal_text(S_ODD) == "$machine[EQ47-01].`temp-2 (C)`"
     odd = R.Catalog([{"id": M1, "type_key": "machine", "name": "A]B[C\\", "code": "x", "parent_id": None}], [{"id": S_STATUS, "resource_id": M1, "key": "k"}])
     text = odd.signal_text(S_STATUS)
     assert text == "$machine[A\\]B\\[C\\\\].k"
@@ -515,22 +515,22 @@ def test_backquoted_keys_and_escaped_names() -> None:
 
 
 def test_references_inside_strings_are_text() -> None:
-    assert ev("'$machine[AA10-01].status'") == "$machine[AA10-01].status"
+    assert ev("'$machine[EQ47-01].status'") == "$machine[EQ47-01].status"
     assert ev('concat("{{sig:x}}", "")') == "{{sig:x}}"
 
 
 def test_missing_targets_render_with_last_label_and_round_trip() -> None:
     stored = f"{{{{sig:{S_GONE}}}}} + 1"
-    labels = {f"sig:{S_GONE}": "$machine[AA10-01].gone"}
+    labels = {f"sig:{S_GONE}": "$machine[EQ47-01].gone"}
     display, missing = R.render(stored, CAT, labels)
-    assert display == "$⚠missing[$machine[AA10-01].gone] + 1" and missing == [f"sig:{S_GONE}"]
+    assert display == "$⚠missing[$machine[EQ47-01].gone] + 1" and missing == [f"sig:{S_GONE}"]
     back = R.resolve(display, CAT, labels)
     assert back.stored == stored and back.ok and back.issues[0].code == "MISSING_REF" and back.issues[0].severity == "warning"
     unknown = R.resolve("$⚠missing[$machine[X].y] + 1", CAT)
     assert not unknown.ok and unknown.issues[0].code == "MISSING_REF"
     with pytest.raises(R.RuleRuntimeError) as info:
         R.evaluate_rule(R.compile_rule(stored), R.EvalContext(now=NOW, catalog=CAT, labels=labels))
-    assert info.value.code == "MISSING_REF" and "$machine[AA10-01].gone" in info.value.message
+    assert info.value.code == "MISSING_REF" and "$machine[EQ47-01].gone" in info.value.message
     assert R.missing_text("a\\]b") == "$⚠missing[a\\\\\\]b]"
     assert R.resolve(R.missing_text("a\\]b"), CAT, {f"sig:{S_GONE}": "a\\]b"}).stored == f"{{{{sig:{S_GONE}}}}}"
 

@@ -1,3 +1,5 @@
+import { countLabel } from '../lib/countLabel';
+
 /**
  * Turns raw audit events (GET /api/v1/audit-events) into short, human-readable sentences.
  * Names are resolved from the lookup tables the caller passes in; raw codes are never shown
@@ -26,7 +28,7 @@ export interface AuditLookups {
 
 export interface AuditText {
   actor: string;
-  /** Sentence without the actor, e.g. "archived Line 1". */
+  /** Sentence without the actor, e.g. "archived Main unit". */
   action: string;
   /** Optional second line with the most useful detail. */
   detail?: string;
@@ -37,7 +39,7 @@ type Verb = { verb: string; noun?: string; system?: boolean; tone?: AuditText['t
 
 /**
  * One entry per event type the Center records (grep `event_type=` in apps/center/src). The sentence is
- * "<actor> <verb> <target>", e.g. "You archived Line 1". The dynamic SIGNAL_BULK_<ACTION> types and the
+ * "<actor> <verb> <target>", e.g. "You archived Main unit". The dynamic SIGNAL_BULK_<ACTION> types and the
  * template "apply" summary are composed in describeAudit.
  */
 const EVENTS: Record<string, Verb> = {
@@ -99,7 +101,17 @@ const EVENTS: Record<string, Verb> = {
   RETENTION_CREATE: { verb: 'created a retention policy', noun: '' },
   RETENTION_ENABLE: { verb: 'enabled a retention policy', noun: '' },
   RETENTION_EXECUTE: { verb: 'ran a retention policy', noun: '' },
-  DASHBOARD_CREATE: { verb: 'created dashboard', noun: '' },
+  DASHBOARD_CREATE: { verb: 'created', noun: 'dashboard' },
+  DASHBOARD_UPDATE: { verb: 'updated', noun: 'dashboard' },
+  DASHBOARD_IMPORT: { verb: 'imported', noun: 'dashboard' },
+  DASHBOARD_DUPLICATE: { verb: 'duplicated', noun: 'dashboard' },
+  DASHBOARD_RESTORE: { verb: 'restored a draft revision of', noun: 'dashboard' },
+  DASHBOARD_ARCHIVE: { verb: 'archived', noun: 'dashboard', tone: 'warning' },
+  DASHBOARD_UNARCHIVE: { verb: 'unarchived', noun: 'dashboard' },
+  DASHBOARD_DELETE: { verb: 'permanently deleted', noun: 'dashboard', tone: 'warning' },
+  DASHBOARD_TEMPLATE_CREATE: { verb: 'created', noun: 'dashboard template' },
+  DASHBOARD_TEMPLATE_UPDATE: { verb: 'updated', noun: 'dashboard template' },
+  DASHBOARD_TEMPLATE_DELETE: { verb: 'deleted', noun: 'dashboard template', tone: 'warning' },
   DASHBOARD_DRAFT: { verb: 'saved dashboard', noun: '' },
   DASHBOARD_PUBLISH: { verb: 'published dashboard', noun: '' },
   DASHBOARD_DUPLICATE_FROM_EDGE: { verb: 'copied an Edge dashboard as', noun: '' },
@@ -235,10 +247,6 @@ function article(noun: string): string {
   return /^[aeiou]/i.test(noun) ? 'an' : 'a';
 }
 
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
 function protocolLabel(value: string): string {
   const key = value.toLowerCase();
   if (key.includes('modbus')) return 'Modbus TCP';
@@ -333,7 +341,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
     const count = countOf(after.count ?? after.updated ?? after.ids ?? after.signal_ids);
     const verb = BULK_VERB[action];
     if (!verb) return { actor, action: 'performed an unrecognized action', tone };
-    const amount = count > 0 ? plural(count, 'signal', 'signals') : 'several signals';
+    const amount = count > 0 ? countLabel(count, 'signal', 'signals') : 'several signals';
     return {
       actor,
       action: `${verb} ${amount}`,
@@ -353,13 +361,13 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
     const published = Boolean(after.publish) && created > 0;
     const action =
       created > 0
-        ? `created ${plural(created, 'data model', 'data models')} ${fromTemplate}${published ? ' and published them' : ''}`
+        ? `created ${countLabel(created, 'data model', 'data models')} ${fromTemplate}${published ? (created === 1 ? ' and published it' : ' and published them') : ''}`
         : `applied ${knownName ? `template ${knownName}` : 'a template'}; no data model was created`;
     const skipped = resources > created ? resources - created : 0;
     return {
       actor,
       action,
-      detail: skipped > 0 ? `${plural(skipped, 'resource was', 'resources were')} skipped (model exists or signals are missing)` : undefined,
+      detail: skipped > 0 ? `${countLabel(skipped, 'resource was', 'resources were')} skipped (model exists or signals are missing)` : undefined,
       tone: created > 0 ? 'success' : 'info',
     };
   }
@@ -387,7 +395,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
     case 'RESOURCE_PROMOTE':
     case 'RESOURCE_DELETE': {
       const promoted = countOf(after.promoted_children);
-      if (promoted > 0) detail = `Promoted ${plural(promoted, 'direct child', 'direct children')}`;
+      if (promoted > 0) detail = `Promoted ${countLabel(promoted, 'direct child', 'direct children')}`;
       break;
     }
     case 'RESOURCE_REFERENCE_ADD': {
@@ -413,17 +421,17 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
     }
     case 'RESOURCE_ARCHIVE': {
       const affected = Number(after.affected_signals || 0);
-      detail = affected > 0 ? `${plural(affected, 'signal', 'signals')} stopped collecting` : undefined;
+      detail = affected > 0 ? `${countLabel(affected, 'signal', 'signals')} stopped collecting` : undefined;
       break;
     }
     case 'RESOURCE_RESTORE': {
       const restored = Number(after.restored_signals || 0);
-      detail = restored > 0 ? `${plural(restored, 'signal', 'signals')} collecting again` : undefined;
+      detail = restored > 0 ? `${countLabel(restored, 'signal', 'signals')} collecting again` : undefined;
       break;
     }
     case 'SIGNAL_BULK': {
       const created = countOf(after.created);
-      if (created > 0) action = `added ${plural(created, 'signal', 'signals')} to ${target || 'a resource'}`;
+      if (created > 0) action = `added ${countLabel(created, 'signal', 'signals')} to ${target || 'a resource'}`;
       break;
     }
     case 'SIGNAL_UPDATE': {
@@ -469,7 +477,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
     }
     case 'OUTPUT_GROUP_DRAFT': {
       const members = countOf(after.members);
-      detail = members > 0 ? plural(members, 'field', 'fields') : undefined;
+      detail = members > 0 ? countLabel(members, 'field', 'fields') : undefined;
       break;
     }
     case 'EDGE_RENAME':

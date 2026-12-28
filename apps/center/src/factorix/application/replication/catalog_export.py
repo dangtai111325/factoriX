@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.application.fleet.endpoint_policy import fetch_peer_json
 from factorix.application.installation import get_profile
 from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcnow
+from factorix.modules.model_field_units import strict_units
 from factorix.platform.errors import AppError
 from factorix.platform.security import decrypt_secret
 from factorix.platform.settings import get_settings
@@ -302,8 +303,10 @@ async def build_catalog_snapshot(
                 {"path": lf["path"], "data_type": lf.get("data_type") or lf.get("value_type") or "float64", "unit": lf.get("unit")}
                 for lf in SB.model_leaf_fields(spec)
             ]
+        units = strict_units(spec)
         filtered_fields = [
-            {"path": str(f.get("path") or ""), "data_type": str(f.get("data_type") or "float64"), "unit": f.get("unit")}
+            {"path": str(f.get("path") or ""), "data_type": str(f.get("data_type") or "float64"),
+             "unit": units.get(str(f.get("path") or "").lstrip("/"), f.get("unit"))}
             for f in raw_fields
             if isinstance(f, dict) and str(f.get("path") or "") and str(f.get("path")) not in denied_fields
         ]

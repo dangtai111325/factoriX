@@ -2,11 +2,15 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Pause, Play, RefreshCw } from 'lucide-react';
 import type { FieldError, PreviewResult } from '../types';
+import type { CatalogIndex } from '../rules';
 import { CopyButton, JsonBlock, QualityChip, sampleLabel, timeAgo, useNow } from '../ui';
-import { formatJsonText } from '../json';
+import { downloadText, formatJsonText } from '../json';
+import { needsReview, PreviewFields } from './PreviewFields';
 
 interface Props {
   result: PreviewResult | null;
+  index?: CatalogIndex | null;
+  schema?: string | null;
   error: string | null;
   running: boolean;
   unsupported: boolean;
@@ -20,23 +24,39 @@ interface Props {
   emptyBody: boolean;
 }
 
-export const PreviewPane: React.FC<Props> = ({ result, error, running, unsupported, paused, onPause, onRefresh, sampleMs, errors, onJump, emptyBody }) => {
-  const [pretty, setPretty] = useState(true);
+export const PreviewPane: React.FC<Props> = ({ result, index, schema, error, running, unsupported, paused, onPause, onRefresh, sampleMs, errors, onJump, emptyBody }) => {
+  const [mode, setMode] = useState<'fields' | 'pretty' | 'compact' | 'schema'>('fields');
+  const showSchema = mode === 'schema' && schema !== undefined;
+  const pretty = mode !== 'compact';
+  const fields = result?.fields ?? [];
   const now = useNow(1000);
   const body = result?.body ?? null;
+  const invalid = error || result?.errors.some(e => e.severity !== 'warning') || fields.some(f => f.typeIssue || f.error);
+  const review = fields.some(needsReview);
+  const copyText = showSchema ? schema : body && !invalid ? body : null;
+  const formatted = React.useMemo(() => copyText ? formatJsonText(copyText, pretty) : null, [copyText, pretty]);
+  const formats = [['fields', 'Fields'], ['pretty', 'JSON'], ['compact', 'Compact'], ['schema', 'Schema']] as const;
   return (
     <div className="flex flex-col min-h-0 h-full">
-      <div className="flex items-center gap-1.5 mb-2">
+      <div className="flex flex-wrap items-center gap-1.5 mb-2">
         <h3 className="text-[13px] font-bold text-[#111B37] mr-auto">Live preview</h3>
         <div role="group" aria-label="Format" className="inline-flex rounded-md border border-[#D4DFEC] overflow-hidden text-[11px] font-semibold">
-          <button type="button" aria-pressed={pretty} onClick={() => setPretty(true)} className={`px-2 h-7 ${pretty ? 'bg-[#111B37] text-white' : 'bg-white text-[#334568]'}`}>
-            Pretty
-          </button>
-          <button type="button" aria-pressed={!pretty} onClick={() => setPretty(false)} className={`px-2 h-7 ${!pretty ? 'bg-[#111B37] text-white' : 'bg-white text-[#334568]'}`}>
-            Compact
-          </button>
+          {formats.filter(([value]) => value !== 'schema' || schema !== undefined).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={mode === value}
+              onClick={() => setMode(value)}
+              className={`px-2 h-7 ${mode === value ? 'bg-[#111B37] text-white' : 'bg-white text-[#334568]'}`}>
+              {label}
+            </button>
+          ))}
         </div>
-        <CopyButton text={body ? formatJsonText(body, pretty) : null} />
+        <CopyButton key={showSchema ? 'schema' : 'body'} label={showSchema ? 'Copy schema' : review && !invalid ? 'Copy sample' : 'Copy JSON'}
+          text={formatted} />
+        {showSchema && formatted && (
+          <button type="button" className="text-[11px] font-semibold text-blue-800 underline"
+            onClick={() => downloadText('model-output.schema.json', formatted)}>
+            Download schema
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onPause(!paused)}
@@ -49,6 +69,7 @@ export const PreviewPane: React.FC<Props> = ({ result, error, running, unsupport
         <button
           type="button"
           onClick={onRefresh}
+          disabled={running || emptyBody || unsupported}
           aria-label="Evaluate now"
           title="Evaluate now"
           className="w-7 h-7 inline-flex items-center justify-center rounded-md border border-[#D4DFEC] bg-white text-[#334568] hover:bg-[#F1F5FA]"
@@ -63,23 +84,38 @@ export const PreviewPane: React.FC<Props> = ({ result, error, running, unsupport
       )}
       <p className="text-[11px] text-[#657794] mb-2" aria-live="polite">
         {unsupported
-          ? 'Live preview is not available on this server version.'
+          ? 'This server version does not support live preview.'
           : paused
-          ? 'Paused.'
-          : `Re-evaluated every ${sampleLabel(Math.max(1000, sampleMs))}${result?.sampledAt ? ` · last ${timeAgo(result.sampledAt, now)}` : ''}.`}
+          ? 'Preview paused. Select Evaluate now to check once.'
+          : `Preview refreshes every ${sampleLabel(Math.max(1000, sampleMs))}${result?.sampledAt ? ` · Last sample ${timeAgo(result.sampledAt, now)}` : ''}.`}
       </p>
       {error && (
         <p role="alert" className="mb-2 text-[11px] text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
           {error}
         </p>
       )}
-      <div className="flex-1 min-h-[200px] overflow-auto rounded-xl border border-slate-200 bg-[#FBFCFE] p-3">
-        <JsonBlock
+      {!showSchema && review && !invalid && (
+        <p className="mb-2 text-xs text-amber-900">This sample includes missing or unreliable readings. Select Fields to review them before sharing.</p>
+      )}
+      <div className={`flex-1 overflow-auto rounded-xl border border-slate-200 bg-[#FBFCFE] p-3 ${emptyBody ? 'min-h-16' : 'min-h-[200px]'}`}>
+        {showSchema ? (
+          <>
+            <p className="mb-2 text-xs text-slate-700">
+              JSON Schema 2020-12 for this draft. All keys are required. Fields can be null when data is missing.
+              Auto and JSON allow any type. Choose a specific output type if other systems expect a fixed format.
+            </p>
+            {formatted ? (
+              <pre className="font-mono text-[11px] whitespace-pre-wrap break-all" aria-label="Draft output schema">{formatted}</pre>
+            ) : <p className="text-xs text-amber-900">Correct the body definition to generate the schema.</p>}
+          </>
+        ) : mode === 'fields' && fields.length ? (
+          <PreviewFields fields={fields} index={index} onJump={onJump} />
+        ) : <JsonBlock
           text={body}
           pretty={pretty}
           ariaLabel="Preview body"
-          placeholder={emptyBody ? 'Add fields to see the body.' : running ? 'Evaluating…' : 'No preview yet.'}
-        />
+          placeholder={emptyBody ? 'Add a field to preview the model output.' : running ? 'Evaluating…' : 'No preview yet.'}
+        />}
       </div>
       {errors.length > 0 && (
         <div className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 space-y-1" aria-label="Field errors">

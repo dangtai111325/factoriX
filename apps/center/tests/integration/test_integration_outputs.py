@@ -16,6 +16,7 @@ from factorix.application.integration_outputs import service, worker
 from factorix.application.integration_outputs.contracts import OutputInput, OutputState
 from factorix.application.integration_outputs.transport import Result
 from factorix.platform.errors import AppError
+from tools.diagnostics.output_v1 import validate
 
 
 @pytest.mark.asyncio
@@ -37,7 +38,7 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             await sql("""INSERT INTO resource_types(id,tenant_id,key,name,category)
                        VALUES (:type_id,:tenant,'machine','Machine','ASSET')""")
             await sql("""INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at)
-                       VALUES (:asset,:tenant,:type_id,'kf','KF-301',now(),now())""")
+                       VALUES (:asset,:tenant,:type_id,'eq','EQ-7',now(),now())""")
             await sql("""INSERT INTO signal_definitions(id,tenant_id,resource_id,key,display_name,data_type,
                        category,status,version,created_at,updated_at)
                        VALUES (:point,:tenant,:asset,'temp','Temperature','float64','COLLECTED','ACTIVE',1,now(),now())""")
@@ -65,6 +66,7 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             assert delivery["id"] == test.id and delivery["test"]
             raw, credentials = await worker._prepare(session, row, delivery)
             assert b'"test":true' in raw and b'"items"' not in raw and credentials["secret"] == key
+            assert validate(raw).event_id == test.event_id
             await worker._finish(session, delivery, Result("RETRY", "HTTP_RETRY", 503))
             events, _ = await owner.deliveries(output.id, limit=10, after=None)
             assert events[0].status == "PENDING" and events[0].attempts == 1
@@ -76,7 +78,10 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
                 session, delivery, Result("SUCCESS")
             )  # A stale lease cannot acknowledge the new attempt.
             await worker._finish(session, retry, Result("SUCCESS", http_status=204))
-            assert (await owner.get(output.id)).last_success_at is not None
+            receipt = await owner.get(output.id)
+            assert receipt.last_success_at is not None
+            assert receipt.last_live_success_at is None and receipt.last_live_failure_at is None
+            assert receipt.live_pending == receipt.live_failed == 0
             active = await owner.set_state(output.id, OutputState(state="ACTIVE", revision=1))
             assert active.revision == 2
             with pytest.raises(AppError):
@@ -98,7 +103,8 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             monkeypatch.setattr(worker, "read_points", AsyncMock(return_value=[sample]))
             await worker._sample(session, row)
             await worker._sample(session, await owner.lock(output.id))
-            assert (await owner.get(output.id)).pending == 1
+            receipt = await owner.get(output.id)
+            assert receipt.pending == receipt.live_pending == 1
             latest = await worker._claim(session, row)
             assert not latest["test"]
             await owner.set_state(output.id, OutputState(state="REVOKED", revision=2))
@@ -115,6 +121,16 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             previous, cursor = await owner.deliveries(output.id, limit=1, after=cursor)
             assert previous[0].id == test.id and cursor is None
             assert {attempt.status for attempt in previous[0].attempt_history} == {"SUCCESS", "RETRY"}
+            # A revoked route retains a searchable history. Apply filters before paging.
+            for trace in (test.event_id, test.id):
+                matched, cursor = await owner.deliveries(
+                    output.id, limit=1, after=None, status="SUCCESS", trace_id=trace,
+                )
+                assert [row.id for row in matched] == [test.id] and cursor is None
+                assert await owner.deliveries(
+                    output.id, limit=1, after=None, status="CANCELLED", trace_id=trace,
+                ) == ([], None)
+            assert await owner.deliveries(output.id, limit=1, after=None, trace_id=uuid4()) == ([], None)
             await sql("UPDATE integration_deliveries SET updated_at=now()-interval '8 days' WHERE id=:delivery")
             await worker._purge(session)
             remaining, _ = await owner.deliveries(output.id, limit=10, after=None)
@@ -169,7 +185,7 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
                     transition="ACTIVATE",
                     occurred_at="2026-01-01T00:00:00Z",
                     severity="HIGH",
-                    value=80,
+                    value=9007199254740993,
                     quality="GOOD",
                 )
                 assert await event_routes.enqueue_event(session, tenant, [alarm_output.id], envelope) == 1
@@ -184,13 +200,15 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             first = await worker._claim(session, row)
             assert first["event_id"] == committed[0]
             raw, _ = await worker._prepare(session, row, first)
-            assert json.loads(raw)["event_id"] == str(committed[0])
+            assert validate(raw).event_id == committed[0]
+            assert json.loads(raw)["value"] == "9007199254740993"
             await worker._finish(session, first, Result("RETRY"))
             assert not await worker._claim(session, row)
             params["delivery"] = first["id"]
             await sql("UPDATE integration_deliveries SET next_attempt_at=now() WHERE id=:delivery")
             retry = await worker._claim(session, row)
             assert retry["event_id"] == first["event_id"]
+            assert (await worker._prepare(session, row, retry))[0] == raw
             await worker._finish(session, retry, Result("SUCCESS"))
             second = await worker._claim(session, row)
             assert second["event_id"] == committed[1]
@@ -222,6 +240,7 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
                 raw, _ = await worker._prepare(session, row, delivery)
                 payload = json.loads(raw)
                 assert payload["event_id"] == str(run_id) and "rows" not in payload
+                assert validate(raw).run_id == run_id
                 await sql("UPDATE report_templates SET destination_ids='{}' WHERE id=:template")
                 with pytest.raises(AppError):
                     await worker._prepare(session, row, delivery)

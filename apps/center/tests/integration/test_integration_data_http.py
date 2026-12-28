@@ -34,7 +34,7 @@ async def test_mes_discovery_read_rotation_revocation_and_audit(monkeypatch):
             await query("""INSERT INTO resource_types (id,tenant_id,key,name,category)
                            VALUES (:kind,:tenant,'machine','Machine','ASSET')""")
             await query("""INSERT INTO resources (id,tenant_id,type_id,code,name,created_at,updated_at)
-                           VALUES (:resource,:tenant,:kind,'test','KF-301',now(),now())""")
+                           VALUES (:resource,:tenant,:kind,'test','EQ-7',now(),now())""")
             signals = sorted([uuid4() for _ in range(3)])
             for index, signal in enumerate(signals):
                 await query("""INSERT INTO signal_definitions

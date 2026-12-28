@@ -1058,11 +1058,16 @@ export interface HistorianSeriesPoint {
   quality: string | null;
   record_kind: string;
   stream_kind?: string | null;
-  min?: number | null;
-  max?: number | null;
+  min?: number | string | null;
+  max?: number | string | null;
   count?: number;
-  /** Bucket: last value of the bucket. */
+  /** Aggregate value is the mean. Endpoints refer to actual contributing samples. */
+  first?: unknown;
+  first_ts?: string | null;
   last?: unknown;
+  last_ts?: string | null;
+  first_quality?: string | null;
+  last_quality?: string | null;
   source_time?: string | null;
   acquired_at?: string | null;
   reason_code?: string | null;
@@ -1076,9 +1081,15 @@ export interface HistorianSeriesPoint {
 }
 
 export interface HistorianSeriesStats {
-  min: number | null;
-  max: number | null;
-  avg: number | null;
+  /** Absent on older servers. Only affects which rows supply First and Last. */
+  endpoint_policy?: 'numeric_contributors' | 'non_null' | 'selected_rows';
+  first_quality?: string | null;
+  last_quality?: string | null;
+  verified_numeric_count?: number | null;
+  verified_avg?: number | string | null;
+  min: number | string | null;
+  max: number | string | null;
+  avg: number | string | null;
   last: unknown;
   last_ts: string | null;
   count: number;
@@ -1095,6 +1106,10 @@ export interface HistorianSeriesStats {
 }
 
 export interface HistorianSeriesResult {
+  integer_precision_limited?: boolean;
+  data_epoch?: number;
+  requested_mode?: string;
+  effective_mode?: string | null;
   series_key: string;
   source_kind: 'signal' | 'model_field' | 'subtable';
   display_name: string;

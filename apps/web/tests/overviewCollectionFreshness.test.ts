@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatGoodQualityPercent } from '../src/lib/format';
+import { formatQualityPercent } from '../src/lib/format';
 import { signalFreshnessNotice, summarizeSignalFreshness } from '../src/pages/01_Overview/collectionFreshness';
 
 function notice(signals: Array<{ quality: string; freshness?: string }>, ready = true) {
@@ -44,11 +44,11 @@ test('installation freshness includes signals outside the selected plant', () =>
 });
 
 test('Overview only reports full signal quality when all active signals are good', () => {
-  assert.equal(formatGoodQualityPercent(447, 450), '99.33%');
-  assert.equal(formatGoodQualityPercent(897, 900), '99.67%');
-  assert.equal(formatGoodQualityPercent(900, 900), '100%');
-  assert.equal(formatGoodQualityPercent(0, 900), '0%');
-  assert.equal(formatGoodQualityPercent(0, 0), '—');
-  assert.equal(formatGoodQualityPercent(99999, 100000), '>99.99%');
-  assert.equal(formatGoodQualityPercent(1, 100000), '<0.01%');
+  assert.equal(formatQualityPercent(447, 450), '99.33%');
+  assert.equal(formatQualityPercent(897, 900), '99.67%');
+  assert.equal(formatQualityPercent(900, 900), '100%');
+  assert.equal(formatQualityPercent(0, 900), '0%');
+  assert.equal(formatQualityPercent(0, 0), '—');
+  assert.equal(formatQualityPercent(99999, 100000), '>99.99%');
+  assert.equal(formatQualityPercent(1, 100000), '<0.01%');
 });

@@ -26,7 +26,7 @@ import { useInstallation } from '../../features/installation';
 import { api } from '../../api/client';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
 import { serverNowMs } from '../../lib/liveStream';
-import { formatGoodQualityPercent, formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
+import { formatQualityPercent, formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { qualityLine, summarizeQualities, useValuesReady } from './signalSummary';
@@ -386,6 +386,7 @@ export const OverviewPage: React.FC = () => {
   // The pipeline card is installation-wide, while the quality card respects the selected plant.
   const installationFreshness = useMemo(() => summarizeSignalFreshness(installationSignalStates), [installationSignalStates]);
   const signalLine = qualityLine(qualityCounts, valuesReady);
+  const incompleteReads = qualityCounts.failed + qualityCounts.late + qualityCounts.pending > 0;
 
   // ---- connections (server verdict; idle connections are not "offline") ----
   const conn = connectionCounts(stats, connections);
@@ -802,22 +803,22 @@ export const OverviewPage: React.FC = () => {
                 ) : signalLine.tone === 'unknown' ? (
                   <span className="text-[20px] text-[#657794]">Unknown</span>
                 ) : qualityCounts.active === 0 ? (
-                  formatCount(qualityCounts.total)
+                  incompleteReads ? '—' : formatCount(qualityCounts.total)
                 ) : (
                   `${qualityCounts.good} / ${qualityCounts.active}`
                 )}
               </div>
               <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 break-words">
                   {qualityCounts.total === 0
                     ? 'No signals bound yet'
                     : signalLine.tone === 'loading'
                       ? 'Loading signal values…'
                       : signalLine.tone === 'unknown'
                         ? 'No connection to appliance'
-                        : qualityCounts.active === 0
+                        : qualityCounts.active === 0 || incompleteReads
                           ? signalLine.text
-                          : `${formatGoodQualityPercent(qualityCounts.good, qualityCounts.active)} good quality${
+                          : `${formatQualityPercent(qualityCounts.good, qualityCounts.active)} of active signals are good${
                               qualityCounts.paused ? ` · ${qualityCounts.paused} paused` : ''
                             }${qualityCounts.disabled ? ` · ${qualityCounts.disabled} disabled` : ''}`}
                 </span>
@@ -982,13 +983,16 @@ export const OverviewPage: React.FC = () => {
                 <DonutChart
                   title=""
                   total={qualityCounts.total}
-                  centerLabel="signals"
+                  centerLabel="all signals"
                   segments={[
                     { label: 'Good', value: qualityCounts.good, color: '#0DBA67' },
                     { label: 'Uncertain', value: qualityCounts.uncertain, color: '#F59E0B' },
                     { label: 'Bad', value: qualityCounts.bad, color: '#EF4444' },
                     { label: 'Stale', value: qualityCounts.stale, color: '#64748B' },
                     { label: 'No data', value: qualityCounts.nodata, color: '#94A3B8' },
+                    { label: 'Unread', value: qualityCounts.failed, color: '#B45309' },
+                    { label: 'Overdue', value: qualityCounts.late, color: '#C2410C' },
+                    { label: 'Pending', value: qualityCounts.pending, color: '#64748B' },
                     { label: 'Paused', value: qualityCounts.paused, color: '#A5B4C8' },
                     { label: 'Disabled', value: qualityCounts.disabled, color: '#CBD5E1' },
                   ].filter((s) => s.value > 0)}

@@ -23,7 +23,9 @@ Flow-control contract (v6):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import math
 import os
 import time
 from collections import Counter, deque
@@ -41,17 +43,19 @@ from factorix.domain.canonical import (
 )
 from factorix.domain.observation import ObservationError
 from factorix.domain.quality import Origin, Quality
+from factorix.platform import telemetry_profile as profile
 from factorix.platform.broker import (
     BrokerBackpressureError,
     BrokerError,
     BrokerTimeoutError,
+    BrokerUnavailableError,
     tenant_live_routing_key,
     tenant_routing_key,
 )
 from factorix_acquisition.jobs import JobSpec
 from factorix_acquisition.mapping import Sample, coerce, field_address
 from factorix_acquisition.replay import ReplayController, ReplayLimits, ReplayPump
-from factorix_acquisition.spool import AcquisitionSpool, SpoolRow
+from factorix_acquisition.spool import AcquisitionSpool, SpoolCapacityExceeded, SpoolRow
 from factorix_acquisition.timeutil import iso_ms, now_iso
 
 logger = logging.getLogger(__name__)
@@ -59,7 +63,8 @@ logger = logging.getLogger(__name__)
 
 def _env_float(name: str, default: float) -> float:
     try:
-        return float(os.environ.get(name, default))
+        value = float(os.environ.get(name, default))
+        return value if math.isfinite(value) else default
     except (TypeError, ValueError):
         return default
 
@@ -76,7 +81,6 @@ HISTORY_SLICE_S = 0.25
 FLUSH_BUDGET_S = 1.0
 MAX_MEMORY_QUEUE = 50_000
 ADMISSION_WAIT_S = _env_float("FACTORIX_PUBLISH_ADMISSION_WAIT_S", 2.0)
-REPLAY_MAX_OBS_S = _env_float("FACTORIX_REPLAY_MAX_OBS_S", 2000.0)
 # A broker that is connected but has not confirmed anything for this long is treated as
 # unavailable (spool); shorter confirm timeouts are "slow" and retried from RAM.
 SLOW_TO_DOWN_S = _env_float("FACTORIX_PUBLISH_SLOW_TO_DOWN_S", 30.0)
@@ -208,13 +212,13 @@ class ObservationPublisher:
         broker: BrokerPublisherProtocol | None,
         spool: AcquisitionSpool,
         *,
-        max_attempts: int = 10,
-        max_pending: int = 1_000_000,
-        max_spool_bytes: int = 512 * 1024 * 1024,
+        max_attempts: int = profile.SPOOL_MAX_ATTEMPTS,
+        max_pending: int = profile.SPOOL_MAX_PENDING,
+        max_spool_bytes: int = profile.SPOOL_MAX_BYTES,
         max_memory_queue: int = MAX_MEMORY_QUEUE,
         freshness_window_s: float = DEFAULT_FRESHNESS_WINDOW_S,
         admission_wait_s: float = ADMISSION_WAIT_S,
-        replay_max_obs_s: float = REPLAY_MAX_OBS_S,
+        replay_max_obs_s: float | None = None,
         background_replay: bool | None = None,
         on_wake: Any = None,
         on_broker_restored: Any = None,
@@ -228,6 +232,8 @@ class ObservationPublisher:
         self.max_memory_queue = max(100, int(max_memory_queue))
         self.freshness_window_s = float(freshness_window_s)
         self.admission_wait_s = max(0.0, float(admission_wait_s))
+        if replay_max_obs_s is None:
+            replay_max_obs_s = _env_float("FACTORIX_REPLAY_MAX_OBS_S", profile.REPLAY_MAX_OBS_S)
         self.replay_max_obs_s = max(1.0, float(replay_max_obs_s))
         self._on_wake = on_wake
         self._on_broker_restored = on_broker_restored
@@ -236,6 +242,10 @@ class ObservationPublisher:
         self._space_event = asyncio.Event()
         self._ram_event = asyncio.Event()
         self._inflight_flushes = 0
+        self._closing = False
+        # Popped rows still own their slots until the publish/spill is settled.
+        # Otherwise a concurrent emit can consume the room needed to restore a NACK.
+        self._ram_reserved = 0
         self._seq: dict[tuple[str, str], int] = {}
         self._tenant_epochs: dict[str, int] = {}
         self._field_cache: dict[tuple[str, str, str], _FieldStatic] = {}
@@ -243,7 +253,7 @@ class ObservationPublisher:
         self._broker_down = broker is None
         self._spool_error: str | None = None
         self.broker_ok: bool = broker is not None
-        self.ingest_backpressure = False
+        self._live_backpressure = False
         self._backpressure_pause_s = 0.0
         self._backpressure_until = 0.0
         self.broker_slow = False
@@ -256,7 +266,7 @@ class ObservationPublisher:
             ReplayController(
                 ReplayLimits(
                     max_rate=self.replay_max_obs_s,
-                    initial_rate=min(self.replay_max_obs_s, _env_float("FACTORIX_REPLAY_INITIAL_OBS_S", 500.0)),
+                    initial_rate=min(self.replay_max_obs_s, _env_float("FACTORIX_REPLAY_INITIAL_OBS_S", profile.REPLAY_INITIAL_OBS_S)),
                 )
             ),
         )
@@ -301,6 +311,9 @@ class ObservationPublisher:
         self._broker_gen += 1
         self._broker_down = False
         self.broker_ok = True
+        self._clear_slow()
+        self._clear_backpressure()
+        self.replay.broker_changed()
         if self._on_broker_restored is not None:
             self._on_broker_restored()
         elif self._on_wake is not None:
@@ -312,6 +325,10 @@ class ObservationPublisher:
         self.broker = broker
         self.broker_ok = broker is not None
         self._broker_down = broker is None
+        self._space_event.set()
+        self._clear_slow()
+        self._clear_backpressure()
+        self.replay.broker_changed()
         if broker is not None:
             if self._on_broker_restored is not None:
                 self._on_broker_restored()
@@ -319,25 +336,21 @@ class ObservationPublisher:
                 self._on_wake()
 
     async def set_tenant_epochs(self, epochs: dict[str, int]) -> int:
-        changed = False
-        cleaned: dict[str, int] = {}
-        for k, v in epochs.items():
-            val = max(1, int(v or 1))
-            cleaned[str(k)] = val
-            if val > self._tenant_epochs.get(str(k), 1):
-                changed = True
-        self._tenant_epochs = cleaned
-        if not changed and not cleaned:
-            return 0
-        # Fence in-memory buffered observations belonging to old epochs
-        if self._fast_queue:
-            kept: deque[CanonicalObservation] = deque()
-            for obs in self._fast_queue:
-                if obs.data_epoch >= self.active_epoch(str(obs.tenant_id)):
-                    kept.append(obs)
-            self._fast_queue = kept
+        # Never reopen an older generation if a tenant disappears temporarily
+        # from a snapshot, or a stale configuration is received.
+        updated = self._tenant_epochs.copy()
+        for key, epoch in epochs.items():
+            tenant = str(key)
+            updated[tenant] = max(self.active_epoch(tenant), int(epoch or 1))
+        if updated != self._tenant_epochs:
+            self._tenant_epochs = updated
+            self._fast_queue = deque(obs for obs in self._fast_queue if self._is_current(obs))
             self._space_event.set()
-        return await asyncio.to_thread(self.spool.purge_old_epochs, cleaned)
+        # Retry an interrupted purge even when the in-memory fence was already installed.
+        return await asyncio.to_thread(self.spool.purge_old_epochs, updated)
+
+    def _is_current(self, obs: CanonicalObservation) -> bool:
+        return obs.data_epoch == self.active_epoch(str(obs.tenant_id))
 
     def active_epoch(self, tenant_id: str) -> int:
         return max(1, int(self._tenant_epochs.get(str(tenant_id), 1)))
@@ -357,6 +370,7 @@ class ObservationPublisher:
         queue_age = round(head_age, 3) if head_age is not None else None
         metrics: dict[str, Any] = {
             "published_fast": self.published_fast,
+            "ram_reserved": self._ram_reserved,
             "published_replay": self.published_replay,
             "spilled": self.spilled,
             "overflow_dropped": self.spool.overflow_dropped_count,
@@ -367,6 +381,7 @@ class ObservationPublisher:
             "publish_failed_by_lane": dict(self.publish_failed_by_lane),
             "last_publish_failure": self.last_publish_failure,
             "ingest_backpressure": self.ingest_backpressure,
+            "live_backpressure": self.live_backpressure,
             "broker_slow": self.broker_slow,
             "slow_events": self.slow_events,
             "replay": {**self.replay.controller.snapshot(), "background": self.background_replay},
@@ -377,6 +392,7 @@ class ObservationPublisher:
             "gap_rejected_by_protocol": dict(self._gap_by_protocol),
             "replay_max_obs_s": self.replay_max_obs_s,
             "fast_head_age_s": queue_age,
+            "spool_oldest_pending_age_s": self.spool.oldest_pending_age_s(),
             "emitted_by_protocol": dict(self._emitted_by_protocol),
             "stage_calls": dict(self._stage_calls),
             "stage_seconds": {stage: round(seconds, 4) for stage, seconds in self._stage_seconds.items()},
@@ -445,7 +461,9 @@ class ObservationPublisher:
         self._field_cache[key] = static
         return static
 
-    def build_observations(self, spec: JobSpec, samples: list[Sample], *, revision: int = 1) -> list[CanonicalObservation]:
+    def build_observations(
+        self, spec: JobSpec, samples: list[Sample], *, revision: int = 1, event_key: bytes | None = None,
+    ) -> list[CanonicalObservation]:
         created_iso = now_iso()
         observations: list[CanonicalObservation] = []
         eff_rev = max(1, int(spec.config_revision or revision or 1))
@@ -458,7 +476,11 @@ class ObservationPublisher:
             if not binding:
                 continue
             static = self._field_static(spec, sample.field_id, binding, eff_rev)
-            epoch = self.active_epoch(str(static.tenant_uuid))
+            # The job was bound to its epoch before starting I/O. Never label
+            # an old read or cached notification with the epoch at emission.
+            epoch = spec.data_epoch
+            if epoch != self.active_epoch(str(static.tenant_uuid)):
+                continue
             seq = self._next_sequence(spec.connection_id, sample.field_id)
 
             value, quality_str, coerce_reason = coerce(
@@ -475,7 +497,9 @@ class ObservationPublisher:
                 source_field_id=static.field_uuid,
                 signal_id=static.signal_uuid,
                 acquired_at=acquired_dt,
-                sequence_or_key=seq,
+                # A restarted process can repeat the receipt millisecond and
+                # sequence for two different events. Keep their UIDs distinct.
+                sequence_or_key=seq if event_key is None else f"ce:{event_key.hex()}:{eff_rev}:{seq}",
                 data_epoch=epoch,
             )
             provenance = static.provenance
@@ -537,8 +561,47 @@ class ObservationPublisher:
         is_full = getattr(self.spool, "is_full", None)
         return bool(is_full(self.max_pending, self.max_spool_bytes)) if is_full is not None else False
 
+    async def persist_mqtt_events(
+        self, batches: list[tuple[JobSpec, list[Sample]]], *, event_key: bytes | None = None,
+    ) -> int:
+        """One inbound packet, one transaction. A full spool keeps the packet unacknowledged."""
+        observations = [obs for spec, samples in batches for obs in self.build_observations(spec, samples, event_key=event_key)]
+        if len(observations) != sum(len(samples) for _, samples in batches):
+            raise ValueError("MQTT event batch fenced by a generation change")
+        if not observations:
+            return 0
+        receipts = None
+        if event_key is not None:
+            receipts = {}
+            for obs in observations:
+                # Scope a source event independently for each destination.
+                # The receipt spans changes in local timestamps and sequence.
+                destination = (
+                    f"{obs.tenant_id}|{obs.data_epoch}|{obs.connection_id}|{obs.acquisition_job_id}|"
+                    f"{obs.source_field_id}|{obs.signal_id}|{obs.config_revision}"
+                )
+                receipts[obs.event_uid] = hashlib.sha256(event_key + destination.encode("ascii")).digest()
+        while True:
+            if self._closing:
+                # The persistent session retains this packet until a future
+                # connection can durably store it. Never acknowledge on close.
+                raise RuntimeError("MQTT event received during publisher shutdown")
+            if not all(self._is_current(obs) for obs in observations):
+                raise ValueError("MQTT event batch fenced by a generation change")
+            written = await self._spill(observations, durable=True, receipts=receipts)
+            if written is not None:
+                if not all(self._is_current(obs) for obs in observations):
+                    raise ValueError("MQTT event batch fenced by a generation change")
+                self._emitted_by_protocol["mqtt"] += written
+                if not self.background_replay:
+                    self._wake_live()
+                return written
+            # Reuse these canonical UIDs until storage recovers or the session ends.
+            await asyncio.sleep(0.5)
+
     async def _spill(
-        self, observations: list[CanonicalObservation], *, requeue_on_failure: bool = False
+        self, observations: list[CanonicalObservation], *, requeue_on_failure: bool = False,
+        durable: bool = False, receipts: dict[str, bytes] | None = None,
     ) -> int | None:
         """Write unconfirmed observations to the outage spool. ``None`` = not stored (full or I/O error)."""
         if not observations:
@@ -546,27 +609,34 @@ class ObservationPublisher:
 
         def requeue_original() -> None:
             if requeue_on_failure:
-                self._fast_queue.extendleft(reversed(observations))
+                self._fast_queue.extendleft(obs for obs in reversed(observations) if self._is_current(obs))
 
         created = now_iso()
-        rows = [
-            self._to_spool_row(obs, created)
-            for obs in observations
-            if obs.data_epoch >= self.active_epoch(str(obs.tenant_id))
-        ]
-        if not rows:
-            return 0
-        if self._spool_is_full():
-            self._spool_error = (
-                f"Outage spool full ({self.spool.pending_count()} pending, budget {self.max_pending} rows / "
-                f"{self.max_spool_bytes // (1024 * 1024)} MiB); new observations are not spooled."
-            )[:240]
+        try:
+            rows = [
+                self._to_spool_row(obs, created)
+                for obs in observations
+                if self._is_current(obs)
+            ]
+        except Exception as exc:  # serialization failed before ownership passed to SQLite
+            self._spool_error = f"Spool encoding failed: {type(exc).__name__}"
             requeue_original()
             return None
-
+        if not rows:
+            return 0
+        # A full spool can still acknowledge an already committed UID. Only
+        # the writer can distinguish a duplicate from a new spill atomically.
         async def write_rows() -> int | None:
             try:
-                written = await asyncio.to_thread(self.spool.add_many, rows)
+                written = await asyncio.to_thread(
+                    self.spool.add_durable if durable else self.spool.add_many,
+                    rows, max_pending=self.max_pending, max_bytes=self.max_spool_bytes,
+                    **({"receipts": receipts} if receipts is not None else {}),
+                )
+            except SpoolCapacityExceeded as exc:
+                self._spool_error = f"Outage spool full ({exc}); entire spill rejected."
+                requeue_original()
+                return None
             except Exception as exc:  # noqa: BLE001
                 if self._spool_error is None:
                     logger.error("Cannot spill observations to SQLite spool: %r", exc)
@@ -616,7 +686,7 @@ class ObservationPublisher:
             )
 
     def _admit_to_ram(self, observations: list[CanonicalObservation], protocol: str, why: str) -> int:
-        room = self.max_memory_queue - len(self._fast_queue)
+        room = self._ram_room()
         if room >= len(observations):
             self._fast_queue.extend(observations)
             return len(observations)
@@ -625,54 +695,86 @@ class ObservationPublisher:
         self._reject_gap(observations[len(accepted):], protocol, why)
         return len(accepted)
 
-    async def _wait_for_ram_space(self) -> None:
-        """Backpressure: block the emitting job (bounded) until the flusher drains the RAM queue."""
-        if self.admission_wait_s <= 0:
-            return
-        started = time.monotonic()
-        deadline = started + self.admission_wait_s
-        self.admission_waits += 1
-        try:
-            while len(self._fast_queue) >= self.max_memory_queue and not self._broker_down:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return
-                self._space_event.clear()
-                if self._on_wake is not None:
-                    self._on_wake()
-                try:
-                    await asyncio.wait_for(self._space_event.wait(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    return
-        finally:
-            self.admission_wait_seconds += time.monotonic() - started
+    def _ram_room(self) -> int:
+        return max(0, self.max_memory_queue - len(self._fast_queue) - self._ram_reserved)
+
+    def _wake_live(self) -> None:
+        self._ram_event.set()
+        if self._on_wake is not None:
+            self._on_wake()
 
     async def emit(self, spec: JobSpec, samples: list[Sample], *, revision: int = 1) -> int:
         started = time.monotonic()
         observations = self.build_observations(spec, samples, revision=revision)
         self._record_stage("canonicalize", started)
         self._emitted_by_protocol[spec.protocol] += len(observations)
-        if not observations:
-            return 0
-        if not self._broker_down and len(self._fast_queue) >= self.max_memory_queue:
-            await self._wait_for_ram_space()
-        if self._broker_down:
-            written = await self._spill(observations)
-            count = written if written is not None else self._admit_to_ram(observations, spec.protocol, "broker down and spool unavailable")
-        else:
-            count = self._admit_to_ram(observations, spec.protocol, "publisher RAM queue full after bounded wait")
-        self._ram_event.set()
-        if self._on_wake is not None:
-            self._on_wake()
-        return count
+        # One deadline for the entire batch, including batches larger than the queue.
+        # There is no await between checking the available slots and claiming them.
+        admitted = 0
+        deadline = time.monotonic() + self.admission_wait_s
+        waited = False
+        while admitted < len(observations):
+            # A full queue may have been cleared by a tenant reset while we waited.
+            if waited and not self._is_current(observations[admitted]):
+                break
+            if self._closing:
+                self._reject_gap(observations[admitted:], spec.protocol, "publisher shutdown")
+                break
+            if waited and time.monotonic() >= deadline:
+                self._reject_gap(observations[admitted:], spec.protocol, "publisher RAM admission deadline")
+                break
+            if self._broker_down:
+                rest = observations[admitted:]
+                written = await self._spill(rest)
+                if written is None:
+                    rest = [obs for obs in rest if self._is_current(obs)]
+                    if self._closing:
+                        self._reject_gap(rest, spec.protocol, "publisher shutdown and spool unavailable")
+                        return admitted
+                    written = self._admit_to_ram(rest, spec.protocol, "broker down and spool unavailable")
+                if not self.background_replay or self._fast_queue:
+                    self._wake_live()
+                return admitted + written
+
+            room = self._ram_room()
+            if room:
+                end = min(len(observations), admitted + room)
+                self._fast_queue.extend(observations[admitted:end])
+                admitted = end
+                self._wake_live()
+                if admitted == len(observations):
+                    break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._reject_gap(observations[admitted:], spec.protocol, "publisher RAM admission deadline")
+                break
+            if not waited:
+                self.admission_waits += 1
+                waited = True
+            self._space_event.clear()
+            if self._on_wake is not None:
+                self._on_wake()
+            wait_started = time.monotonic()
+            try:
+                await asyncio.wait_for(self._space_event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                self._reject_gap(observations[admitted:], spec.protocol, "publisher RAM admission deadline")
+                break
+            finally:
+                self.admission_wait_seconds += time.monotonic() - wait_started
+        return admitted
 
     async def _spill_buffered(self) -> None:
         if not self._fast_queue:
             return
         buffered = list(self._fast_queue)
         self._fast_queue.clear()
-        self._space_event.set()
-        await self._spill_or_restore(buffered)
+        self._ram_reserved += len(buffered)
+        try:
+            await self._spill_or_restore(buffered)
+        finally:
+            self._ram_reserved -= len(buffered)
+            self._space_event.set()
 
     async def _spill_or_restore(self, observations: list[CanonicalObservation]) -> None:
         await self._spill(observations, requeue_on_failure=True)
@@ -693,7 +795,7 @@ class ObservationPublisher:
             deferred: list[CanonicalObservation] = []
             for _ in range(max_items):
                 obs = self._fast_queue.pop()
-                if obs.data_epoch < self.active_epoch(str(obs.tenant_id)):
+                if not self._is_current(obs):
                     continue
                 if not cutoff <= obs.acquired_at.timestamp() <= now:
                     deferred.append(obs)
@@ -705,9 +807,10 @@ class ObservationPublisher:
             batch.reverse()
         while self._fast_queue and len(batch) < max_items:
             obs = self._fast_queue.popleft()
-            if obs.data_epoch >= self.active_epoch(str(obs.tenant_id)):
+            if self._is_current(obs):
                 batch.append(obs)
-        if batch:
+        if self._ram_room():
+            # Also wake waiters when old-epoch rows were removed without publishing.
             self._space_event.set()
         return batch
 
@@ -723,6 +826,8 @@ class ObservationPublisher:
     async def publish_observation(self, obs: CanonicalObservation) -> tuple[bool, str]:
         """Route and publish a single observation, returning (success, routing_key)."""
         rkey = self.route_for_observation(obs)
+        if not self._is_current(obs):
+            return False, rkey
         if self.broker is None or self._broker_down:
             await self._spill([obs])
             return False, rkey
@@ -748,8 +853,17 @@ class ObservationPublisher:
             return BATCH_ROWS * PIPELINE_BATCHES
         return BATCH_ROWS
 
+    @property
+    def live_backpressure(self) -> bool:
+        return self._live_backpressure and time.monotonic() < self._backpressure_until
+
+    @property
+    def ingest_backpressure(self) -> bool:
+        """Aggregate health for operators. Only the local lane controls its retry clock."""
+        return self.live_backpressure or self.replay.controller.probe_pending
+
     def _note_backpressure(self) -> None:
-        self.ingest_backpressure = True
+        self._live_backpressure = True
         self.backpressure_events += 1
         self._backpressure_pause_s = min(
             BACKPRESSURE_PAUSE_MAX_S, max(BACKPRESSURE_PAUSE_MIN_S, self._backpressure_pause_s * 2)
@@ -757,8 +871,9 @@ class ObservationPublisher:
         self._backpressure_until = time.monotonic() + self._backpressure_pause_s
 
     def _clear_backpressure(self) -> None:
-        self.ingest_backpressure = False
+        self._live_backpressure = False
         self._backpressure_pause_s = 0.0
+        self._backpressure_until = 0.0
 
     async def _maybe_expire(self) -> None:
         now = time.monotonic()
@@ -775,6 +890,8 @@ class ObservationPublisher:
         ``FACTORIX_REPLAY_BACKGROUND=off``) one controller-limited replay step follows the live
         lane. Returns ``(published_count, failed_or_broker_unavailable)``.
         """
+        if self._closing:
+            return 0, True
         flush_started = time.monotonic()
         self._inflight_flushes += 1
         try:
@@ -783,6 +900,8 @@ class ObservationPublisher:
             pause = self._backpressure_until - time.monotonic()
             if pause > 0:
                 await asyncio.sleep(min(pause, max(budget_s, BACKPRESSURE_PAUSE_MIN_S)))
+                if time.monotonic() < self._backpressure_until:
+                    return 0, False
             # If recovering from broker outage, move any residual RAM fast-queue items into the
             # spool first so latest-per-signal ordering stays monotonic across disk + RAM.
             if self._broker_down:
@@ -790,11 +909,10 @@ class ObservationPublisher:
             if self.spool.pending_count() > 0:
                 if self.background_replay:
                     self.replay.start()
-                    self.replay.wake()
                 else:
                     await self._maybe_expire()
 
-            if not self._fast_queue and self.spool.pending_count() <= 0:
+            if not self._fast_queue and (self.background_replay or self.spool.pending_count() <= 0):
                 return 0, False
 
             deadline = time.monotonic() + max(0.0, budget_s)
@@ -829,13 +947,10 @@ class ObservationPublisher:
                         return published, True
 
                 if not progressed:
-                    if self.spool.pending_count() > 0 and not self._fast_queue and not self._broker_down:
-                        # Nothing live to send and replay is paced/elsewhere: wait for live data
-                        # (bounded) so the runtime's flush loop does not spin on has_pending().
-                        wait_s = max(budget_s, 0.01)
-                        if not self.background_replay:
-                            wait_s = min(wait_s, self.replay.controller.seconds_until(CONTENDED_REPLAY_ROWS))
-                        await self._wait_for_live(wait_s)
+                    if not self.background_replay and self.spool.pending_count() > 0 and not self._fast_queue:
+                        # Inline mode also needs to honor controller pauses during outages.
+                        wait_s = self.replay.controller.seconds_until(CONTENDED_REPLAY_ROWS)
+                        await self._wait_for_live(min(max(budget_s, 0.01), max(0.01, wait_s)))
                     break
                 if time.monotonic() >= deadline:
                     break
@@ -855,7 +970,42 @@ class ObservationPublisher:
         except asyncio.TimeoutError:
             pass
 
+    async def _publish_batch(
+        self, broker: BrokerPublisherProtocol, batch: list[CanonicalObservation]
+    ) -> tuple[list[str], list[tuple[CanonicalObservation, BrokerError]]]:
+        """Never release a UID on an absent, ambiguous or malformed confirmation.
+
+        A non-contract exception may follow a partial delivery. Retry the same
+        UIDs, even when the adapter cannot tell which envelopes made it through.
+        """
+        try:
+            confirmed, failed = await broker.publish_observations_partial(batch)
+            outcomes = set(confirmed)
+            outcomes.update(obs.event_uid for obs, _ in failed)
+            if (
+                len(confirmed) + len(failed) != len(batch)
+                or len(outcomes) != len(batch)
+                or any(obs.event_uid not in outcomes for obs in batch)
+                or any(not isinstance(exc, BrokerError) for _, exc in failed)
+            ):
+                raise ValueError("Incomplete or inconsistent publish result")
+            return confirmed, failed
+        except BrokerError as exc:
+            return [], [(obs, exc) for obs in batch]
+        except Exception as exc:
+            error = BrokerUnavailableError("Broker confirmation outcome unknown")
+            error.__cause__ = exc
+            return [], [(obs, error) for obs in batch]
+
     async def _publish_or_spill(self, batch: list[CanonicalObservation]) -> tuple[int, bool]:
+        self._ram_reserved += len(batch)
+        try:
+            return await self._settle_batch(batch)
+        finally:
+            self._ram_reserved -= len(batch)
+            self._space_event.set()
+
+    async def _settle_batch(self, batch: list[CanonicalObservation]) -> tuple[int, bool]:
         """Publish one live batch; classify failures as backpressure / slow / unavailable.
 
         * backpressure (queue full) and slow (confirm timeout on an open connection): the
@@ -873,15 +1023,16 @@ class ObservationPublisher:
             return 0, True
         publish_started = time.monotonic()
         try:
-            confirmed, failed = await broker.publish_observations_partial(batch)
+            confirmed, failed = await self._publish_batch(broker, batch)
         except asyncio.CancelledError:
             await self._spill_or_restore(batch)
             raise
         self._record_stage("fast_publish", publish_started)
-        self.replay.controller.note_live_publish(time.monotonic() - publish_started)
         self._note_publish_failures(failed, lane="live")
         self.published_fast += len(confirmed)
         same_gen = gen == self._broker_gen
+        if same_gen:
+            self.replay.controller.note_live_publish(time.monotonic() - publish_started)
         if not failed:
             if same_gen:
                 self._broker_down = False
@@ -890,22 +1041,23 @@ class ObservationPublisher:
                 self._clear_slow()
             return len(confirmed), (not same_gen and self.broker is None)
 
-        self.replay.controller.note_live_failure(type(failed[-1][1]).__name__)
+        if same_gen:
+            self.replay.controller.note_live_failure(type(failed[-1][1]).__name__)
         backpressured = [obs for obs, err in failed if isinstance(err, BrokerBackpressureError)]
         slow = [obs for obs, err in failed if isinstance(err, BrokerTimeoutError)]
         unavailable = [obs for obs, err in failed if not isinstance(err, (BrokerBackpressureError, BrokerTimeoutError))]
-        if slow and self._note_slow():
+        if same_gen and slow and self._note_slow():
             # Silent for too long while "connected": treat as unavailable from now on.
             unavailable.extend(slow)
             slow = []
         retry_in_ram = backpressured + slow
-        if backpressured:
+        if same_gen and backpressured:
             # Queue full = Center is behind, not an outage: keep the data in RAM and pace.
             self._note_backpressure()
         if retry_in_ram:
             order = {id(obs): i for i, obs in enumerate(batch)}
             retry_in_ram.sort(key=lambda o: order.get(id(o), 0))
-            self._fast_queue.extendleft(reversed(retry_in_ram))
+            self._fast_queue.extendleft(obs for obs in reversed(retry_in_ram) if self._is_current(obs))
         if unavailable:
             if same_gen:
                 # Confirmed deliveries show the broker accepted work. Keep the
@@ -945,25 +1097,53 @@ class ObservationPublisher:
     async def drain_and_close(self, *, timeout_s: float = 5.0) -> None:
         """Flush buffered observations on shutdown; spill any unconfirmed items cleanly.
 
+        The timeout budgets all broker attempts, including retry pauses. If
+        confirmations are late, local persistence and close still have to finish.
         Raises ``AcquisitionDrainIncomplete`` when admitted observations remain only in RAM or
         an in-flight flush still owns them; a successful return does not establish a maintenance
         barrier, cross-process drain receipt or guarantee anything after a hard process stop.
         """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, timeout_s)
         await self.replay.stop()
         if self._inflight_flushes:
             raise AcquisitionDrainIncomplete(
                 ram_buffered=len(self._fast_queue), inflight_flushes=self._inflight_flushes
             )
-        deadline = time.monotonic() + timeout_s
-        while self._fast_queue and time.monotonic() < deadline and not self._broker_down:
+        # Do not release an in-flight reservation to a waiting producer after
+        # the last RAM snapshot. Already admitted prefixes still drain normally.
+        self._closing = True
+        self._space_event.set()
+        try:
+            await self._drain_broker(loop, deadline)
+        finally:
+            # External shutdown cancellation can arrive during the NACK
+            # cooldown. Preserve every remaining RAM UID before propagating it.
+            await self._spill_buffered()
+            incomplete = AcquisitionDrainIncomplete(
+                ram_buffered=len(self._fast_queue), inflight_flushes=self._inflight_flushes
+            )
+            await asyncio.to_thread(self.spool.close)
+            if incomplete.ram_buffered or incomplete.inflight_flushes:
+                raise incomplete
+
+    async def _drain_broker(self, loop: asyncio.AbstractEventLoop, deadline: float) -> None:
+        while self._fast_queue and not self._broker_down:
+            pause = max(0.0, self._backpressure_until - time.monotonic())
+            if deadline - loop.time() <= pause:
+                break
+            if pause:
+                await asyncio.sleep(pause)
+                continue
             batch = self._pop_fast_batch(self._fast_batch_rows())
             if not batch:
                 break
-            await self._publish_or_spill(batch)
-        await self._spill_buffered()
-        incomplete = AcquisitionDrainIncomplete(
-            ram_buffered=len(self._fast_queue), inflight_flushes=self._inflight_flushes
-        )
-        await asyncio.to_thread(self.spool.close)
-        if incomplete.ram_buffered or incomplete.inflight_flushes:
-            raise incomplete
+            try:
+                async with asyncio.timeout_at(deadline):
+                    _, failed = await self._publish_or_spill(batch)
+            except asyncio.TimeoutError:
+                # _settle_batch keeps ownership on cancellation and persists
+                # the original UIDs (or restores them to RAM on a write error).
+                break
+            if failed and not self.live_backpressure:
+                break

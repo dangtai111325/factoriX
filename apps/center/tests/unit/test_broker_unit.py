@@ -347,3 +347,21 @@ async def test_normal_retry_at_delivery_limit_still_dead_letters() -> None:
     message.nack.assert_not_awaited()
     message.ack.assert_not_awaited()
     assert consumer.metrics.consumed_dlq == 1 and consumer.metrics.consumed_retry == 0
+
+
+@pytest.mark.asyncio
+async def test_consumer_deadline_includes_queue_cancel_and_closes_transport():
+    blocker = asyncio.Event()
+
+    async def cancel(tag):
+        await blocker.wait()
+
+    consumer = broker.RabbitMQConsumer(BrokerConfig(amqp_url="amqp://localhost/"), AsyncMock())
+    consumer._consumer_tag = "test"
+    consumer._queue = SimpleNamespace(cancel=cancel)
+    consumer._conn = SimpleNamespace(is_closed=False, close=AsyncMock())
+    task = asyncio.create_task(blocker.wait())
+    consumer._inflight_tasks.add(task)
+    assert not await asyncio.wait_for(consumer.stop(drain_timeout_s=0.03), timeout=0.6)
+    assert task.cancelled()
+    consumer._conn.close.assert_awaited_once()

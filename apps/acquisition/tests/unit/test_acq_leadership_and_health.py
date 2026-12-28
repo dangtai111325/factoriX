@@ -86,6 +86,9 @@ class _FakePgConn:
     def is_closed(self) -> bool:
         return self.closed
 
+    def add_termination_listener(self, callback) -> None:
+        self.on_termination = callback
+
     async def fetchval(self, sql: str, *args: Any, timeout: float | None = None) -> Any:
         if self.behaviour.get("fail") or self.behaviour.pop("fail_once", False):
             self.closed = True
@@ -285,3 +288,204 @@ def test_runtime_info_lists_running_connections(tmp_path: Path) -> None:
         await runtime.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_default_lock_stops_at_first_failed_probe_and_never_reconnects_before_demotion(monkeypatch):
+    behaviour = {"grant": True}
+    connections = []
+
+    async def connect(*args, **kwargs):
+        conn = _FakePgConn(behaviour)
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(cp.asyncpg, "connect", connect)
+    lock = cp.PgLeaderLock("postgresql://x/y")
+    try:
+        assert await lock.probe()
+        behaviour["fail_once"] = True
+        assert not await lock.probe()
+        assert lock.waiting_for_database and not lock.is_leader and len(connections) == 1
+        assert await lock.probe() and not lock.waiting_for_database
+        connections[-1].closed = True
+        assert not await lock.probe() and len(connections) == 2
+        behaviour["grant"] = False
+        assert not await lock.probe() and not lock.waiting_for_database
+    finally:
+        await lock.release()
+
+
+@pytest.mark.asyncio
+async def test_cold_start_waits_for_lock_even_with_valid_lkg(tmp_path: Path, monkeypatch):
+    import json
+
+    async def offline(*args, **kwargs):
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr(cp.asyncpg, "connect", offline)
+    snap = _snapshot([{"name": "a"}])
+    lock = cp.PgLeaderLock("postgresql://x/y")
+    runtime, broker, control = _runtime({"snap": snap}, tmp_path, {}, leader_lock=lock)
+    runtime.health_path = tmp_path / "health.json"
+    runtime.config_provider.lkg.save(snap, 1, cp.checksum(snap))
+    task = asyncio.create_task(runtime.run())
+    try:
+        assert await _wait(lambda: runtime.health_path.exists())
+        status = json.loads(runtime.health_path.read_text())
+        assert status["leader_state"] == "WAITING_FOR_DATABASE" and not status["ok"]
+        assert not runtime._is_leader and not runtime.job_tasks
+        assert runtime.snapshot is None and not broker.observations and not control.heartbeats
+    finally:
+        await _stop(task)
+
+
+@pytest.mark.asyncio
+async def test_demotion_cancels_all_readers_before_waiting_for_slow_cleanup(tmp_path: Path):
+    runtime, _, _ = _runtime({"snap": _snapshot([])}, tmp_path, {})
+    closing, second_cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def read(first):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if first:
+                closing.set()
+                await release.wait()
+            else:
+                second_cancelled.set()
+
+    runtime.job_tasks = {"first": asyncio.create_task(read(True)), "second": asyncio.create_task(read(False))}
+    await asyncio.sleep(0)
+    task = asyncio.create_task(runtime._demote())
+    try:
+        await asyncio.wait_for(closing.wait(), 1)
+        await asyncio.wait_for(second_cancelled.wait(), 1)
+        assert not runtime._is_leader and not task.done()
+    finally:
+        release.set()
+        await task
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_commissioning_claim_returned_after_demotion_never_starts_io(tmp_path: Path, monkeypatch):
+    runtime, _, control = _runtime({"snap": _snapshot([])}, tmp_path, {})
+
+    async def late(**kwargs):
+        await runtime._demote()
+        await runtime._promote()
+        return [{"id": "stale"}]
+
+    monkeypatch.setattr(control, "claim_commissioning_jobs", late)
+    try:
+        assert await runtime.poll_commissioning_once() == 0
+        assert not runtime._commands
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, 5), ("0", 0), ("11", 11), ("60", 60),
+    ("-1", 5), ("61", 5), ("3.5", 5), ("invalid", 5),
+])
+def test_takeover_delay_is_an_acquisition_only_setting(monkeypatch, raw, expected):
+    from factorix_acquisition.__main__ import _takeover_delay_s
+
+    key = "FACTORIX_ACQUISITION_TAKEOVER_DELAY_S"
+    if raw is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, raw)
+    assert _takeover_delay_s() == expected
+
+
+@pytest.mark.asyncio
+async def test_database_outage_only_does_not_delay_an_uncontested_cold_start(monkeypatch):
+    attempts = 0
+
+    async def connect(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("offline")
+        return _FakePgConn({"grant": True})
+
+    monkeypatch.setattr(cp.asyncpg, "connect", connect)
+    lock = cp.PgLeaderLock("postgresql://x/y", takeover_delay_s=60)
+    try:
+        assert not await lock.probe() and lock.waiting_for_database
+        assert await asyncio.wait_for(lock.probe(), timeout=1)
+        assert await asyncio.wait_for(lock.probe(), timeout=1)
+        assert not lock.waiting_for_database
+    finally:
+        await lock.release()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_takeover_discards_candidate_session_and_keeps_contention(monkeypatch):
+    behaviour = {"grant": False}
+    sessions = []
+
+    async def connect(*args, **kwargs):
+        conn = _FakePgConn(behaviour)
+        sessions.append(conn)
+        return conn
+
+    monkeypatch.setattr(cp.asyncpg, "connect", connect)
+    lock = cp.PgLeaderLock("postgresql://x/y", takeover_delay_s=60)
+    try:
+        assert not await lock.probe()
+        behaviour["grant"] = True
+        for _ in range(2):
+            task = asyncio.create_task(lock.probe())
+            try:
+                assert await _wait(lambda: lock._checking_takeover, timeout=1)
+                assert not lock.is_leader and not task.done()
+            finally:
+                await _stop(task)
+            assert sessions[-1].closed and not lock.is_leader
+        assert len(sessions) == 2
+    finally:
+        await lock.release()
+
+
+@pytest.mark.parametrize("options", [
+    {"takeover_policy": "invalid"},
+    {"takeover_policy": "always", "takeover_delay_s": 0},
+    {"takeover_policy": "always", "grace_probes": 1},
+])
+def test_unsafe_ha_settings_are_rejected(options):
+    with pytest.raises(ValueError):
+        cp.PgLeaderLock("postgresql://x/y", **options)
+
+
+@pytest.mark.parametrize("policy,delay,expected,seconds", [
+    (None, None, "always", 5),
+    (None, "9", "always", 9),
+    (None, "invalid", "always", 5),
+    (None, "0", "contended", 0),
+    (" COnTended ", None, "contended", 5),
+    ("ALWAYS", "8", "always", 8),
+])
+def test_runtime_guards_first_grant_unless_operator_opts_out(monkeypatch, policy, delay, expected, seconds):
+    from factorix_acquisition.__main__ import _runtime_leader_lock
+
+    for suffix, value in (("POLICY", policy), ("DELAY_S", delay)):
+        key = "FACTORIX_ACQUISITION_TAKEOVER_" + suffix
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    lock = _runtime_leader_lock("postgresql://example.invalid/fixture", 7)
+    assert (lock.takeover_policy, lock.takeover_delay_s, lock.lock_key) == (expected, seconds, 7)
+
+
+@pytest.mark.parametrize("policy", ["always", "bad-policy"])
+def test_runtime_never_silently_downgrades_an_explicit_policy(monkeypatch, policy):
+    from factorix_acquisition.__main__ import _runtime_leader_lock
+
+    monkeypatch.setenv("FACTORIX_ACQUISITION_TAKEOVER_POLICY", policy)
+    monkeypatch.setenv("FACTORIX_ACQUISITION_TAKEOVER_DELAY_S", "0")
+    with pytest.raises(ValueError):
+        _runtime_leader_lock("postgresql://example.invalid/fixture", 7)

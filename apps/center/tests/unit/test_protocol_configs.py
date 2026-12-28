@@ -30,14 +30,21 @@ def test_con09_keepalive_clean_session():
 
 
 def test_con11_con12_opcua_modes():
-    # Sign mode
-    cfg_sign = parse_config("opcua", {
-        "endpoint": "opc.tcp://127.0.0.1:4840",
-        "security_mode": "Sign",
-        "security_policy": "Basic256Sha256",
-    })
-    assert cfg_sign["security_mode"] == "Sign"
-    assert cfg_sign["security_policy"] == "Basic256Sha256"
+    endpoint = "opc.tcp://127.0.0.1:4840"
+    cfg = parse_config("opcua", {"endpoint": endpoint})
+    assert cfg["security_mode"] == "SignAndEncrypt"
+    assert cfg["security_policy"] == "Basic256Sha256"
+    for extra in [
+        {"security_mode": "Sign"},
+        {"security_policy": "None"},
+        {"security_mode": "None"},
+        {"security_mode": "None", "allow_insecure": True, "security_policy": "Basic256Sha256"},
+        {"security_mode": "SignAndEncrypt", "username": "alice"},
+        {"endpoint": "opc.tcp://user:pw@localhost:4840"},
+    ]:
+        _, config, _ = accept_connection("opcua", {"endpoint": endpoint, **extra})
+        with pytest.raises(AppError):
+            parse_config("opcua", config)
 
     # None mode with allow_insecure
     cfg_none = parse_config("opcua", {

@@ -44,7 +44,7 @@ metadata:
 spec:
   scope:
     mode: subtree
-    resource: $machine[AA10-01]
+    resource: $machine[UNIT-01]
   destination:
     engine: tdengine
     dbStrategy: tenant_isolated
@@ -56,15 +56,15 @@ spec:
       timeAxis: acquired_at
       tags:
         - key: plant
-          value: Factory-1
+          value: Plant-A
       fields:
         - key: temp_c
-          from: $machine[AA10-01].temp_1
+          from: $machine[UNIT-01].temp_1
           type: float64
           unit: "°C"
           transform: clamp(value * 1.0, -50, 500)
         - key: status_text
-          from: $machine[AA10-01].`status.text`
+          from: $machine[UNIT-01].`status.text`
           type: string
           maxLength: 256
       recording:
@@ -199,12 +199,12 @@ def test_reference_resolution_and_schema_compiler_diff() -> None:
     mod_id = str(uuid4())
 
     catalog = StorageCatalogSnapshot(
-        resources=[CatalogResource(id=res_id, type_key="machine", name="AA10-01", code="AA10-01")],
+        resources=[CatalogResource(id=res_id, type_key="machine", name="UNIT-01", code="UNIT-01")],
         signals=[
             CatalogSignal(
                 id=sig_temp,
                 resource_id=res_id,
-                resource_name="AA10-01",
+                resource_name="UNIT-01",
                 type_key="machine",
                 key="temp_1",
                 data_type="float64",
@@ -214,7 +214,7 @@ def test_reference_resolution_and_schema_compiler_diff() -> None:
             CatalogSignal(
                 id=sig_status,
                 resource_id=res_id,
-                resource_name="AA10-01",
+                resource_name="UNIT-01",
                 type_key="machine",
                 key="status.text",
                 data_type="string",
@@ -224,7 +224,7 @@ def test_reference_resolution_and_schema_compiler_diff() -> None:
         models=[
             CatalogModel(
                 id=mod_id,
-                display_name="AA10-01 Energy",
+                display_name="UNIT-01 Energy",
                 field_paths={"kwh": "float64", "batch.code": "string"},
             )
         ],
@@ -250,7 +250,7 @@ def test_reference_resolution_and_schema_compiler_diff() -> None:
     v2_yaml = SAMPLE_YAML.replace(
         "      recording:",
         "        - key: model_kwh\n"
-        "          from: $model[AA10-01 Energy].kwh\n"
+        "          from: $model[UNIT-01 Energy].kwh\n"
         "          type: float64\n"
         "      recording:",
     )

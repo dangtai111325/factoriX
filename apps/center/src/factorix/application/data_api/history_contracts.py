@@ -6,16 +6,13 @@ from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, Field, JsonValue, PlainSerializer, computed_field, model_validator
 
-from factorix.application.data_api.contracts_v1 import Contract, Timestamp, Value
+from factorix.application.data_api.contracts_v1 import Contract, Timestamp, Value, wire_value
 from factorix.domain.quality import Quality
+from factorix.modules.history_budget import MAX_BYTES as MAX_BYTES, MAX_ROWS, MAX_SERIES, MAX_WINDOW
 
-MAX_SERIES = 20
 MAX_LIMIT = 1000
-MAX_ROWS = 5000
-MAX_WINDOW = timedelta(days=31)
-MAX_BYTES = 1_048_576
 Mode = Literal["operational", "recorded", "snapshot"]
 
 
@@ -74,7 +71,13 @@ class HistoryPoint(Contract):
     id: str = Field(min_length=1)
     timestamp: Timestamp
     source_time: Timestamp | None
-    value: Value
+    # Reports and aggregations consume these points in Python. Keep int64 values
+    # numeric until JSON serialization, without guessing a type from text codes.
+    value: Annotated[
+        JsonValue,
+        PlainSerializer(wire_value, return_type=JsonValue, when_used="json"),
+        Field(description="JSON value. Integers outside the JavaScript safe integer range use decimal strings."),
+    ]
     quality: Quality
     unit: str | None
 
@@ -142,9 +145,13 @@ class AggregateBucket(Contract):
     end: Timestamp
     value: Value
     quality: Quality
-    status: Literal["VALID", "INCOMPLETE", "EMPTY"]
-    sample_count: int
-    good_count: int
+    status: Literal["VALID", "INCOMPLETE", "EMPTY"] = Field(
+        description="VALID uses every observed sample. INCOMPLETE and EMPTY use zero and return a null value."
+    )
+    sample_count: int = Field(description="All observed samples, including bad quality and null values.")
+    good_count: int = Field(
+        description="GOOD, non-null samples. sample_count minus good_count counts ineligible observations."
+    )
     gaps: Gaps
 
 
@@ -161,3 +168,33 @@ class AggregateResponse(Contract):
     method: Literal["min", "max", "sum", "avg", "count"]
     bucket_ms: int
     series: list[AggregateSeries]
+
+
+class DetailedAggregateBucket(AggregateBucket):
+    """Strict aggregation excludes the whole bucket when it cannot return a valid value."""
+
+    @computed_field
+    @property
+    def used_count(self) -> int:
+        """Observations that contributed to the returned aggregate."""
+        return self.sample_count if self.status == "VALID" else 0
+
+    @computed_field
+    @property
+    def excluded_count(self) -> int:
+        """All observations omitted from the result, including good ones in incomplete buckets."""
+        return self.sample_count - self.used_count
+
+    @computed_field
+    @property
+    def ineligible_count(self) -> int:
+        """Observations rejected by quality or a null value, before evaluating gaps."""
+        return self.sample_count - self.good_count
+
+
+class DetailedAggregateSeries(AggregateSeries):
+    buckets: list[DetailedAggregateBucket]
+
+
+class DetailedAggregateResponse(AggregateResponse):
+    series: list[DetailedAggregateSeries]

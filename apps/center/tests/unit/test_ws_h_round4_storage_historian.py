@@ -47,7 +47,7 @@ SPEC = {"version": 2, "root": {"type": "object", "children": [
     {"type": "field", "key": "speed", "mode": "calculated", "expr": "1", "value_type": "auto"},
 ]}}
 RESOURCES = {
-    MACHINE_A: {"id": MACHINE_A, "parent_id": LINE, "name": "AA10-01", "code": "AA10-01", "type_key": "machine"},
+    MACHINE_A: {"id": MACHINE_A, "parent_id": LINE, "name": "UNIT-01", "code": "UNIT-01", "type_key": "machine"},
     MACHINE_B: {"id": MACHINE_B, "parent_id": LINE, "name": "ZZ test M", "code": "ZZ", "type_key": "machine"},
     LINE: {"id": LINE, "parent_id": None, "name": "Line A1", "code": "A1", "type_key": "line"},
 }
@@ -91,7 +91,7 @@ class Pg:
     async def fetch_all(self, _s: Any, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
         low = " ".join(sql.lower().split())
         if "from output_groups" in low:
-            return [{"id": MODEL, "display_name": "AA10-01 · State", "kind": "STATE", "version": 1,
+            return [{"id": MODEL, "display_name": "UNIT-01 · State", "kind": "STATE", "version": 1,
                      "spec_json": SPEC, "resource_id": self.model_resource}]
         if "from storage_bindings" in low:
             return self.bindings
@@ -233,9 +233,9 @@ async def test_machine_tag_of_another_machine_is_rejected(pg: Pg):
         Session(), TENANT, None, [_row("state_x", machine=MACHINE_B), _row("state_ok", "mode")], dry_run=True, resolve_db=_resolve)
     bad, ok = res["items"]
     assert bad["status"] == "INVALID" and bad["code"] == "TAG_MACHINE_MISMATCH"
-    assert "ZZ test M" in bad["message"] and "AA10-01" in bad["message"] and bad["errors"][0]["expected"] == MACHINE_A
+    assert "ZZ test M" in bad["message"] and "UNIT-01" in bad["message"] and bad["errors"][0]["expected"] == MACHINE_A
     assert ok["status"] == "VALID"  # the line tag is not a machine: not checked
-    pg.model_resource = None  # machine unknown -> derived from the mapped signal's resource (AA10-01)
+    pg.model_resource = None  # machine unknown -> derived from the mapped signal's resource (UNIT-01)
     again = await SR.StorageRevisionService(Td()).machine_tag_errors(
         Session(), TENANT, SR.subtable_spec_from(_row("s", machine=MACHINE_B)),
         [{"model_id": str(MODEL), "model_field_path": "status"}])
@@ -307,7 +307,7 @@ def test_url_identifiers_are_validated_before_sql():
     with pytest.raises(AppError) as err:
         TDO._checked_name("x' OR '1'='1", "table name")
     assert err.value.status == 404
-    assert TDO._checked_name("state_aa10_01_status", "table name") == "state_aa10_01_status"
+    assert TDO._checked_name("state_unit_01_status", "table name") == "state_unit_01_status"
 
 
 def test_one_missing_object_matcher():
@@ -331,7 +331,7 @@ def _rec_rows(n: int) -> list[dict[str, Any]]:
                      "binding_status": "ACTIVE", "source_data_type": "int", "physical_db": DB,
                      "physical_name": f"state_{i:03d}", "parent_name": "st_state", "display_name": None,
                      "object_status": "ACTIVE", "tags_json": {"machine_ref": machine, "line_ref": LINE},
-                     "model_name": "AA10-01 · State", "model_resource_id": None, "spec_json": SPEC,
+                     "model_name": "UNIT-01 · State", "model_resource_id": None, "spec_json": SPEC,
                      "signal_key": None, "signal_resource_id": None, "unit": None})
     return rows
 
@@ -346,7 +346,7 @@ async def test_recorded_search_pages_all_tables_and_finds_any_of_them(pg: Pg, mo
     monkeypatch.setattr(HR, "fetch_all", fa)
     first = await HR.search_recorded(None, TENANT, page_size=100)
     assert first["total"] == 324 and len(first["items"]) == 100 and first["has_more"]
-    assert {m["name"]: m["count"] for m in first["machines"]} == {"AA10-01": 162, "ZZ test M": 162}
+    assert {m["name"]: m["count"] for m in first["machines"]} == {"UNIT-01": 162, "ZZ test M": 162}
     hit = await HR.search_recorded(None, TENANT, q="state_323")
     assert hit["total"] == 1 and hit["items"][0]["token"] == f"subtable:{DB}.state_323:value_i64"
     only_a = await HR.search_recorded(None, TENANT, machine_id=MACHINE_A, page=2, page_size=100)

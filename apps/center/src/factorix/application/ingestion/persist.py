@@ -519,7 +519,6 @@ class _PersistStage:
 
         from factorix.application.replication.capture import (
             OutboxCapturePermanentError,
-            _build_ingestion_capture_records,
             record_capture_failed_gaps_in_pool,
         )
 
@@ -559,17 +558,19 @@ class _PersistStage:
         try:
             try:
                 committed_states, _health_events = await self._retry_pg_op(lambda: commit_metadata(outbox_payload))
-            except OutboxCapturePermanentError:
+            except OutboxCapturePermanentError as failure:
                 assert outbox_payload is not None
+                capture_decision = failure.decision
                 try:
-                    records = _build_ingestion_capture_records(**{k: v for k, v in outbox_payload.items() if k != "intent_context"})
-                    await self._retry_pg_op(
-                        lambda: record_capture_failed_gaps_in_pool(pool, tenant_id=tenant_id, records=records, **outbox_payload.get("intent_context", {}))
+                    gap_count = await self._retry_pg_op(
+                        lambda: record_capture_failed_gaps_in_pool(
+                            pool, tenant_id=tenant_id, decision=capture_decision, **outbox_payload.get("intent_context", {})
+                        )
                     )
                 except Exception as exc:
-                    logger.warning("Cannot persist replication gap for tenant %s; retrying ingestion", tenant_id)
+                    logger.warning("Cannot establish replication capture outcome for tenant %s; retrying ingestion", tenant_id)
                     raise _WorkerStoppingRetry("Replication capture gap was not committed") from exc
-                logger.warning("Committed explicit replication capture gaps for tenant %s", tenant_id)
+                logger.warning("Replication capture fallback for tenant %s committed %d gap groups", tenant_id, gap_count)
                 committed_states, _health_events = await self._retry_pg_op(lambda: commit_metadata(None))
         except _WorkerStoppingRetry:
             for env, _prep in committed_items:

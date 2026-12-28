@@ -137,3 +137,69 @@ async def test_http_pull_disables_env_proxies_and_prewarms_ssl(monkeypatch: pyte
     assert client.trust_env is False
     assert dict(client._mounts) == {}
     await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_host_rate_recomputed_on_probe_close_and_preserves_retry_after():
+    allow = parse_allowlist(["127.0.0.1:19111"])
+
+    def connector(rate):
+        return HttpPullConnector("http://127.0.0.1:19111", allow, rate_limit_per_min=rate)
+
+    slow, fast, probe = connector(15), connector(60), connector(5)
+    bucket = fast.bucket
+    try:
+        assert slow.bucket is probe.bucket is bucket
+        assert bucket.rate_per_min == 5
+        bucket.block(23)
+        deadline = bucket.blocked_until
+        await probe.close()
+        await probe.close()
+        assert bucket.rate_per_min == 15
+        await slow.close()
+        assert bucket.rate_per_min == 60
+        assert bucket.blocked_until == deadline and not bucket.try_take()
+        await fast.close()
+        restarted = connector(90)
+        try:
+            assert restarted.bucket is bucket and bucket.rate_per_min == 90
+            assert bucket.blocked_until == deadline and not bucket.try_take()
+        finally:
+            await restarted.close()
+    finally:
+        for item in (slow, fast, probe):
+            await item.close()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_recovers_after_replacing_the_only_connection():
+    allow = parse_allowlist(["127.0.0.1:19112"])
+    for rate in (60, 5, 60):
+        conn = HttpPullConnector("http://127.0.0.1:19112", allow, rate_limit_per_min=rate)
+        try:
+            assert conn.bucket.rate_per_min == rate
+        finally:
+            await conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "expected_attempts"), [("GET", 2), ("POST", 1)])
+async def test_connection_dropped_after_request_never_repeats_post(method, expected_attempts):
+    import httpx
+    from factorix_acquisition.connectors.errors import ConnectorError
+
+    attempts = []
+
+    async def dropped(request):
+        attempts.append(request.method)
+        raise httpx.ReadError("response lost")
+
+    conn = HttpPullConnector("http://127.0.0.1:18444", parse_allowlist(["127.0.0.1:18444"]), timeout_s=2.0)
+    conn._client = httpx.AsyncClient(transport=httpx.MockTransport(dropped))
+    try:
+        with pytest.raises(ConnectorError) as error:
+            await conn.request_json(method, "/api/view", body="read")
+        assert error.value.code == "NETWORK"
+        assert attempts == [method] * expected_attempts
+    finally:
+        await conn.close()

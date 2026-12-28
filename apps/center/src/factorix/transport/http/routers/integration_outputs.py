@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Query
@@ -92,19 +93,28 @@ async def list_deliveries(
     output_id: UUID,
     ctx: Management,
     limit: int = Query(50, ge=1, le=200),
+    status: Literal["PENDING", "SENDING", "SUCCESS", "FAILED", "CANCELLED"] | None = None,
+    trace_id: UUID | None = None,
     cursor: str | None = Query(None, min_length=1, max_length=2048),
 ) -> dict:
     service = _service(ctx)
     output = await service.get(output_id)
+    filters: dict[str, int | str] = {"limit": limit}
+    if status:
+        filters["status"] = status
+    if trace_id:
+        filters["trace_id"] = str(trace_id)
     binding = paging.context(
         # Cursor belongs to the authenticated administrator and current destination revision.
         _admin_principal(ctx, output),
         "integration-deliveries",
-        {"limit": limit},
+        filters,
         str(output.revision),
     )
     after = paging.decode(cursor, binding) if cursor else None
-    items, tail = await service.deliveries(output_id, limit=limit, after=after)
+    items, tail = await service.deliveries(
+        output_id, limit=limit, after=after, status=status, trace_id=trace_id,
+    )
     return {"items": items, "next_cursor": paging.encode(tail, binding) if tail else None}
 
 

@@ -62,7 +62,7 @@ class ScriptedBroker:
 class _FakeOwner:
     def __init__(self) -> None:
         self.fast_buffered = 0
-        self.ingest_backpressure = False
+        self.live_backpressure = False
         self.broker_slow = False
         self.head_age: float | None = None
 
@@ -205,4 +205,128 @@ async def test_slow_to_down_escalation_recovers_via_background_replay_probe(
         assert (sent, failed) == (1, False)
     finally:
         await pub.replay.stop()
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_replay_nacks_recover_without_live_and_respect_queue_depth(tmp_path: Path) -> None:
+    from factorix.platform.broker import BrokerBackpressureError
+
+    class PressureBroker(ScriptedBroker):
+        reject = True
+
+        async def publish_observations_partial(self, observations):
+            if self.reject:
+                self.batches.append([o.event_uid for o in observations])
+                return [], [(o, BrokerBackpressureError("queue full")) for o in observations]
+            return await super().publish_observations_partial(observations)
+
+    spec = _spec()
+    spool = AcquisitionSpool(tmp_path / "nacks.sqlite")
+    broker = PressureBroker()
+    pub = ObservationPublisher(None, spool)
+    pump = pub.replay
+    now = pump.controller.last_tick
+    pump.controller.clock = lambda: now
+    try:
+        await pub.emit(spec, [Sample(spec.fields[0]["id"], float(i)) for i in range(8)])
+        original = {r["event_uid"] for r in spool.pending(10)}
+        pub.set_broker(broker)
+        assert await pump.replay_once(500) == (0, False, True)
+        assert pub.ingest_backpressure and not pub.live_backpressure
+        assert pub._backpressure_until == 0 and pub.broker_ok
+        for _ in range(10):
+            assert await pump.replay_once(500) == (0, True, False)
+        assert len(broker.batches) == 1
+        now += 3
+        assert await pump.replay_once(500) == (0, False, True)
+        assert len(broker.batches) == 2 and len(broker.batches[-1]) == 1
+        assert spool.count_by_state() == {"PENDING": 8}
+
+        broker.reject = False
+        broker.depths = {"live": 0, "legacy": 100}
+        now += 3
+        assert await pump.replay_once(500) == (0, True, False)
+        assert len(broker.batches) == 2
+        broker.depths = {"live": 0, "legacy": 0}
+        now += 3
+        assert await pump.replay_once(500) == (1, True, True)
+        assert not pub.ingest_backpressure
+        now += 1
+        assert await pump.replay_once(500) == (7, True, True)
+        assert pub.published_replay == 8 and pub.published_fast == 0
+        assert {uid for batch in broker.batches[2:] for uid in batch} == original
+        assert spool.count_by_state() == {"ACKED": 8}
+    finally:
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_replay_success_does_not_clear_concurrent_live_backpressure(tmp_path: Path) -> None:
+    spec = _spec()
+    spool = AcquisitionSpool(tmp_path / "lanes.sqlite")
+    pub = ObservationPublisher(None, spool)
+    try:
+        await pub.emit(spec, [Sample(spec.fields[0]["id"], 1.0)])
+        pub.set_broker(ScriptedBroker())
+        pub._note_backpressure()
+        pub._backpressure_until = time.monotonic() + 10
+        assert await pub.replay.replay_rows(spool.pending(1)) == (1, True)
+        assert pub.live_backpressure and pub.ingest_backpressure
+    finally:
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_idle_live_latency_sample_cannot_permanently_freeze_replay(tmp_path: Path) -> None:
+    spec = _spec()
+    spool = AcquisitionSpool(tmp_path / "old-latency.sqlite")
+    pub = ObservationPublisher(None, spool)
+    controller = pub.replay.controller
+    now = controller.last_tick
+    controller.clock = lambda: now
+    try:
+        await pub.emit(spec, [Sample(spec.fields[0]["id"], 1.0)])
+        pub.set_broker(ScriptedBroker())
+        controller.note_live_publish(5.0)
+        assert await pub.replay.replay_once(100) == (0, True, False)
+        now += controller.limits.failure_pause_s + 1
+        assert await pub.replay.replay_once(100) == (1, True, True)
+    finally:
+        spool.close()
+
+
+
+@pytest.mark.asyncio
+async def test_inflight_replay_success_cannot_clear_new_live_outage(tmp_path: Path) -> None:
+    from factorix.platform.broker import BrokerUnavailableError
+
+    spec = _spec()
+    sample = Sample(spec.fields[0]["id"], 1.0)
+    spool = AcquisitionSpool(tmp_path / "concurrent-outage.sqlite")
+    pub = ObservationPublisher(None, spool)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class RacingBroker:
+        async def publish_observations_partial(self, observations):
+            if entered.is_set():
+                raise BrokerUnavailableError("live failed")
+            entered.set()
+            await release.wait()
+            return [o.event_uid for o in observations], []
+
+    await pub.emit(spec, [sample])
+    pub.set_broker(RacingBroker())
+    replay = asyncio.create_task(pub.replay.replay_once(1))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await pub.emit(spec, [sample])
+        assert await pub.flush_once() == (0, True)
+        release.set()
+        assert await replay == (1, True, True)
+        assert pub._broker_down and not pub.broker_ok
+        assert spool.pending_count() == 1
+    finally:
+        release.set()
+        await asyncio.gather(replay, return_exceptions=True)
         spool.close()

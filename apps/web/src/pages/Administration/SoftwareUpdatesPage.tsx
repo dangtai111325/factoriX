@@ -15,6 +15,7 @@ import {
   buildApplyPayload,
   canApplyUpdate,
   canCheckUpdates,
+  checkedResultAge,
   compactHistory,
   describeUpdateStatus,
   displayReleaseNotes,
@@ -148,6 +149,14 @@ const UpdateControls: React.FC = () => {
   }
 
   const phase = status?.phase;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    setClock(Date.now());
+    if (status?.phase !== 'available' && status?.phase !== 'up_to_date') return;
+    const timer = window.setInterval(() => setClock(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, [status?.phase, status?.updated_at]);
+  const age = status && checkedResultAge(status, clock);
   const presentation = describeUpdateStatus(status);
   const reconnecting = awaitingStatus || (presentation.busy && (lost || connectionError));
   const snapshot = lost || Boolean(statusError) || awaitingStatus || Boolean(status?.managed && !status.agent_online);
@@ -193,6 +202,12 @@ const UpdateControls: React.FC = () => {
               </div>
             </div>
 
+            {status?.managed && (
+              <p className="text-xs text-fx-muted">
+                {age && <strong>{age}. </strong>}
+                Refresh status reads the saved Agent response. Check for updates contacts the release channel.
+              </p>
+            )}
             {pending === 'status' && !status && <p role="status" className="text-sm text-fx-muted">Loading update status…</p>}
             {statusError && !(reconnecting && connectionError) && <p role="alert" className="rounded-md bg-fx-error-soft p-3 text-sm text-red-700">{statusError}</p>}
             {actionError && <p role="alert" className="rounded-md bg-fx-error-soft p-3 text-sm text-red-700">{actionError}</p>}

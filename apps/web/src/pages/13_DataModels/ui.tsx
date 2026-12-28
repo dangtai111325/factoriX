@@ -1,8 +1,11 @@
 // Small presentational pieces shared by the Data Model screens (light theme).
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Info, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { placeMenu } from '../../components/common/controlGeometry';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useDialogA11y } from '../../components/modals/useDialogA11y';
+import { countLabel } from '../../lib/countLabel';
 import { formatJsonText, jsonTokens } from './json';
 import type { FieldQuality, ModelState, QualitySummary } from './types';
 
@@ -59,20 +62,22 @@ export const QualityDot: React.FC<{ quality: FieldQuality; reason?: string | nul
   </span>
 );
 
+export { countLabel };
+
 /** Model-level data chip: "Live data", "1 source paused", "3 fields stale"… */
 export function qualityHeadline(q: QualitySummary | null | undefined): { tone: FieldQuality; text: string } | null {
   if (!q) return null;
   if (q.status === 'good') return { tone: 'good', text: 'All sources live' };
   const n = q.affectedFields;
-  const fields = `${n} field${n === 1 ? '' : 's'}`;
+  const fields = countLabel(n, 'field');
   if (q.pausedSources.length) {
-    // R1-19: count only the fields fed by the paused source(s); other problems are named apart.
+    // R1-19: count only the fields fed by paused sources. List other problems separately.
     const paused = q.counts.paused ?? n;
     const other = Math.max(0, n - paused);
-    const pausedText = `${q.pausedSources.length} source${q.pausedSources.length === 1 ? '' : 's'} paused · ${paused} field${paused === 1 ? '' : 's'} paused`;
-    return { tone: 'paused', text: other ? `${pausedText} · ${other} other field${other === 1 ? '' : 's'} affected` : pausedText };
+    const pausedText = `${countLabel(q.pausedSources.length, 'source')} paused · ${countLabel(paused, 'field')} paused`;
+    return { tone: 'paused', text: other ? `${pausedText} · ${countLabel(other, 'other field')} affected` : pausedText };
   }
-  if (q.status === 'missing') return { tone: 'missing', text: `${q.counts.missing || n} field(s) with missing data points` };
+  if (q.status === 'missing') return { tone: 'missing', text: `${countLabel(q.counts.missing || n, 'field')} with missing data points` };
   if (q.staleSources.length || q.status === 'stale') return { tone: 'stale', text: `${fields} stale (no fresh value)` };
   return { tone: q.status, text: `${fields}: ${QUALITY_TEXT[q.status].toLowerCase()}` };
 }
@@ -143,6 +148,7 @@ export const CopyButton: React.FC<{ text: string | null | undefined; label?: str
       disabled={!text}
       onClick={() => {
         if (!text) return;
+        if (!navigator.clipboard?.writeText) { setState('err'); return; }
         navigator.clipboard
           .writeText(text)
           .then(() => setState('ok'))
@@ -301,23 +307,34 @@ export interface IconMenuItem {
   separator?: boolean;
 }
 
+/** A floating menu is attached to the portal, outside the trigger's DOM subtree. */
+export function focusMenuItem(menu: HTMLDivElement, key: 'ArrowUp' | 'ArrowDown') {
+  const nodes = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
+  if (!nodes.length) return;
+  const index = nodes.indexOf(menu.ownerDocument.activeElement as HTMLButtonElement);
+  const next = key === 'ArrowDown' ? (index + 1) % nodes.length : index <= 0 ? nodes.length - 1 : index - 1;
+  nodes[next].focus();
+}
+
 /** Icon-only "⋮" menu. Keyboard: Enter/Space opens, arrows move, Escape closes and refocuses the button. */
-export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: IconMenuItem[]; className?: string; align?: 'left' | 'right' }> = ({
+export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: IconMenuItem[]; className?: string; align?: 'left' | 'right'; floating?: boolean }> = ({
   label,
   icon,
   items,
   className = '',
   align = 'right',
+  floating = false,
 }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+      if (rootRef.current && !rootRef.current.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -329,26 +346,52 @@ export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: I
     };
     document.addEventListener('mousedown', onPointer);
     document.addEventListener('keydown', onKey, true);
-    rootRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')?.focus();
+    // A fixed-height widget clips its descendants. Only callers in such a
+    // surface opt into rendering the menu outside the cell.
+    const place = () => {
+      const anchor = buttonRef.current?.getBoundingClientRect();
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      const { left, upwards, maxHeight } = placeMenu(anchor, menu.offsetWidth, document.documentElement.clientWidth, window.innerHeight, align);
+      Object.assign(menu.style, {
+        left: anchor.left + left + 'px',
+        top: upwards ? 'auto' : anchor.bottom + 6 + 'px',
+        bottom: upwards ? window.innerHeight - anchor.top + 6 + 'px' : 'auto',
+        maxHeight: maxHeight + 'px',
+        visibility: 'visible',
+      });
+    };
+    if (floating) {
+      place();
+      window.addEventListener('resize', place);
+      window.addEventListener('scroll', place, true);
+    }
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')?.focus({ preventScroll: floating });
     return () => {
+      if (floating) {
+        window.removeEventListener('resize', place);
+        window.removeEventListener('scroll', place, true);
+      }
       document.removeEventListener('mousedown', onPointer);
       document.removeEventListener('keydown', onKey, true);
     };
-  }, [open]);
+  }, [open, align, floating]);
 
-  const moveFocus = (event: React.KeyboardEvent) => {
+  const moveFocus = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Tab') return;
     if (event.key === 'Tab') {
+      if (floating) buttonRef.current?.focus({ preventScroll: true });
       setOpen(false);
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    const nodes = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') || []);
-    if (!nodes.length) return;
-    const index = nodes.indexOf(document.activeElement as HTMLButtonElement);
-    nodes[event.key === 'ArrowDown' ? (index + 1) % nodes.length : (index - 1 + nodes.length) % nodes.length].focus();
+    focusMenuItem(event.currentTarget, event.key);
   };
+
+  const mountMenu = (content: React.ReactElement) => floating
+    ? createPortal(content, document.fullscreenElement || document.body)
+    : content;
 
   return (
     <div className={`relative ${className}`} ref={rootRef} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => open && e.stopPropagation()}>
@@ -365,13 +408,17 @@ export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: I
       >
         {icon}
       </button>
-      {open && (
+      {open && mountMenu(
         <div
+          ref={menuRef}
           id={menuId}
           role="menu"
           aria-label={label}
           onKeyDown={moveFocus}
-          className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} top-full mt-1 min-w-[210px] rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-1.5 z-40`}
+          className={`${floating
+            ? 'fixed invisible w-[min(92vw,220px)] overflow-auto z-[65]'
+            : `absolute ${align === 'right' ? 'right-0' : 'left-0'} top-full mt-1 min-w-[210px] z-40`
+          } rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-1.5`}
         >
           {items.map((item) => (
             <React.Fragment key={item.key}>

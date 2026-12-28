@@ -17,6 +17,7 @@ from factorix.application.integration_access import Application, Grant, Integrat
 from factorix.application.replication.read_access import replica_grants
 from factorix.domain.signal_state import canonical_stale_after_ms
 from factorix.modules.common import fetch_all
+from factorix.modules.model_field_units import LOCAL_FIELD_UNIT
 from factorix.modules.storage_bindings import extract_field
 from factorix.platform.errors import AppError
 
@@ -26,7 +27,7 @@ _FIELDS = CATALOG_TREE + """,
 models AS (
     SELECT g.id AS model_id,g.id AS original_id,CAST(:installation AS uuid) AS origin_id,CAST(:tenant AS uuid) AS otid,
            COALESCE(e.active_epoch,1) AS epoch,false AS replica,g.display_name AS name,g.version,g.state,g.sample_ms,
-           i.point_id,i.field_id,i.field_path,i.data_type,i.unit,i.valid_from,g.resource_id,
+           i.point_id,i.field_id,i.field_path,i.data_type,""" + LOCAL_FIELD_UNIT + """ AS unit,i.valid_from,g.resource_id,
            p.field_id IS NOT NULL AS published,COALESCE(p.allow_aggregate_only,false) AS aggregate_only,
            ARRAY(SELECT ref_id FROM model_refs r WHERE r.tenant_id=g.tenant_id AND r.model_id=g.id AND ref_kind='signal') AS deps,
            ARRAY(SELECT ref_id FROM model_refs r WHERE r.tenant_id=g.tenant_id AND r.model_id=g.id AND ref_kind='resource') AS assets,

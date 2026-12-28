@@ -90,8 +90,8 @@ def test_invalid_denominator_preserves_good_fields_in_same_evaluation():
     def reading(key, value, unit):
         return StrictReading(key, value, "GOOD", unit, NOW, origin_installation_id="e1", origin_confirmed=True)
 
-    factory = StrictFactory("f1", reading("rate", 0, "t/h"), reading("power", 4500, "kW"))
-    result = evaluate_strict_summary([factory], now=NOW)
+    source = StrictFactory("source", reading("rate", 0, "units/h"), reading("power", 4500, "kW"))
+    result = evaluate_strict_summary([source], now=NOW, production_unit="units/h", ratio_unit="kWh/unit")
     model = ModelLatest.from_strict(result, model_id="m", revision=1, evaluation_id="ev",
                                     field_names=["total_power", "specific_energy_rate"])
     assert model.data == {"total_power": 4500, "specific_energy_rate": None}
@@ -99,12 +99,12 @@ def test_invalid_denominator_preserves_good_fields_in_same_evaluation():
 
 
 def test_source_identity_survives_rename_and_replica_remap():
-    info = PointMetadata(id="p1", origin_id="edge1", source_type="signal", source_id="sig1",
-                         name="KF-301", code="KF-301", data_type="bool", schema_revision=1,
+    info = PointMetadata(id="p1", origin_id="node-a", source_type="signal", source_id="sig1",
+                         name="EQ-7", code="EQ-7", data_type="bool", schema_revision=1,
                          capabilities=PointCapabilities(latest=True, history=False, history_modes=[]))
     replica = info.model_copy(update={"id": "center-map", "name": "renamed", "asset_id": "new-parent"})
     assert info.source_identity("tenant") == replica.source_identity("tenant")
-    assert info.source_identity("tenant") != info.model_copy(update={"origin_id": "edge2"}).source_identity("tenant")
+    assert info.source_identity("tenant") != info.model_copy(update={"origin_id": "node-b"}).source_identity("tenant")
     assert info.source_identity("tenant") != info.source_identity("other")
     assert PointMetadata.model_validate_json(info.model_dump_json()) == info
 

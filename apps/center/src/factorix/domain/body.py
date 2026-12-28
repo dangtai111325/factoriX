@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from factorix.domain import rules as R
+from factorix.domain import strict_model as SM
 
 SPEC_VERSION = 2
 NODE_TYPES = ("object", "array", "field")
@@ -124,8 +125,10 @@ def _normalize_strict(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, A
         units[field_name] = unit.strip()
     raw_factories = raw.get("factories")
     factories: list[dict[str, Any]] = []
-    if not isinstance(raw_factories, list) or len(raw_factories) != 2:
-        issues.append(_issue("/strict/factories", None, "STRICT_TWO_ORIGINS", "Strict multi-Edge summary requires exactly two factory source pairs."))
+    if not isinstance(raw_factories, list) or len(raw_factories) < SM.STRICT_MIN_ORIGINS:
+        issues.append(_issue("/strict/factories", None, "STRICT_TWO_ORIGINS", "A multi-Edge summary requires at least two distinct origins."))
+    elif len(raw_factories) > SM.STRICT_MAX_ORIGINS:
+        issues.append(_issue("/strict/factories", None, "STRICT_ORIGIN_LIMIT", f"Choose at most {SM.STRICT_MAX_ORIGINS} Edge origins."))
     else:
         seen_keys: set[str] = set()
         seen_origins: set[str] = set()
@@ -133,20 +136,20 @@ def _normalize_strict(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, A
         for index, item in enumerate(raw_factories):
             base = f"/strict/factories/{index}"
             if not isinstance(item, Mapping):
-                issues.append(_issue(base, None, "INVALID_STRICT_FACTORY", "A strict factory entry must be an object."))
+                issues.append(_issue(base, None, "INVALID_STRICT_FACTORY", "Each origin must be an object."))
                 continue
             key = item.get("key")
             if not isinstance(key, str) or not STRICT_FACTORY_KEY_RE.match(key) or key in seen_keys:
-                issues.append(_issue(f"{base}/key", None, "INVALID_STRICT_KEY", "Each factory key must be a unique short identifier."))
+                issues.append(_issue(f"{base}/key", None, "INVALID_STRICT_KEY", "Each output prefix must be a unique short identifier."))
                 continue
             seen_keys.add(key)
             factory: dict[str, Any] = {"key": key}
             raw_origin = item.get("origin_installation_id")
             origin = _uuid_text(raw_origin) if raw_origin else None
             if origin is None:
-                issues.append(_issue(f"{base}/origin_installation_id", None, "STRICT_ORIGIN_ID", "Each strict factory requires a confirmed Edge origin UUID."))
+                issues.append(_issue(f"{base}/origin_installation_id", None, "STRICT_ORIGIN_ID", "Each source requires a confirmed Edge origin UUID."))
             elif origin in seen_origins:
-                issues.append(_issue(f"{base}/origin_installation_id", None, "STRICT_DUPLICATE_ORIGIN", "Strict factories must use distinct Edge origins."))
+                issues.append(_issue(f"{base}/origin_installation_id", None, "STRICT_DUPLICATE_ORIGIN", "Each source must use a distinct Edge origin."))
             else:
                 seen_origins.add(origin)
                 factory["origin_installation_id"] = origin
@@ -410,6 +413,13 @@ def resolve_spec(raw: Any, catalog: R.Catalog, labels: Mapping[str, str] | None 
     strict = spec.get("strict")
     if isinstance(strict, dict):
         for index, factory in enumerate(strict.get("factories") or []):
+            # Legacy models can still be read. Do not let a new write shadow
+            # the aggregate keys with an individual origin's values.
+            if factory.get("key") == "total":
+                issues.append(_issue(
+                    pointer(["strict", "factories", index, "key"]), None, "STRICT_KEY_OUTPUT_CONFLICT",
+                    "Choose a prefix other than total. It is reserved for summary outputs.",
+                ))
             for role, unit_key in (("production_rate_signal_id", "production_unit"), ("power_signal_id", "power_unit")):
                 sid = factory.get(role)
                 if not sid:
@@ -619,6 +629,7 @@ class BodyContext:
     catalog: R.Catalog | None = None
     lookup: Callable[[str, datetime], R.Sample | None] | None = None
     qualities: Mapping[str, str | None] = field(default_factory=dict)
+    capture_coalesce: bool = False
 
 
 @dataclass
@@ -628,6 +639,7 @@ class EvalResult:
     errors: list[dict[str, Any]]
     fields: list[dict[str, Any]]
     pending: list[tuple[str, datetime]]
+    coalesce_traces: dict[str, R.CoalesceTrace] = field(default_factory=dict)
 
 
 def cast_value(value: Any, value_type: str) -> Any:
@@ -666,7 +678,7 @@ def cast_value(value: Any, value_type: str) -> Any:
         if isinstance(value, str):
             try:
                 return json.loads(value)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise R.RuleRuntimeError("CAST", "The text is not valid JSON.") from None
         if isinstance(value, datetime):
             return R.fmt_ts(value)
@@ -696,7 +708,18 @@ def dumps_ordered(body: Any) -> str:
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def _output_json(value: Any) -> str:
+    text = dumps_ordered(value)
+    if not text.isascii():
+        # ensure_ascii=False accepts lone surrogates that cannot reach UTF-8
+        # transport or a text column. Reject them before committing filter state.
+        text.encode("utf-8")
+    return text
+
+
 def _field_error(item: CompiledField, code: str, message: str) -> dict[str, Any]:
+    if not message.isascii():
+        message = message.encode("utf-8", errors="replace").decode("utf-8")
     error: dict[str, Any] = {"path": item.path, "code": code, "message": message}
     if item.node_id:
         error["node_id"] = item.node_id
@@ -736,7 +759,9 @@ def evaluate_detailed(
     errors: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
     pending: list[tuple[str, datetime]] = []
+    traces: dict[str, R.CoalesceTrace] = {}
     for item in compiled.fields:
+        eval_ctx.coalesce_trace = None
         value: Any = None
         error: dict[str, Any] | None = None
         if item.error is not None:
@@ -751,6 +776,13 @@ def evaluate_detailed(
                 value = None if sample is None else sample.value
         else:
             assert item.program is not None
+            # A latest sample cannot prove value_at() or a stateful filter.
+            # Keep the optional trace small, even in a large model.
+            if (ctx.capture_coalesce and len(traces) < 16
+                    and 0 < len(item.program.signal_ids) <= 8 and not item.program.resource_ids
+                    and not item.program.stateful_calls and "coalesce" in item.program.text
+                    and "value_at" not in item.program.text):
+                eval_ctx.coalesce_trace = R.CoalesceTrace()
             try:
                 if not item.program.stateful_calls or all(
                     (sample := values.get(sid)) is not None and sample.value is not None
@@ -771,9 +803,14 @@ def evaluate_detailed(
                     value = round_number(value, item.round_digits)
             except R.RuleRuntimeError as exc:
                 error = _field_error(item, exc.code, exc.message)
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                error = _field_error(item, "CAST", f"Cannot represent this field as {item.value_type}.")
         if error is not None:
             value = None
             errors.append(error)
+        trace = eval_ctx.coalesce_trace
+        if trace is not None and trace.calls and trace.reads and not error:
+            traces[item.path] = trace
         outputs[item.index] = value
         row: dict[str, Any] = {"path": item.path, "value": value, "error": None if error is None else error["message"]}
         if item.node_id:
@@ -788,11 +825,34 @@ def evaluate_detailed(
         return outputs[node[1]]
 
     body = build(compiled.tree)
+    try:
+        text = _output_json(body)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        # Keep the common case to one serialization. A "json" cast may
+        # accept nested NaN, infinity or unpaired Unicode escapes. Isolate
+        # only the affected leaves, including values that arrived as objects.
+        for item, row in zip(compiled.fields, rows, strict=True):
+            candidate = outputs[item.index]
+            if candidate is None:
+                continue
+            # Account for the enclosing objects / arrays in the depth check.
+            for _ in range(item.path.count("/")):
+                candidate = [candidate]
+            try:
+                _output_json(candidate)
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                issue = _field_error(item, "CAST", "This field cannot be encoded as finite, UTF-8 JSON.")
+                errors.append(issue)
+                traces.pop(item.path, None)
+                outputs[item.index] = None
+                row.update(value=None, error=issue["message"])
+        body = build(compiled.tree)
+        text = _output_json(body)
     if commit and not pending:
         filter_state.commit()
     else:
         filter_state.discard()
-    return EvalResult(dumps_ordered(body), body, errors, rows, pending)
+    return EvalResult(text, body, errors, rows, pending, traces if not pending and commit else {})
 
 
 # ============================================================================================

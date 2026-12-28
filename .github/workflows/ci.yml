@@ -14,8 +14,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          python -m pip install -r infrastructure/docker/requirements.txt
-          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/appliance-linux-amd64.lock
           python -m pip install pytest pytest-asyncio
       - name: Verify single Alembic head
         working-directory: apps/center
@@ -44,6 +43,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+      - name: Check Manager operation responses
+        run: node --experimental-default-type=module --test tests/installation/manager-operations.test.mjs
       - name: Install & type check & build web
         working-directory: apps/web
         run: |
@@ -63,8 +64,7 @@ jobs:
           python-version: "3.12"
       - name: Install Python test and release dependencies
         run: |
-          python -m pip install -r infrastructure/docker/requirements.txt
-          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/appliance-linux-amd64.lock
           python -m pip install -r tools/release/requirements-release.txt
           python -m pip install pytest pytest-asyncio
       - name: Run release, distribution and installation contracts
@@ -74,7 +74,44 @@ jobs:
           FACTORIX_DATA_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
           PYTHONPATH: ".:apps/center/src:apps/acquisition/src:apps/shared/src"
         run: |
-          python -m pytest tests/release tests/distribution tests/installation -q -p no:cacheprovider
+          # The Windows job and the read-only /opt/factorix mount own these four modules.
+          python -m pytest tests/release tests/distribution tests/installation -q -rs -p no:cacheprovider \
+            --ignore=tests/release/test_release_windows_channel_init.py \
+            --ignore=tests/release/test_release_windows_channel_operations.py \
+            --ignore=tests/release/test_release_windows_key_acl.py \
+            --ignore=tests/installation/test_entrypoint_shutdown.py \
+            --junitxml="$RUNNER_TEMP/release-linux.xml"
+          python -B tests/required_report.py "$RUNNER_TEMP/release-linux.xml"
+      - name: Verify recovery guards, archive round trips and isolated inbox accounting
+        run: |
+          docker pull postgres:17-alpine
+          python -m pytest tests/recovery/test_*_unit.py tests/recovery/test_docker_integration.py tests/diagnostics/test_inbox_archive.py -q -rs --junitxml="$RUNNER_TEMP/recovery-linux.xml"
+          python -B tests/required_report.py "$RUNNER_TEMP/recovery-linux.xml"
+          python -B tests/diagnostics/test_replication_storage.py
+      - name: Exercise both listeners and worker exit codes at the appliance path
+        run: |
+          entry_packages=$(mktemp -d)
+          python -m pip install --target "$entry_packages" pytest
+          mkdir -p "$RUNNER_TEMP/entrypoint"
+          set -euo pipefail
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e PYTHONPATH=/packages \
+            -v "$PWD:/opt/factorix:ro" -v "$entry_packages:/packages:ro" \
+            -v "$RUNNER_TEMP/entrypoint:/evidence" \
+            -w /opt/factorix python:3.12-slim-bookworm \
+            python -B -m pytest -q -p no:cacheprovider tests/installation/test_entrypoint_shutdown.py \
+            -rs --junitxml=/evidence/shutdown.xml
+          python -B tests/required_report.py "$RUNNER_TEMP/entrypoint/shutdown.xml"
+      - name: Preserve Linux release evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/release-linux.xml
+            ${{ runner.temp }}/recovery-linux.xml
+            ${{ runner.temp }}/entrypoint/shutdown.xml
+          if-no-files-found: error
       - name: Run Harness tests
         run: python -B -m unittest discover -s harness/tests -p 'test_*.py' -v
 
@@ -90,6 +127,37 @@ jobs:
         working-directory: apps/bootstrap
         run: cargo test --locked
 
+  bootstrap-windows-native:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check native host and cancellation behavior
+        working-directory: apps/bootstrap
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $report = Join-Path $env:RUNNER_TEMP 'bootstrap-windows.txt'
+          cargo +1.85.0 test --locked --bin factorixctl -- host::windows::tests:: docker::windows_job::tests:: | Tee-Object -FilePath $report
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($suite in 'host::windows', 'docker::windows_job') {
+            if (-not (Select-String -LiteralPath $report -Quiet -Pattern "^test ${suite}::tests::.* \.\.\. ok$")) {
+              throw "No passing native tests for $suite"
+            }
+          }
+      - name: Preserve native Bootstrap results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bootstrap-windows-${{ github.sha }}
+          path: ${{ runner.temp }}/bootstrap-windows.txt
+          if-no-files-found: error
+
   windows-release-contracts:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -102,10 +170,33 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Install Windows contract dependencies
+        run: python -m pip install -r tools/release/requirements-release.txt pytest
       - name: Check Windows ACL and channel contracts with ephemeral fixtures
+        shell: pwsh
         run: |
-          python -m pip install -r tools/release/requirements-release.txt pytest
-          python -m pytest tests/release/test_release_windows_channel_init.py tests/release/test_release_windows_channel_operations.py tests/release/test_release_windows_key_acl.py -q -p no:cacheprovider
+          python -m pytest -q -rs -p no:cacheprovider --junitxml="$env:RUNNER_TEMP/release-windows.xml" `
+            tests/release/test_release_windows_channel_init.py `
+            tests/release/test_release_windows_channel_operations.py `
+            tests/release/test_release_windows_key_acl.py
+      - name: Check backup failures and rotation with isolated Docker fixtures
+        shell: pwsh
+        run: ./tests/recovery/backup_appliance.tests.ps1
+      - name: Require complete Windows contract results
+        shell: pwsh
+        run: |
+          python -B tests/required_report.py "$env:RUNNER_TEMP/release-windows.xml" `
+            --require test_windows_init_cli_produces_verified_protected_initial_tuf `
+            --require test_windows_cli_publish_export_refresh_and_owner_only_tree `
+            --require test_windows_reparse_link_is_rejected_when_supported `
+            --require test_windows_key_with_an_additional_hard_link_is_rejected
+      - name: Preserve Windows release evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-${{ github.sha }}
+          path: ${{ runner.temp }}/release-windows.xml
+          if-no-files-found: error
 
   installer-launchers:
     runs-on: ubuntu-latest
@@ -184,8 +275,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          python -m pip install -r infrastructure/docker/requirements.txt
-          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/appliance-linux-amd64.lock
           python -m pip install aio-pika taos-ws-py pyyaml pytest pytest-asyncio
       - name: Run Postgres migrations & downgrade round-trip
         env:

@@ -6,10 +6,10 @@
  *     ≤ `max_resolve_refs` refs per call (larger sets are split), stale answers are dropped.
  *  2. Latest — signal tokens are ref-counted: one `subscribeSignals([id])` per signal id regardless of
  *     how many widgets show it, released (after the current tick) when the last consumer goes. Model
- *     fields are ref-counted per model: `subscribeModels([id])` first, then `GET /data-models/{id}/latest`
+ *     fields are ref-counted per token, with one subscription per model: `subscribeModels([id])` first, then `GET /data-models/{id}/latest`
  *     (an answer older than a pushed body is ignored). While the stream does not push a signal (socket
  *     down, server cap) its latest row is polled from `/observations/latest` every 5 s; models are re-read
- *     every 5 s without push and every 30 s with push (field quality is only in the REST answer).
+ *     every 5 s without push and every 30 s with push.
  *  3. History — consumers retain an entry per (range, mode, resolution, max_points, live-append, token).
  *     The coordinator groups entries by (range, mode, resolution, max_points), sends ≤ `max_series_per_query`
  *     tokens per `POST /api/v1/historian/query`, shares identical in-flight requests, aborts requests
@@ -35,9 +35,13 @@ import {
 } from '../../../lib/liveStream';
 import { errorLine, getLatestObservations, getModelLatest, isAbort, queryHistorian, resolveSources } from '../api';
 import { sourceKey } from '../document';
+import { historyNotice } from './historyNotice';
+import { dataState } from '../format';
 import { rangeKey, refreshMs, resolveTimeRange } from '../timeRange';
 import type {
   DashboardDocument,
+  HistoryPoint,
+  QualityWindow,
   HistorianQueryRequest,
   HistorianSeriesRaw,
   RefreshPolicy,
@@ -67,14 +71,13 @@ export interface RawLatest {
   read_only?: boolean;
 }
 
-export interface RawPoint {
-  t: number;
-  v: unknown;
-  q: string | null;
+export interface RawPoint extends HistoryPoint {
   epoch: number | null;
 }
 
 export interface RawHistory {
+  endpointPolicy?: HistoryPoint['endpointPolicy'];
+  qualitySegments?: QualityWindow[];
   status: string;
   points: RawPoint[];
   downsampled: boolean;
@@ -94,6 +97,19 @@ export interface HistoryParams {
   resolution: 'auto' | 'raw';
   maxPoints: number;
   liveAppend: boolean;
+  /** Only retained by time series that explicitly request an adjacent period. */
+  previous?: boolean;
+}
+
+export function previousHistoryParams(type: string, options: Record<string, unknown>, params: HistoryParams): HistoryParams | null {
+  return type === 'timeseries' && options.compare_range === 'previous_equal'
+    ? { ...params, liveAppend: false, previous: true }
+    : null;
+}
+
+export function historyWindow(params: HistoryParams, now: number) {
+  const { start, end } = resolveTimeRange(params.range, now);
+  return params.previous ? { start: start - (end - start), end: start } : { start, end };
 }
 
 interface HistoryEntry {
@@ -111,6 +127,7 @@ interface HistoryEntry {
   appended: number;
   /** Live points pushed while the history request was in flight; merged after the answer (no gap). */
   pending: RawPoint[];
+  pendingOverflow?: boolean;
   /** A catch-up re-query is scheduled/done after the first answer (see runQuery). */
   caughtUp: boolean;
 }
@@ -121,7 +138,8 @@ interface InflightRequest {
 }
 
 interface ModelState {
-  refs: number;
+  fieldRefs: Map<string, number>;
+  expired: boolean;
   unsub: (() => void) | null;
   body: unknown;
   hasBody: boolean;
@@ -145,7 +163,7 @@ export interface RuntimeInputs {
 export type ResolveStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 export function groupKeyOf(p: HistoryParams): string {
-  return `${rangeKey(p.range)}|${p.mode}|${p.resolution}|${p.maxPoints}`;
+  return `${rangeKey(p.range)}|${p.mode}|${p.resolution}|${p.maxPoints}${p.previous ? '|previous' : ''}`;
 }
 
 export function entryKeyOf(token: string, p: HistoryParams): string {
@@ -154,6 +172,10 @@ export function entryKeyOf(token: string, p: HistoryParams): string {
 
 const SIGNAL_POLL_MS = 5000;
 const MODEL_POLL_PUSH_MS = 30000;
+const MODEL_STALE_MS = 120_000;
+function modelExpired(at: number | null): boolean {
+  return at !== null && serverNowMs() - at > MODEL_STALE_MS;
+}
 const MODEL_POLL_NO_PUSH_MS = 5000;
 const SETTLE_MS = 1500;
 const CATCH_UP_MS = 15000;
@@ -296,7 +318,6 @@ export class DashboardRuntimeStore {
   freshnessSummary(): FreshnessSummary {
     let fresh = 0, stale = 0, delayed = 0, noData = 0, bad = 0, unknown = 0;
     const lost = this.contactLost;
-    const now = serverNowMs();
     const classify = (raw: RawLatest | null): void => {
       if (!raw) {
         unknown++;
@@ -306,32 +327,28 @@ export class DashboardRuntimeStore {
         stale++;
         return;
       }
-      if ((raw.quality || '').toUpperCase() === 'BAD') {
-        bad++;
-        return;
+      switch (dataState({ ...raw, hasValue: raw.found })) {
+        case 'good': fresh++; break;
+        case 'bad': bad++; break;
+        case 'stale': stale++; break;
+        case 'delayed': delayed++; break;
+        case 'no_data': noData++; break;
+        default: unknown++;
       }
-      const f = (raw.freshness || '').toUpperCase();
-      if (f === 'STALE') stale++;
-      else if (f === 'DELAYED') delayed++;
-      else if (f === 'NO_DATA' || !raw.found) noData++;
-      else if (f === 'FRESH' || (raw.quality || '').toUpperCase() === 'GOOD') fresh++;
-      else unknown++;
     };
     for (const id of this.signalRefs.keys()) classify(this.latest.get(id) ?? null);
     for (const st of this.models.values()) {
-      if (st.refs <= 0) continue;
-      if (st.loadError) bad++;
-      else if (!st.loaded) unknown++;
-      else if (lost && st.hasBody) stale++;
-      else if (!st.hasBody || st.sampledAt === null) noData++;
-      else if (now - st.sampledAt > 120_000) stale++;
-      else if (st.errors.length) bad++;
-      else fresh++;
+      for (const token of st.fieldRefs.keys()) {
+        if (st.loadError && !st.hasBody) bad++;
+        else classify(this.modelLatest(token));
+      }
     }
     let unresolved = 0;
     for (const source of this.resolved.values()) if (!source.ok) unresolved++;
     return summarizeFreshness({ fresh, stale, delayed, noData, bad, unresolved, unknown, contactLost: lost });
   }
+
+  historyNotice = (): string => historyNotice(this.entries.values());
 
   freshnessSignature(): string {
     const f = this.freshnessSummary();
@@ -377,7 +394,7 @@ export class DashboardRuntimeStore {
       const m = parseModelToken(t);
       if (m) {
         const st = this.models.get(m.modelId);
-        s += `|m${st ? st.version : -1}${st?.loaded ? 'L' : ''}`;
+        s += `|m${st ? st.version : -1}${st?.loaded ? 'L' : ''}${st && modelExpired(st.sampledAt) ? 'S' : ''}`;
       } else s += `|s${this.latestVersion.get(t) ?? -1}${this.settled.has(t) ? 'S' : ''}`;
     }
     for (const k of entryKeys) s += `|h${this.entries.get(k)?.version ?? -1}`;
@@ -647,14 +664,20 @@ export class DashboardRuntimeStore {
 
   // ---------------------------------------------------------------- latest: models
 
-  retainModel(modelId: string): void {
+  retainModel(token: string): void {
+    const source = parseModelToken(token);
+    if (!source) return;
+    const { modelId } = source;
     const cur = this.models.get(modelId);
-    if (cur && cur.refs > 0) {
-      cur.refs++;
+    if (cur?.fieldRefs.size) {
+      const previous = cur.fieldRefs.get(token) ?? 0;
+      cur.fieldRefs.set(token, previous + 1);
+      if (!previous) this.emit();
       return;
     }
     const st: ModelState = cur || {
-      refs: 0,
+      fieldRefs: new Map(),
+      expired: false,
       unsub: null,
       body: null,
       hasBody: false,
@@ -667,8 +690,9 @@ export class DashboardRuntimeStore {
       lastFetch: 0,
       fetching: false,
     };
-    st.refs = 1;
+    st.fieldRefs.set(token, 1);
     this.models.set(modelId, st);
+    this.emit();
     if (!st.unsub) {
       // Subscribe first, then read the stored sample: a push that arrives meanwhile wins.
       st.unsub = subscribeModels([modelId], (msg) => this.onModelMsg(modelId, msg));
@@ -676,14 +700,23 @@ export class DashboardRuntimeStore {
     void this.fetchModel(modelId);
   }
 
-  releaseModel(modelId: string): void {
+  releaseModel(token: string): void {
+    const source = parseModelToken(token);
+    if (!source) return;
+    const { modelId } = source;
     const st = this.models.get(modelId);
     if (!st) return;
-    st.refs--;
-    if (st.refs > 0) return;
+    const refs = st.fieldRefs.get(token) ?? 0;
+    if (refs > 1) {
+      st.fieldRefs.set(token, refs - 1);
+      return;
+    }
+    if (!st.fieldRefs.delete(token)) return;
+    this.emit();
+    if (st.fieldRefs.size) return;
     window.setTimeout(() => {
       const again = this.models.get(modelId);
-      if (!again || again.refs > 0) return;
+      if (!again || again.fieldRefs.size) return;
       again.unsub?.();
       again.unsub = null;
       this.models.delete(modelId);
@@ -716,6 +749,7 @@ export class DashboardRuntimeStore {
         cur.body = body;
         cur.hasBody = ok;
         cur.sampledAt = at;
+        cur.expired = modelExpired(at);
         cur.errors = res.errors;
         cur.fieldQuality = modelFieldQuality(res.fields);
       }
@@ -752,6 +786,7 @@ export class DashboardRuntimeStore {
     st.body = body;
     st.hasBody = true;
     st.sampledAt = at;
+    st.expired = modelExpired(at);
     st.errors = Array.isArray(msg.errors) ? msg.errors : [];
     st.fieldQuality = modelFieldQuality(msg.fields);
     st.loadError = null;
@@ -776,8 +811,8 @@ export class DashboardRuntimeStore {
     const st = this.models.get(m.modelId);
     if (!st || !st.loaded) return null;
     const f = st.hasBody ? extractField(st.body, m.path) : { found: false, value: null };
-    let quality: { quality: string; reason: string | null } | undefined;
-    if (st.fieldQuality) {
+    let quality = st.fieldQuality?.get(m.path);
+    if (!quality && st.fieldQuality) {
       for (const [p, q] of st.fieldQuality) {
         if (samePath(p, m.path)) {
           quality = q;
@@ -785,15 +820,18 @@ export class DashboardRuntimeStore {
         }
       }
     }
-    const verdict = modelFieldVerdict(quality?.quality);
-    const err = st.errors.find((e) => e.path && samePath(e.path, m.path));
-    if (err) {
-      verdict.quality = 'BAD';
-      verdict.effective_status = 'BAD';
-      verdict.reason_code = err.code || 'EVALUATION_ERROR';
+    let verdict = modelFieldVerdict(quality?.quality);
+    const err = st.errors.find((e) => !e.path || samePath(e.path, m.path));
+    const found = f.found && f.value !== null;
+    if (err || st.loadError) {
+      verdict = { quality: 'BAD', freshness: null, effective_status: 'BAD',
+        reason_code: st.loadError ? 'MODEL_READ_FAILED' : err?.code || 'EVALUATION_ERROR' };
+    } else if (!found && verdict.quality !== 'BAD') {
+      verdict = modelFieldVerdict('no_data');
+    } else if (verdict.quality !== 'BAD' && verdict.freshness !== 'NO_DATA' && (st.sampledAt === null || modelExpired(st.sampledAt))) {
+      verdict = { ...verdict, freshness: 'STALE', effective_status: 'STALE', reason_code: verdict.reason_code ?? 'SAMPLE_EXPIRED' };
     }
-    if (!f.found && !verdict.freshness) verdict.freshness = 'NO_DATA';
-    return { value: f.found ? f.value : null, found: f.found, ts: st.sampledAt, ...verdict, reason_code: verdict.reason_code ?? quality?.reason ?? null, epoch: null };
+    return { value: found ? f.value : null, found, ts: st.sampledAt, ...verdict, reason_code: verdict.reason_code ?? quality?.reason ?? null, epoch: null };
   }
 
   modelError(token: string): string | null {
@@ -818,7 +856,12 @@ export class DashboardRuntimeStore {
     const open = getStreamStatus() === 'open';
     const now = Date.now();
     this.models.forEach((st, id) => {
-      if (st.refs <= 0) return;
+      if (!st.fieldRefs.size) return;
+      const expired = modelExpired(st.sampledAt);
+      if (expired !== st.expired) {
+        st.expired = expired;
+        this.emit();
+      }
       const every = open ? MODEL_POLL_PUSH_MS : MODEL_POLL_NO_PUSH_MS;
       if (now - st.lastFetch >= every - 250) void this.fetchModel(id);
     });
@@ -830,7 +873,7 @@ export class DashboardRuntimeStore {
     if (ids.length) {
       this.refreshLatest(ids).catch(() => undefined);
     }
-    this.models.forEach((st, id) => st.refs > 0 && void this.fetchModel(id));
+    this.models.forEach((st, id) => st.fieldRefs.size && void this.fetchModel(id));
     this.invalidateHistory(true);
   }
 
@@ -873,6 +916,7 @@ export class DashboardRuntimeStore {
       if (!again || again.refs > 0) return;
       this.entries.delete(key);
       if (again.inflight) this.maybeAbort(again.inflight);
+      this.emit();
     }, 0);
   }
 
@@ -893,6 +937,21 @@ export class DashboardRuntimeStore {
     const e = this.entries.get(key);
     if (!e) return null;
     return { data: e.data, error: e.error, loading: e.inflight !== null || (e.stale && !e.data && !e.error) };
+  }
+
+  /** Retry only the retained history requests displayed by a failed panel. */
+  retryHistory(keys: Iterable<string>): void {
+    for (const key of keys) {
+      const entry = this.entries.get(key);
+      if (!entry || entry.refs <= 0 || entry.inflight) continue;
+      if (!entry.error && entry.data && ['OK', 'PARTIAL', 'NO_DATA'].includes(entry.data.status)) continue;
+      entry.stale = true;
+      entry.error = null;
+      entry.data = null;
+      entry.version++;
+    }
+    this.scheduleFlush();
+    this.emit();
   }
 
   private resetOrigin(origin: string): void {
@@ -917,6 +976,7 @@ export class DashboardRuntimeStore {
       entry.error = null;
       entry.stale = true;
       entry.pending = [];
+      entry.pendingOverflow = false;
       entry.caughtUp = false;
       entry.appended = 0;
       entry.version++;
@@ -930,6 +990,7 @@ export class DashboardRuntimeStore {
       e.stale = true;
       if (dropAppended) {
         e.pending = [];
+        e.pendingOverflow = false;
         e.caughtUp = false;
       }
       if (dropAppended && e.data && e.appended > 0) {
@@ -960,8 +1021,9 @@ export class DashboardRuntimeStore {
       if (!g) groups.set(e.groupKey, (g = { params: e.params, tokens: new Set() }));
       g.tokens.add(e.token);
     });
+    const now = serverNowMs();
     groups.forEach((g, groupKey) => {
-      const window_ = resolveTimeRange(g.params.range, serverNowMs());
+      const window_ = historyWindow(g.params, now);
       for (const part of chunk(Array.from(g.tokens).sort(), maxSeries)) {
         const body: HistorianQueryRequest = {
           sources: part,
@@ -1039,17 +1101,32 @@ export class DashboardRuntimeStore {
       if (errorText !== null) {
         e.error = errorText;
         e.pending = [];
+        e.pendingOverflow = false;
         e.version++;
         return;
       }
       const sr = series?.get(e.token);
+      const endpointPolicy = sr?.stats?.endpoint_policy;
       e.error = null;
       e.appended = 0;
       e.data = sr
         ? {
-            status: String(sr.status || 'OK'),
-            points: (sr.points || [])
-              .map((p) => ({ t: Date.parse(p.ts), v: p.value === undefined ? null : p.value, q: p.quality ?? null, epoch: numOrNull(p.data_epoch) }))
+            qualitySegments: sr.quality_segments?.map(seg => ({
+              start: Date.parse(seg.start), end: Date.parse(seg.end), quality: String(seg.quality ?? '').toUpperCase(),
+            })),
+            status: sr.integer_precision_limited ? 'UNAVAILABLE' : String(sr.status || 'OK'),
+            endpointPolicy,
+            points: (sr.integer_precision_limited ? [] : sr.points || [])
+              .map((p) => ({
+                t: Date.parse(p.ts), v: p.value ?? null, q: p.quality ?? null, epoch: numOrNull(p.data_epoch),
+                endpointPolicy,
+                bucket: sr.downsampled || p.record_kind === 'AGGREGATE' ? {
+                  first: numOrNull(p.first), last: numOrNull(p.last),
+                  firstTs: parseTs(p.first_ts), lastTs: parseTs(p.last_ts),
+                  lastQuality: p.last_quality ?? null,
+                  min: numOrNull(p.min), max: numOrNull(p.max), count: numOrNull(p.count),
+                } : undefined,
+              }))
               .filter((p) => Number.isFinite(p.t))
               .sort((a, b) => a.t - b.t),
             downsampled: !!sr.downsampled,
@@ -1066,9 +1143,11 @@ export class DashboardRuntimeStore {
       // Pushes that arrived while the request ran: keep those newer than the answer's last point.
       const pending = e.pending;
       e.pending = [];
+      if (e.pendingOverflow) e.data.truncated = true;
+      e.pendingOverflow = false;
       if (e.params.liveAppend) for (const p of pending) this.appendTo(e, p.t, p.v, p.q, p.epoch);
       const last = e.data.points[e.data.points.length - 1];
-      if (last) this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, last.t);
+      if (last && !e.params.previous) this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, last.t);
       e.version++;
       // The Historian answers up to "now minus the ingestion lag", and pushes only start once the socket
       // is subscribed: the seconds in between would stay a hole in a live trend (seen: 10-15 s after a
@@ -1101,12 +1180,13 @@ export class DashboardRuntimeStore {
     if (e.inflight) {
       // Not lost: merged when the answer arrives (bounded).
       if (e.pending.length < 5000) e.pending.push({ t, v, q, epoch });
+      else e.pendingOverflow = true;
       return;
     }
-    if (!e.data) return;
+    if (!e.data || e.data.status === 'UNAVAILABLE') return;
     const pts = e.data.points;
     const last = pts[pts.length - 1];
-    if (last && t <= last.t) return; // dedupe by timestamp, only newer points
+    if (last && t <= (last.bucket?.lastTs ?? last.t)) return; // the bucket may already contain the push
     if (last && epoch !== null && last.epoch !== null && epoch !== last.epoch) {
       // Different data epoch: never join across a reset.
       e.stale = true;
@@ -1117,9 +1197,13 @@ export class DashboardRuntimeStore {
     let firstKept = 0;
     while (firstKept < pts.length && pts[firstKept].t < start) firstKept++;
     const next = firstKept > 0 ? pts.slice(firstKept) : pts.slice();
-    next.push({ t, v, q, epoch });
+    next.push({ t, v, q, epoch, endpointPolicy: e.data.endpointPolicy });
     const cap = Math.max(10, Math.round(e.params.maxPoints * 1.2));
-    e.data = { ...e.data, points: next.length > cap ? next.slice(next.length - cap) : next };
+    e.data = {
+      ...e.data, points: next.length > cap ? next.slice(next.length - cap) : next,
+      truncated: e.data.truncated || next.length > cap,
+      status: e.data.status === 'NO_DATA' ? 'PARTIAL' : e.data.status,
+    };
     e.appended++;
     e.version++;
   }

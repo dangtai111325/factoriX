@@ -1,6 +1,7 @@
 """Opt-in real RabbitMQ stop-admission drill using the pinned local broker only (G3 component proof).
 
-Run on the isolated VPS host with Docker and the locally cached pinned images:
+Run on an isolated Docker host with the pinned images and the AMQP client cache
+under ~/.cache/factorix/recovery-deps or FACTORIX_RMQ_RECOVERY_DEPS:
   FACTORIX_RMQ_STOP_DRILL=1 python3 -B -m unittest discover \
       -s tests/recovery -p test_rmq_stop_admission_drill.py -v
 """
@@ -30,7 +31,6 @@ EXPECTED_INDEX = "sha256:5a0b568efe25b2f0f3bf22a63151aa78a74daea6bf821432010f776
 EXPECTED_MANIFEST = "sha256:598b474e2511f37a7408f3fa580f002684638f4ad6401395102b51e3209a9a51"
 EXPECTED_SOURCE = "rabbitmq:4.4.0-management-alpine"
 PYTHON_IMAGE_ID = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
-DEPS = Path("/srv/dangtai/iiot-platform/state/ota-beta-tools/deps")
 DRILL_ENV = "FACTORIX_RMQ_STOP_DRILL"
 PROBE = "tests/recovery/rmq_stop_admission_probe.py"
 
@@ -67,7 +67,8 @@ class RabbitMqStopAdmissionDrillTest(unittest.TestCase):
         ).decode("ascii", "strict").strip().split()
         if py_observed != [PYTHON_IMAGE_ID, "linux/amd64"]:
             self.fail("cached Python client image does not match pinned ID/platform")
-        if not (DEPS / "aio_pika").is_dir() or not (ROOT / PROBE).is_file():
+        deps = cold.recovery_deps()
+        if not (deps / "aio_pika").is_dir() or not (ROOT / PROBE).is_file():
             self.fail("offline client dependency cache or probe source is unavailable")
 
         tag = secrets.token_hex(4)
@@ -126,7 +127,7 @@ class RabbitMqStopAdmissionDrillTest(unittest.TestCase):
                     "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
                     "--env-file", str(envfile),
                     "-e", "PYTHONPATH=/repo:/repo/apps/center/src:/repo/apps/shared/src:/deps",
-                    "-v", f"{ROOT}:/repo:ro", "-v", f"{DEPS}:/deps:ro",
+                    "-v", f"{ROOT}:/repo:ro", "-v", f"{deps}:/deps:ro",
                     "--entrypoint", "python3", PYTHON_IMAGE_ID,
                     "-B", f"/repo/{PROBE}",
                 ]

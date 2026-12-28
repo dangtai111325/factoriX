@@ -1,4 +1,4 @@
-import { capacityStatus, type Capacity, type LimitState } from './healthCapacity';
+import { brokerMeasurement, capacityPercent, capacityStatus, type Capacity, type LimitState } from './healthCapacity';
 import { InlineNotice } from '../../components/common/InlineNotice';
 import { formatBytes, formatTimestamp } from '../../lib/format';
 import { Badge } from '../../components/common/Badge';
@@ -30,13 +30,13 @@ type Health = {
   at: string; installation_id: string; role: string; version: Stamp; build: Stamp; protocol: number[];
   host: { cpu_percent: Measure; cpu?: Cpu | null; memory: Capacity | null; disk: Capacity | null; process_uptime_s: number };
   postgres: { state: string; bytes: Measure }; historian: { state: string; bytes: Measure };
-  broker: { state: string; ready: Measure; unacked: Measure; oldest_s: Measure; dead_letters: Measure };
+  broker: { state: string; measurement?: string; checked_at?: Stamp; age_s?: Measure; ready: Measure; unacked: Measure; oldest_s: Measure; dead_letters: Measure };
   collector: { processes: Record<string, { state: string; last_heartbeat: Stamp; report: Stamp }>;
     pending: Measure; ingest_per_minute: Measure };
-  connections: { items: Connection[]; truncated: boolean };
+  connections: { items: Connection[]; total?: number; truncated: boolean };
   freshness: FreshnessSample;
   replica_freshness?: FreshnessSample | null;
-  peers: Peer[]; alarm: { enabled: number; next_due: Stamp; state: string };
+  peers: Peer[]; peer_total?: number; alarm: { enabled: number; next_due: Stamp; state: string };
   storage: { postgres_groups: Record<string, Measure>; retention_days: Record<string, number> };
   integration: {
     local_open_sockets: number; window_minutes: number; channels: { channel: string; category: string; succeeded: number; failed: number;
@@ -70,13 +70,16 @@ function CapacityRow({ title, data }: { title: string; data: Capacity | null }) 
   return <div className="space-y-1">
     <p className="flex items-center justify-between gap-3 text-[13px]">
       <strong>{title}</strong><span className={warning ? 'font-semibold text-red-700' : ''}>
-        {label}{pct != null && ' · ' + value(pct, '%')}
+        {label}{pct != null && ' · ' + capacityPercent(pct)}
       </span>
     </p>
-    {pct != null && <div role="progressbar" aria-label={title + ' in use'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="h-1.5 overflow-hidden rounded-full bg-fx-bg-soft"><div className={warning ? 'h-full bg-amber-500' : 'h-full bg-emerald-500'} style={{ width: Math.min(100, pct) + '%' }} /></div>}
+    {pct != null && <div role="progressbar" aria-label={title + ' in use'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, pct)} aria-valuetext={capacityPercent(pct)} className="h-1.5 overflow-hidden rounded-full bg-fx-bg-soft"><div className={warning ? 'h-full bg-amber-500' : 'h-full bg-emerald-500'} style={{ width: Math.min(100, pct) + '%' }} /></div>}
     <p className="text-xs text-fx-muted">{bytes(data?.used)} used
       {limit != null && ' · ' + bytes(limit) + ' capacity'}
-      {data?.free != null && ' · ' + bytes(data.free) + ' free'}</p>
+      {data?.free != null && ' · ' + bytes(data.free) + ' free (' + data.free.toLocaleString() + ' bytes)'}</p>
+    {data?.free != null && <p className="text-xs text-fx-muted">
+      Used ÷ capacity · warning ≥80% · critical ≥95%. Reserved disk space can reduce available bytes.
+    </p>}
   </div>;
 }
 
@@ -94,7 +97,7 @@ function CpuRow({ cpu, legacyPercent }: { cpu?: Cpu | null; legacyPercent: Measu
   </div>;
 }
 
-function Diagnostics({ minutes }: { minutes: number }) {
+function Diagnostics({ minutes, health }: { minutes: number; health: Health }) {
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -116,6 +119,10 @@ function Diagnostics({ minutes }: { minutes: number }) {
     {!ready && <Button icon={<Download size={14} aria-hidden="true" />} variant="outline" onClick={() => setReady(true)}>Review diagnostic export</Button>}
     {ready && <div className="space-y-3 text-[13px]">
       <p>Installation identity, resource usage, service states, storage sizes, queue counts and integration totals for the last {minutes} minutes.</p>
+      <p>Current sample · {health.connections.items.length} of {value(health.connections.total ?? null)} local connections,
+        {' '}{health.peers.length} of {value(health.peer_total ?? null)} linked peers,
+        {' '}{Math.min(200, health.integration.outputs.length)} of {health.integration.outputs.length} outputs.
+        The file records actual counts at download time and flags partial lists.</p>
       <p>Excludes raw values, connection addresses, credentials, logs and user notes. Downloads are audited.</p>
       <div className="flex gap-2">
         <Button disabled={busy} onClick={() => void download()}>{busy ? 'Preparing…' : 'Download JSON'}</Button>
@@ -166,9 +173,13 @@ function HealthContent() {
       </Card>
       <Card title="Services">
         <Facts rows={[['PostgreSQL', health.postgres.state], ['TDengine', health.historian.state],
-          ['RabbitMQ', health.broker.state], ['Ready messages', value(health.broker.ready)],
+          ['RabbitMQ', health.broker.state + ' · ' + brokerMeasurement(health.broker.measurement)],
+          ['Broker probe · AMQP / Management', health.broker.checked_at
+            ? formatTimestamp(health.broker.checked_at) + ' · ' + value(health.broker.age_s, ' s old')
+            : brokerMeasurement(health.broker.measurement)],
+          ['Ready messages', value(health.broker.ready)],
           ['Unacknowledged', value(health.broker.unacked)], ['Dead letters', value(health.broker.dead_letters)],
-          ['Oldest queued', value(health.broker.oldest_s, ' s')], ['Collector backlog', value(health.collector.pending)],
+          ['Oldest queued', health.broker.ready === 0 ? 'No queued messages' : value(health.broker.oldest_s, ' s')], ['Collector backlog', value(health.collector.pending)],
           ['Ingest per minute', value(health.collector.ingest_per_minute)], ['Enabled alarm rules', health.alarm.enabled], ['Alarm evaluator', health.alarm.state],
           ['Next evaluation due', formatTimestamp(health.alarm.next_due)]]} />
         {Object.entries(health.collector.processes).map(([role, item]) =>
@@ -189,7 +200,7 @@ function HealthContent() {
         </Card>
       )}
       <Card title="Connections">
-        {health.connections.truncated && <p role="status">Showing the first 200 connections.</p>}
+        {health.connections.truncated && <p role="status">Showing {health.connections.items.length} of {value(health.connections.total ?? null)} connections.</p>}
         {!health.connections.items.length && <p>No local connections.</p>}
         {!!health.connections.items.length && <DataTable label="Local connections" minWidth={520} rows={health.connections.items} rowKey={row => row.id} columns={[
           { key: 'connection', label: 'Connection', render: row => <><strong>{row.protocol}</strong><p className="max-w-60 break-all text-xs text-fx-muted">{row.id}</p></> },
@@ -200,6 +211,8 @@ function HealthContent() {
         ]} />}
       </Card>
       <Card title="Peer synchronization" subtitle="Heartbeat, live replication and history have independent timestamps.">
+        {health.peer_total != null && health.peer_total > health.peers.length &&
+          <p role="status">Showing {health.peers.length} of {health.peer_total} linked peers.</p>}
         {!health.peers.length && <p>No linked peers.</p>}
         {health.peers.map(peer => <div key={peer.origin_id} className="space-y-2 border-b py-2 text-[13px]">
           <p className="break-words"><strong>{peer.state}</strong> · <span className="font-mono text-xs [overflow-wrap:anywhere]">{peer.origin_id}</span></p>
@@ -228,7 +241,7 @@ function HealthContent() {
           {item.oldest_pending_at && ' · Oldest queued ' + formatTimestamp(item.oldest_pending_at)}
         </p>)}
       </Card>
-      <Diagnostics minutes={minutes} />
+      <Diagnostics minutes={minutes} health={health} />
     </>}
   </FeaturePage>;
 }

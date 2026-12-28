@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import historian_catalog as HC
+from factorix.modules.historian_export import DownloadFile
 from factorix.modules import historian_recorded as HR
 from factorix.modules import historian_service as HS
 from factorix.modules import historian_views as HV
@@ -19,6 +22,20 @@ from factorix.platform.errors import AppError
 from factorix.platform.http import correlation_id
 
 from factorix.transport.http.routers.storage.context import StorageRouterContext
+
+
+class _ExportResponse(StreamingResponse):
+    """Always release the private workspace, including disconnects before the first block."""
+
+    def __init__(self, artifact: DownloadFile, headers: dict[str, str]) -> None:
+        self.artifact = artifact
+        super().__init__(artifact.blocks(), headers={**headers, "Content-Length": str(artifact.size)})
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.artifact.close()
 
 
 def _parse_signals_param(
@@ -45,10 +62,52 @@ def _parse_signals_param(
 def _json_response(payload: Any) -> Response:
     """Large read payloads (Historian series) are serialized once with ``json.dumps``; FastAPI's
     generic response-model encoding walks every point again (D1)."""
-    return Response(
-        content=json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str, allow_nan=False),
-        media_type="application/json",
-    )
+    content = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str, allow_nan=False).encode("utf-8")
+    if len(content) > HS.MAX_CHART_BYTES:
+        raise AppError(422, "HISTORY_TOO_LARGE",
+                       "Chart exceeds 32 MiB. Select fewer series, reduce max_points or use a shorter window.")
+    return Response(content=content, media_type="application/json")
+
+
+async def _while_connected(
+    request: Request, operation: Callable[[Callable[[], None]], Coroutine[Any, Any, dict[str, Any]]],
+) -> dict[str, Any]:
+    """Run one export in this request transaction and join it before the session dependency exits."""
+    def cancelled() -> AppError:
+        return AppError(499, "EXPORT_CANCELLED", "The client disconnected. Run the export again.", retryable=True)
+
+    if await request.is_disconnected():
+        raise cancelled()
+
+    async def wait_for_disconnect() -> None:
+        # The create body is already parsed. Retry has no payload. A single receiver owns
+        # the ASGI channel. A zero-time probe alone can miss HTTP middleware hops.
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    disconnected = asyncio.create_task(wait_for_disconnect())
+
+    def checkpoint() -> None:
+        if disconnected.done():
+            disconnected.result()
+            raise cancelled()
+
+    async def run() -> dict[str, Any]:
+        checkpoint()
+        return await operation(checkpoint)
+
+    worker = asyncio.create_task(run())
+    try:
+        await asyncio.wait((disconnected, worker), return_when=asyncio.FIRST_COMPLETED)
+        # Yield once to the ASGI receiver for a simultaneous disconnect, with no timer.
+        # After this final checkpoint the session dependency owns the commit.
+        await asyncio.sleep(0)
+        checkpoint()
+        return worker.result()
+    finally:
+        disconnected.cancel()
+        worker.cancel()
+        await asyncio.gather(disconnected, worker, return_exceptions=True)
 
 
 def register(router: APIRouter, ctx: StorageRouterContext) -> None:
@@ -279,13 +338,9 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
-        return await HS.create_export_job(
-            session,
-            tenant_id,
-            actor,
-            body,
-            correlation_id=correlation_id(request),
-        )
+        return await _while_connected(request, lambda checkpoint: HS.create_export_job(
+            session, tenant_id, actor, body, correlation_id=correlation_id(request), checkpoint=checkpoint,
+        ))
 
     @router.get("/api/v1/historian/exports", tags=["historian"])
     async def list_exports(
@@ -330,13 +385,10 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
-        return await HS.retry_export_job(
-            session,
-            tenant_id,
-            actor,
-            parse_uuid(export_id),
-            correlation_id=correlation_id(request),
-        )
+        job_id = parse_uuid(export_id)
+        return await _while_connected(request, lambda checkpoint: HS.retry_export_job(
+            session, tenant_id, actor, job_id, correlation_id=correlation_id(request), checkpoint=checkpoint,
+        ))
 
     @router.get("/api/v1/historian/exports/{export_id}/download", tags=["historian"])
     async def download_export(
@@ -349,17 +401,17 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             session,
             tenant_id,
             parse_uuid(export_id),
+            stream_large=True,
         )
         import re as _re
 
         safe_name = _re.sub(r"[^A-Za-z0-9._-]+", "_", file_name)[:120] or "historian-export.csv"
         media = "application/json" if safe_name.lower().endswith(".json") else "text/csv"
-        return Response(
-            content=csv_text.encode("utf-8"),
-            media_type=media,
-            headers={
-                "Content-Disposition": f'attachment; filename="{safe_name}"',
-                "Content-Type": f"{media}; charset=utf-8",
-                "Cache-Control": "no-store",
-            },
-        )
+        headers = {
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Content-Type": f"{media}; charset=utf-8",
+            "Cache-Control": "no-store",
+        }
+        if isinstance(csv_text, DownloadFile):
+            return _ExportResponse(csv_text, headers)
+        return Response(content=csv_text.encode("utf-8"), media_type=media, headers=headers)

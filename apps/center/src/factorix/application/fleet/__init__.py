@@ -8,7 +8,6 @@ from factorix.application.fleet.endpoint_policy import (
     set_test_requester,
     validate_peer_https_url,
 )
-from factorix.application.fleet.machine_auth import require_machine_peer
 from factorix.application.fleet.service import (
     confirm_credential_rotation,
     connect_to_center,
@@ -60,7 +59,6 @@ __all__ = [
     "parse_host_port",
     "patch_fleet_edge",
     "probe_edge",
-    "require_machine_peer",
     "resolve_and_check_target",
     "revoke_fleet_edge",
     "revoke_pairing_code",

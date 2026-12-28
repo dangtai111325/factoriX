@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4, uuid5
@@ -36,8 +37,21 @@ class CaptureGapUnpersistedError(RuntimeError):
     """No committed gap is available to account for the capture failure."""
 
 
+@dataclass(slots=True)
+class CaptureDecision:
+    """In-memory evidence pinned to one attempt, never reconstructed under a later policy."""
+    installation_id: UUID | None = None
+    peer_trust_id: UUID | None = None
+    authorized: list[dict[str, Any]] | None = None  # None = decision failed, [] = no replication required.
+
+
 class OutboxCapturePermanentError(RuntimeError):
     """Outbox capture failed inside the local metadata transaction."""
+
+    def __init__(self, message: str, decision: CaptureDecision) -> None:
+        super().__init__(message)
+        self.decision = decision
+
 
 LIVE_STREAMS = frozenset({"latest_signal", "latest_model"})
 HISTORY_STREAMS = frozenset({"signal_operational", "signal_recorded", "model_snapshot", "model_recorded"})
@@ -831,24 +845,58 @@ async def abort_capture_intents_in_pool(
 
 
 async def record_capture_failed_gaps_in_pool(
-    pool: Any, *, tenant_id: UUID, records: list[dict[str, Any]], batch_id: UUID | None = None,
+    pool: Any, *, tenant_id: UUID, decision: CaptureDecision, batch_id: UUID | None = None,
     owner_id: str | None = None, owned_keys: list[tuple[str, str]] | None = None,
 ) -> int:
+    """After rollback, account only for authorized records without a durable outbox entry."""
+    if decision.authorized is None:
+        # Never acknowledge an unclassified batch or label it as measured loss.
+        raise CaptureGapUnpersistedError("Capture eligibility could not be established")
+    if not decision.authorized and not owned_keys:
+        return 0
     try:
         async with pool.acquire() as conn, conn.transaction():
-            await conn.execute("SET LOCAL synchronous_commit = on")
-            installation_id = await conn.fetchval("SELECT installation_id FROM installation_profile WHERE singleton_id = 1")
-            if installation_id is None or not records:
-                raise CaptureGapUnpersistedError("Capture gap requires an installation and affected records")
-            count = await _insert_gap_groups_in_conn(conn, tenant_id, installation_id, records, "CAPTURE_FAILED")
+            await _lock_capture_conn(conn)
+            missing = {(r["stream_kind"], r["event_key"]): r for r in decision.authorized}
+            count = 0
+            if missing:
+                installation_id = await conn.fetchval(
+                    "SELECT installation_id FROM installation_profile WHERE singleton_id = 1"
+                )
+                if (installation_id is None or installation_id != decision.installation_id
+                        or decision.peer_trust_id is None):
+                    raise CaptureGapUnpersistedError("Capture installation changed before recovery")
+                # Duplicates and a concurrent retry can already have durable evidence.
+                # PREPARED still requires promotion, which rolled back with the batch.
+                kinds, events = zip(*missing)
+                existing = await conn.fetch(
+                    """SELECT o.stream_kind, o.event_key FROM replication_outbox o
+                        JOIN unnest($3::text[], $4::text[]) AS k(kind, event_key)
+                          ON o.stream_kind=k.kind AND o.event_key=k.event_key
+                        WHERE o.tenant_id=$1 AND o.peer_trust_id=$2 AND o.state <> 'PREPARED'""",
+                    tenant_id, decision.peer_trust_id, list(kinds), list(events),
+                )
+                for row in existing:
+                    missing.pop((row["stream_kind"], row["event_key"]), None)
+                if missing:
+                    count = await _insert_gap_groups_in_conn(
+                        conn, tenant_id, installation_id, list(missing.values()), "CAPTURE_FAILED",
+                    )
             if owned_keys:
-                kinds, events = zip(*owned_keys)
-                await conn.execute("""UPDATE replication_capture_intents AS i
-                    SET state = 'GAPPED', updated_at = now()
-                    FROM unnest($4::text[], $5::text[]) AS k(kind, event_key)
-                    WHERE i.tenant_id = $1 AND i.batch_id = $2 AND i.owner_id = $3 AND i.state = 'PENDING'
-                      AND (i.stream_kind, i.event_key) = (k.kind, k.event_key)""",
-                    tenant_id, batch_id, owner_id, list(kinds), list(events))
+                affected = [key for key in owned_keys if key in missing]
+                if affected:
+                    kinds, events = zip(*affected)
+                    await conn.execute("""UPDATE replication_capture_intents AS i
+                        SET state = 'GAPPED', updated_at = now()
+                        FROM unnest($4::text[], $5::text[]) AS k(kind, event_key)
+                        WHERE i.tenant_id = $1 AND i.batch_id = $2 AND i.owner_id = $3 AND i.state = 'PENDING'
+                          AND (i.stream_kind, i.event_key) = (k.kind, k.event_key)""",
+                        tenant_id, batch_id, owner_id, list(kinds), list(events))
+                # Match the normal commit for owned intents excluded by policy or already delivered.
+                await clear_capture_intents_in_conn(
+                    conn, tenant_id=tenant_id, batch_id=batch_id, owner_id=owner_id,
+                    owned_keys=[key for key in owned_keys if key not in missing],
+                )
             return count
     except CaptureGapUnpersistedError:
         raise
@@ -1004,17 +1052,21 @@ async def capture_ingestion_batch_in_conn(
     calc_records: list[dict[str, Any]] | None = None,
     managed_writes: list[Any] | None = None,
     signal_resource_map: dict[str, str] | None = None,
+    decision: CaptureDecision | None = None,
 ) -> dict[str, int]:
     """Capture successful ingestion outputs in the caller's PostgreSQL transaction."""
+    decision = decision if decision is not None else CaptureDecision()
     zero = {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
     profile = await conn.fetchrow("SELECT installation_id, role FROM installation_profile WHERE singleton_id = 1")
     if profile is None or str(profile["role"]).upper() != "EDGE":
+        decision.authorized = []
         return zero
     records = _build_ingestion_capture_records(
         latest_rows, td_records, calc_records=calc_records, managed_writes=managed_writes,
         signal_resource_map=signal_resource_map,
     )
     if not records:
+        decision.authorized = []
         return zero
     await _lock_capture_conn(conn)
     trust = await conn.fetchrow(
@@ -1026,9 +1078,13 @@ async def capture_ingestion_batch_in_conn(
            LIMIT 1 FOR UPDATE""", tenant_id,
     )
     if trust is None:
+        decision.authorized = []
         return zero
+    decision.installation_id = profile["installation_id"]
+    decision.peer_trust_id = trust["id"]
     records = _records_for_live_transport(records, trust)
     if not records:
+        decision.authorized = []
         return zero
     installation_id = profile["installation_id"]
     export_scope = trust["export_scope_json"] or {"mode": "ALL"}
@@ -1046,6 +1102,7 @@ async def capture_ingestion_batch_in_conn(
         candidates = _history_candidates(policy or {}, records)
         skipped = len(records) - len(candidates)
         if not candidates:
+            decision.authorized = []
             return {**zero, "skipped_policy": skipped}
         records = candidates
     parents = {
@@ -1080,6 +1137,7 @@ async def capture_ingestion_batch_in_conn(
             skipped += 1
             continue
         authorized.append(record)
+    decision.authorized = authorized
     if not authorized:
         return {**zero, "skipped_policy": skipped}
 

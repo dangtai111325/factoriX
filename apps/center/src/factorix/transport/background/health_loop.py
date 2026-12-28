@@ -222,15 +222,17 @@ async def _reap_commissioning(session: AsyncSession) -> None:
     stale_jobs = await fetch_all(
         session,
         """
-        SELECT id, tenant_id, connection_id, status
+        SELECT id, tenant_id, connection_id, status, samples_json->'meta'->>'timeout_seconds' AS timeout_seconds
         FROM commissioning_jobs
-        WHERE status IN ('PENDING', 'RUNNING') AND started_at < :cutoff
+        WHERE status IN ('PENDING', 'RUNNING')
+          AND COALESCE(CAST(samples_json->'meta'->>'deadline_at' AS timestamptz),
+                       started_at + interval '30 seconds') <= :now
         FOR UPDATE SKIP LOCKED
         """,
-        {"cutoff": now - timedelta(seconds=COMMISSION_TIMEOUT_S)},
+        {"now": now},
     )
     for job in stale_jobs:
-        error_code, diagnostic = commissioning_timeout(job["status"], COMMISSION_TIMEOUT_S)
+        error_code, diagnostic = commissioning_timeout(job["status"], int(job.get("timeout_seconds") or COMMISSION_TIMEOUT_S))
         await execute(
             session,
             """

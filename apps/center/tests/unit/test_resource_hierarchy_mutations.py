@@ -63,11 +63,11 @@ def test_sensitive_keys_never_inherit_but_can_be_local() -> None:
 
 
 def test_enum_and_date_validation() -> None:
-    assert normalize_attribute_options("enum", ["grinding", " grinding ", "milling"]) == ["grinding", "milling"]
+    assert normalize_attribute_options("enum", ["manual", " manual ", "automatic"]) == ["manual", "automatic"]
     with pytest.raises(ResourceInvariantError):
-        normalize_attribute_record("mode", "enum", value="grinding", options=[])
+        normalize_attribute_record("mode", "enum", value="manual", options=[])
     with pytest.raises(ResourceInvariantError):
-        normalize_attribute_record("mode", "enum", value="other", options=["grinding"])
+        normalize_attribute_record("mode", "enum", value="other", options=["manual"])
     assert validate_attribute_value("date", "2026-02-28") == "2026-02-28"
     with pytest.raises(ResourceInvariantError):
         validate_attribute_value("date", "2026-02-30")
@@ -79,14 +79,14 @@ def test_resolve_effective_attributes_along_primary_parent_chain() -> None:
         "name": "Enterprise",
         "properties_json": {
             "_attributes": {
-                "company": {"type": "text", "inherit": True, "value": "Cement Operations"},
+                "company": {"type": "text", "inherit": True, "value": "Example Operations"},
                 "plc_address": {"type": "text", "inherit": False, "value": "10.0.0.5"},
             }
         },
     }
     factory = {
         "id": str(uuid4()),
-        "name": "Factory 01",
+        "name": "Plant Alpha",
         "properties_json": {
             "_attributes": {
                 "timezone": {"type": "text", "inherit": True, "value": "Asia/Ho_Chi_Minh"},
@@ -115,12 +115,12 @@ def test_resolve_effective_attributes_along_primary_parent_chain() -> None:
     }
 
     effective = {item["key"]: item for item in resolve_effective_attributes([machine, line, factory, enterprise])}
-    assert effective["company"]["value"] == "Cement Operations"
+    assert effective["company"]["value"] == "Example Operations"
     assert effective["company"]["inherited"] is True
     assert effective["company"]["source_resource_name"] == "Enterprise"
     assert effective["timezone"]["value"] == "Asia/Ho_Chi_Minh"
     assert effective["timezone"]["inherited"] is True
-    assert effective["timezone"]["source_resource_name"] == "Factory 01"
+    assert effective["timezone"]["source_resource_name"] == "Plant Alpha"
 
     power = effective["rated_power_kw"]
     assert power["value"] == 250
@@ -160,7 +160,7 @@ def test_legacy_properties_are_typed_and_do_not_inherit() -> None:
     parent = {
         "id": str(uuid4()),
         "name": "Parent",
-        "properties_json": {"company": "Cement Operations", "rated_power_kw": 250, "enabled": True},
+        "properties_json": {"company": "Example Operations", "rated_power_kw": 250, "enabled": True},
     }
     child = {
         "id": str(uuid4()),
@@ -311,14 +311,14 @@ async def test_insert_area_converts_factory_site_in_place(monkeypatch, preview):
     tenant, actor, parent_id, factory_id, operational_site, plant_type, area_type, area_id = (
         uuid4() for _ in range(8)
     )
-    parent = {"id": parent_id, "type_key": "enterprise", "name": "Cement", "code": "Cement",
-              "path_code": "Cement", "version": 1}
+    parent = {"id": parent_id, "type_key": "enterprise", "name": "Enterprise", "code": "Enterprise",
+              "path_code": "Enterprise", "version": 1}
     factory = {"id": factory_id, "type_key": "site", "parent_id": parent_id,
-               "site_id": operational_site, "name": "Factory 01", "code": "F01",
-               "path_code": "Cement/F01", "version": 2}
+               "site_id": operational_site, "name": "Plant Alpha", "code": "PLANT-A",
+               "path_code": "Enterprise/PLANT-A", "version": 2}
     area = {"id": area_id, "type_key": "area", "parent_id": parent_id,
             "site_id": operational_site, "name": "Area", "code": "A",
-            "path_code": "Cement/A", "version": 1}
+            "path_code": "Enterprise/A", "version": 1}
     rows = {parent_id: parent, factory_id: factory, area_id: area}
     monkeypatch.setattr(resources, "_resource", AsyncMock(side_effect=lambda *args: rows[args[-1]]))
     monkeypatch.setattr(resources, "_assert_not_mirrored", AsyncMock())
@@ -354,7 +354,7 @@ async def test_insert_area_converts_factory_site_in_place(monkeypatch, preview):
     moved = result["moved"][0]
     assert moved["id"] == str(factory_id)
     assert moved["old_type_key"] == "site" and moved["type_key"] == "plant"
-    assert moved["new_path_code"] == "Cement/A/F01"
+    assert moved["new_path_code"] == "Enterprise/A/PLANT-A"
     assert result["new_resource"]["site_id"] == str(operational_site)
     if preview:
         create.assert_not_awaited()

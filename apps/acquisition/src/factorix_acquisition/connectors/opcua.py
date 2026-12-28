@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from asyncua import Client, ua
+from asyncua.crypto.security_policies import SecurityPolicyBasic256Sha256
+from factorix_core import opcua_profile as opc
 from asyncua.client.ua_client import UaClientState
 
 from factorix.domain.modbus_decode import shortest_float32
@@ -39,26 +41,40 @@ _SECURITY_STATUS = {
     "BadSecurityChecksFailed",
     "BadCertificateInvalid",
     "BadCertificateUntrusted",
+    "BadCertificateTimeInvalid",
+    "BadCertificateUriInvalid",
+    "BadCertificateHostNameInvalid",
+    "BadCertificateUseNotAllowed",
+    "BadCertificateRevoked",
     "BadSecurityModeRejected",
 }
 
 
-def check_security(security_mode: Any, security_policy: Any) -> None:
-    """Allow only the security profiles implemented by this runtime. No silent downgrade."""
-    mode = str(security_mode or "").strip()
-    policy = str(security_policy or "").strip()
-    policy_is_none = policy in {"", "None"} or policy.endswith("#None")
-    if mode == "None" or (policy_is_none and mode in {"", "None"}):
-        return
-    if policy_is_none and mode:
-        raise ConnectorError(
-            "SECURITY",
-            f"OPC UA security mode {mode} needs a security policy, but the policy is None. Set the mode to None or choose a policy.",
-        )
-    raise ConnectorError(
-        "SECURITY",
-        f"OPC UA security {mode or 'Sign'}/{policy} needs a client certificate, which this collector does not support. "
-        "Use an endpoint with security None.",
+def from_config(
+    config: dict[str, Any], allowlist: list[AllowedEndpoint], secret: str | None
+) -> OpcUaConnector:
+    """The probe, browse and runtime must use exactly the same credential interpretation."""
+    try:
+        endpoint = str(config["endpoint"])
+        opc.host(endpoint)
+        secure = opc.secure_profile(config.get("security_mode"), config.get("security_policy"))
+        identity = None
+        if secure:
+            if config.get("username") or config.get("allow_insecure") or not config.get("anonymous", True):
+                raise opc.ProfileError("The encrypted OPC UA profile requires an anonymous user.")
+            identity = opc.load_identity(endpoint, secret)
+            if identity.public() != config.get("certificate"):
+                raise opc.ProfileError("The OPC UA credential does not match the configured certificate pins.")
+        elif (secret or "").startswith(opc.PREFIX) or config.get("certificate"):
+            raise opc.ProfileError("A protected OPC UA connection cannot be downgraded.")
+    except opc.ProfileError as exc:
+        raise ConnectorError("SECURITY", str(exc)) from None
+    username = str(config.get("username") or "") or None
+    return OpcUaConnector(
+        endpoint, allowlist, timeout_s=max(int(config.get("timeout_ms") or 4000), 200) / 1000,
+        security_mode=config.get("security_mode"), security_policy=config.get("security_policy"),
+        username=username, password=secret if username and not config.get("anonymous") else None,
+        identity=identity,
     )
 
 
@@ -101,9 +117,16 @@ class OpcUaConnector:
         username: str | None = None,
         password: str | None = None,
         watchdog_s: float | None = None,
+        identity: opc.Identity | None = None,
     ) -> None:
         assert_url(endpoint, allowlist)
-        check_security(security_mode, security_policy)
+        try:
+            secure = opc.secure_profile(security_mode, security_policy)
+        except opc.ProfileError as exc:
+            raise ConnectorError("SECURITY", str(exc)) from None
+        if secure != (identity is not None) or (secure and (username or password)):
+            raise ConnectorError("SECURITY", "The OPC UA profile and credential type do not match.")
+        self._identity = identity
         self.endpoint = endpoint
         self.timeout_s = timeout_s
         self.username = username or None
@@ -117,7 +140,8 @@ class OpcUaConnector:
 
     @property
     def connected(self) -> bool:
-        return self.client is not None and not self._lost and self.client.uaclient.state is UaClientState.CONNECTED
+        valid = self._identity is None or datetime.now(timezone.utc) < self._identity.expires
+        return valid and self.client is not None and not self._lost and self.client.uaclient.state is UaClientState.CONNECTED
 
     async def connect(self) -> None:
         client = Client(url=self.endpoint, timeout=self.timeout_s, watchdog_intervall=self.watchdog_s)
@@ -131,6 +155,25 @@ class OpcUaConnector:
             self._lost = True
 
         client.connection_lost_callback = _lost
+        identity = self._identity
+        if identity is not None:
+            if datetime.now(timezone.utc) >= identity.expires:
+                raise ConnectorError("SECURITY", "An OPC UA application certificate has expired.")
+            client.application_uri = identity.client_uri
+
+            async def verify_server(_certificate: Any, app: Any) -> None:
+                # asyncua verifies the peer against the pinned DER before invoking this callback.
+                if app.ApplicationUri != identity.server_uri:
+                    raise ConnectorError("SECURITY", "The OPC UA server application URI does not match the certificate.")
+
+            client.certificate_validator = verify_server
+            try:
+                await client.set_security(
+                    SecurityPolicyBasic256Sha256, identity.client, identity.key,
+                    server_certificate=identity.server, mode=ua.MessageSecurityMode.SignAndEncrypt,
+                )
+            except Exception:
+                raise ConnectorError("SECURITY", "The OPC UA certificate or key could not be loaded.") from None
         try:
             await bounded(client.connect(), timeout=self.timeout_s * CONNECT_FACTOR)
         except asyncio.CancelledError:
@@ -138,6 +181,8 @@ class OpcUaConnector:
             raise
         except Exception as exc:  # noqa: BLE001 - asyncua raises many types; translated below
             await _quiet_disconnect(client)
+            if identity and isinstance(exc, ua.UaError) and "certificate mismatch" in str(exc).lower():
+                raise ConnectorError("SECURITY", "The OPC UA server certificate is not trusted.") from None
             raise translate(exc, self.endpoint) from exc
         self.client = client
         self._lost = False
@@ -211,11 +256,25 @@ class OpcUaConnector:
         """Create one subscription for ``node_ids``. ``on_change(node_id, row)`` runs in the loop."""
         client = await self.ensure_connected()
         handler = _ChangeHandler(on_change, self)
+        # The library's default keepalive is tied to the session lifetime.
+        # Request a Publish response on quiet cycles too, so the consumer can
+        # distinguish a stable node from a stalled subscription.
+        params = ua.CreateSubscriptionParameters()
+        params.RequestedPublishingInterval = max(50, int(period_ms))
+        params.RequestedLifetimeCount = 10000
+        params.RequestedMaxKeepAliveCount = 1
+        params.MaxNotificationsPerPublish = 10000
+        params.PublishingEnabled = True
+        subscription = None
         try:
-            subscription = await client.create_subscription(max(50, int(period_ms)), handler)
+            subscription = await client.create_subscription(params, handler)
             nodes = [client.get_node(ua.NodeId.from_string(node_id)) for node_id in node_ids]
             results = await subscription.subscribe_data_change(nodes, queuesize=1)
+        except asyncio.CancelledError:
+            await self.unsubscribe(subscription)
+            raise
         except Exception as exc:  # noqa: BLE001 - asyncua raises many types; translated below
+            await self.unsubscribe(subscription)
             raise translate(exc, self.endpoint) from exc
         failed = [node_ids[i] for i, handle in enumerate(results) if isinstance(handle, ua.StatusCode)]
         if failed:

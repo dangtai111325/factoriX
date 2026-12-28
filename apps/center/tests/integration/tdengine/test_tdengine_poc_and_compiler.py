@@ -103,10 +103,11 @@ async def test_tdengine_health_probe_and_typed_round_trip() -> None:
             assert health.server_version is not None and health.server_version.startswith("3.")
             assert health.edition == "community"
             assert health.dnode_status == "ready"
-            assert health.disk_used_bytes is not None and health.disk_used_bytes >= 0
-
+            # A fresh server can have no disk counters until its first user database exists.
             created_db = await td.ensure_operational_schema(tenant_id, keep_days=30, cache_mb=16)
             assert created_db == db
+            usage = (await td.health_probe()).disk_used_bytes
+            assert usage is not None and usage >= 0
 
             json_payload = {"temp": 42.5, "unit": "\\u00b0C", "nested": {"ok": True}}
             records = [
@@ -169,7 +170,7 @@ async def test_tdengine_health_probe_and_typed_round_trip() -> None:
                     "resource_id": res_id,
                     "connection_id": conn_id,
                     "value_type": "string",
-                    "value": "Nhiệt độ lò nung °C — 'quoted'",
+                    "value": "Nhiệt độ thiết bị °C — 'quoted'",
                     "unit": None,
                     "raw_quality": "UNCERTAIN",
                     "reason_code": "RAW_SOURCE_UNCERTAIN",
@@ -218,7 +219,7 @@ async def test_tdengine_health_probe_and_typed_round_trip() -> None:
             assert rb is not None and rb["val"] is True
 
             rs = await td.query_last_row(db, op_subtable_name(sig_s, "string"))
-            assert rs is not None and rs["val"] == "Nhiệt độ lò nung °C — 'quoted'"
+            assert rs is not None and rs["val"] == "Nhiệt độ thiết bị °C — 'quoted'"
 
             rj = await td.query_last_row(db, op_subtable_name(sig_j, "json"))
             assert rj is not None

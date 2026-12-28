@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import history_repository as HR
 from factorix.modules.common import as_uuid, fetch_all
+from factorix.modules.history_budget import AGGREGATES, MAX_ROWS, bounded_aggregate, validate_aggregate
 from factorix.platform.errors import AppError
 
 __all__ = [
@@ -38,7 +39,6 @@ __all__ = [
     "pg_fallback_enabled",
 ]
 
-AGGREGATES = {"min", "max", "avg", "count", "sum"}
 HISTORY_MAX_WINDOW = timedelta(days=31)
 HISTORY_MAX_LIMIT = 2000
 Order = Literal["oldest", "newest"]
@@ -99,6 +99,27 @@ def _no_rows(mode: str) -> dict[str, Any]:
     }
 
 
+def _aggregate_result(
+    rows: list[dict[str, Any]], signal_ids: list[UUID], start: datetime, end: datetime, bucket_ms: int, fn: str,
+) -> dict[str, Any]:
+    """Preserve GOOD_ONLY values and omitted buckets. Totals also include entirely excluded intervals."""
+    totals = {"observed_count": 0, "good_quality_count": 0, "used_count": 0, "excluded_count": 0}
+    buckets = []
+    for row in rows:
+        observed, used = row["observed_count"], row["sample_count"]
+        counts = {"observed_count": observed, "good_quality_count": row["good_quality_count"],
+                  "used_count": used, "excluded_count": observed - used}
+        for key, value in counts.items():
+            totals[key] += value
+        if used:
+            # sample_count and good_count both historically counted contributors.
+            buckets.append({**row, **counts, "good_count": used})
+    return bounded_aggregate({
+        "fn": fn, "bucket_ms": bucket_ms, "buckets": buckets, "empty_buckets": "omitted",
+        "quality_policy": "GOOD_ONLY", "sample_counts": totals,
+    }, signal_ids, start, end, bucket_ms)
+
+
 class HistoryQueryService:
     """One read path per history question; ``pg_fallback=None`` follows ``pg_fallback_enabled()``."""
 
@@ -119,7 +140,7 @@ class HistoryQueryService:
         if q.end <= q.start:
             raise AppError(422, "RANGE", "Invalid time range.")
         if q.end - q.start > HISTORY_MAX_WINDOW:
-            raise AppError(422, "RANGE", "Query window is limited to 31 days. Narrow the range or use aggregation.")
+            raise AppError(422, "RANGE", "Split the range into windows of at most 31 days.")
         limit = min(max(q.limit, 1), HISTORY_MAX_LIMIT)
         clean_mode = str(q.mode or "operational").strip().lower()
         if clean_mode not in {"operational", "recorded", "reconstructed"}:
@@ -233,15 +254,7 @@ class HistoryQueryService:
         bucket_ms: int,
         fn: str,
     ) -> dict[str, Any]:
-        if fn not in AGGREGATES:
-            raise AppError(422, "AGGREGATE", "Unsupported aggregate function.")
-        if bucket_ms < 1000 or bucket_ms > 86_400_000:
-            raise AppError(422, "BUCKET", "Bucket must be between 1 second and 1 day.")
-        if len(signal_ids) > 20:
-            raise AppError(422, "LIMIT", "At most 20 signals per aggregation query.")
-        if end <= start:
-            raise AppError(422, "RANGE", "Invalid time range.")
-        empty = {"fn": fn, "bucket_ms": bucket_ms, "buckets": [], "empty_buckets": "omitted", "quality_policy": "GOOD_ONLY"}
+        validate_aggregate(signal_ids, start, end, bucket_ms, fn)
         provider = self.provider(session)
         if provider is not None:
             epoch = await active_epoch(session, tenant_id)
@@ -256,43 +269,36 @@ class HistoryQueryService:
                 active_epoch=epoch,
             )
             if td_buckets or epoch > 1 or not self.pg_fallback:
-                return {
-                    **empty,
-                    "buckets": [
-                        {
-                            "signal_id": b.signal_id,
-                            "bucket": b.bucket,
-                            "value": b.value,
-                            "good_count": b.good_count,
-                            "sample_count": b.sample_count,
-                        }
-                        for b in td_buckets
-                    ],
-                }
+                return _aggregate_result([
+                    {"signal_id": b.signal_id, "bucket": b.bucket, "value": b.value,
+                     "sample_count": b.sample_count, "observed_count": b.observed_count,
+                     "good_quality_count": b.good_quality_count} for b in td_buckets
+                ], signal_ids, start, end, bucket_ms, fn)
         if not self.pg_fallback:
-            return empty
+            return _aggregate_result([], signal_ids, start, end, bucket_ms, fn)
         sql_fn = {"min": "min", "max": "max", "avg": "avg", "sum": "sum", "count": "count"}[fn]
+        eligible = "FILTER (WHERE quality='GOOD' AND jsonb_typeof(value_json->'v')='number')"
         value_expr = "count(*)" if fn == "count" else f"{sql_fn}((value_json->>'v')::double precision)"
         rows = await fetch_all(
             session,
             f"""
             SELECT signal_id,
                    to_timestamp(floor(extract(epoch FROM event_time) * 1000 / :bucket) * :bucket / 1000.0) AS bucket,
-                   {value_expr} AS value,
-                   count(*) FILTER (WHERE quality = 'GOOD') AS good_count,
-                   count(*) AS sample_count
+                   {value_expr} {eligible} AS value,
+                   count(*) FILTER (WHERE quality = 'GOOD') AS good_quality_count,
+                   count(*) {eligible} AS sample_count,
+                   count(*) AS observed_count
             FROM observations
             WHERE tenant_id = :tenant_id AND signal_id = ANY(:ids)
               AND event_time >= :start AND event_time < :end
               AND value_type IN ('float64', 'int64')
-              AND quality = 'GOOD'
-              AND jsonb_typeof(value_json->'v') = 'number'
             GROUP BY signal_id, bucket
             ORDER BY signal_id, bucket
+            LIMIT {MAX_ROWS + 1}
             """,
             {"tenant_id": tenant_id, "ids": signal_ids, "start": start, "end": end, "bucket": bucket_ms},
         )
-        return {**empty, "buckets": rows}
+        return _aggregate_result(rows, signal_ids, start, end, bucket_ms, fn)
 
     # ------------------------------------------------------------------ value at an instant (Data Models)
 

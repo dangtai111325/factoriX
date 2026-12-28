@@ -254,9 +254,49 @@ def test_e05_rotate_http_one_time_response_and_admin_audit(admin_setup, monkeypa
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
     assert response.json()["webhook_secret"] == SECRET
+    summary = response.json()["output"]
+    assert summary["live_failed"] == summary["live_pending"] == 0
+    assert summary["last_live_success_at"] is None and summary["last_live_failure_at"] is None
     assert SECRET not in repr(response.json()["output"])
     rotate.assert_awaited_once_with(oid, 1)
     audit = admin_setup.audit.await_args.kwargs
     assert audit["event_type"] == "INTEGRATION_OUTPUT_SECRET_ROTATED" and audit["entity_id"] == oid
     assert audit["after"] == {"revision": 2, "state": "PAUSED"}
     assert SECRET not in repr(admin_setup.audit.await_args_list)
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    (transport.mqtt.CONNACK_REFUSED_NOT_AUTHORIZED, transport.Result("FAILED", "BROKER_REJECTED")),
+    (transport.mqtt.CONNACK_REFUSED_BAD_USERNAME_PASSWORD, transport.Result("FAILED", "BROKER_REJECTED")),
+    (transport.mqtt.CONNACK_REFUSED_IDENTIFIER_REJECTED, transport.Result("FAILED", "BROKER_REJECTED")),
+    (transport.mqtt.CONNACK_REFUSED_SERVER_UNAVAILABLE, transport.Result("RETRY", "BROKER_UNAVAILABLE")),
+])
+def test_mqtt_connack_reason_survives_loop_error(monkeypatch, code, expected):
+    class Refusing(Broker):
+        def connect(self, *args, **kwargs):
+            pass
+
+        def loop(self, timeout):
+            reason = transport.mqtt.convert_connack_rc_to_reason_code(code)
+            self.on_connect(self, None, None, reason, None)
+            return transport.mqtt.MQTT_ERR_CONN_REFUSED
+
+    received = []
+    monkeypatch.setattr(transport, "_PinnedMQTT", lambda *args: Refusing("fixture", received, False))
+    target = transport.parse_endpoint("mqtt", "mqtts://broker.example")
+    assert transport._mqtt(target, "192.0.2.1", "fixture", b"{}", uuid4(), {}) == expected
+    assert not received
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("Fri, 02 Jan 2026 00:02:00 GMT", 120), ("Friday, 02-Jan-26 00:02:00 GMT", 120),
+    ("Fri Jan  2 00:02:00 2026", 120), ("Fri, 02 Jan 2026 01:00:00 GMT", 300),
+    ("Thu, 01 Jan 2026 23:59:00 GMT", 0), (" 0012 ", 12), ("0", 0), ("9999999", 300),
+    ("not a date", None), ("3.5", None), ("-5", None), ("1" * 1000, None), (None, None),
+])
+def test_retry_after_supports_seconds_and_http_dates_with_existing_cap(monkeypatch, header, expected):
+    stamp = datetime(2026, 1, 2, tzinfo=UTC).timestamp() + 0.25
+    monkeypatch.setattr(transport, "time", SimpleNamespace(time=lambda: stamp))
+    for code in (408, 429, 503):
+        assert transport._http_status(code, header) == transport.Result("RETRY", "HTTP_RETRY", code, expected)
+    assert transport._http_status(403, header) == transport.Result("FAILED", "HTTP_REJECTED", 403)

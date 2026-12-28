@@ -6,8 +6,8 @@ import { legacyCatalogTarget, storageObjectPath } from '../src/lib/storageRoutes
 test('legacy catalog bookmarks resolve the same storage ID with exactly one encoding', () => {
   const query = { search: '?from=historian&tag=A%26B&tag=B%C3%ACnh', hash: '#ddl' };
   for (const [segment, id] of [
-    ['stable%3Acement_realtime.analog_samples', 'stable:cement_realtime.analog_samples'],
-    ['stable:cement_summary.mill_balance', 'stable:cement_summary.mill_balance'],
+    ['stable%3Aprocess_realtime.analog_samples', 'stable:process_realtime.analog_samples'],
+    ['stable:process_summary.unit_balance', 'stable:process_summary.unit_balance'],
     ['db%3Aplant%20one', 'db:plant one'],
     ['subtable%3Adb.%C4%91i%E1%BB%87n%231%3Fx', 'subtable:db.điện#1?x'],
     ['db%3Avery%2520literal', 'db:very%20literal'],

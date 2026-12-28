@@ -14,3 +14,10 @@ test('audit search preserves filters and opaque cursor without embedding empty v
   assert.equal(url.searchParams.get('cursor'), 'time|id');
   assert.equal(url.searchParams.has('actor_id'), false);
 });
+
+test('audit search preserves names, literals and opaque cursors separately', () => {
+  const url = new URL(auditPath({ q: '  A&B_70% ', severity: 'WARN' }, 'time|id'), 'https://local.invalid');
+  assert.equal(url.searchParams.get('q'), 'A&B_70%');
+  assert.equal(url.searchParams.get('cursor'), 'time|id');
+  assert.equal(url.searchParams.get('severity'), 'WARN');
+});

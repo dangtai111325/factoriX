@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { CommissionResult } from '../../lib/commissioning';
 import { formatTimestamp, formatCurrentSignalValue, timeAgo } from '../../lib/format';
 import { ConnectionStatusCell } from './connectionStatus';
+import { JobFields } from './JobFields';
 import { TestResultPanel } from './TestResultPanel';
 import { PROTOCOL_LABEL } from '../../lib/protocols';
 import { api, ApiError } from '../../api/client';
@@ -443,6 +444,11 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                   </button>
                 </div>
               )}
+              {!readOnly && jobs.length > 0 && (
+                <p className="text-[11px] text-slate-600">
+                  A field may remain configured after its binding ends. Binding counts describe configuration. Check Last read and signal quality to verify live acquisition.
+                </p>
+              )}
               {jobsLoading && jobs.length === 0 ? (
                 <div role="status" className="p-6 text-center border-2 border-dashed border-[#CBD5E1] rounded-xl text-xs text-[#64748B] flex items-center justify-center gap-2">
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -457,7 +463,6 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
               ) : (
                 jobs.map((job) => {
                   const jobBusy = jobPending[job.id];
-                  const fieldCount = Number(job.field_count || 0);
                   const modeLabel = job.mode === 'SUBSCRIBE' ? 'Subscription' : 'Polling';
                   const hasSqlSource = job.source_config_json?.kind === 'sql_query';
                   return (
@@ -477,10 +482,8 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                           {job.enabled ? 'Enabled' : 'Paused'}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#64748B]">
-                        {fieldCount} Field{fieldCount === 1 ? '' : 's'}
-                        {hasSqlSource ? ' · SQL Snapshot query configured' : ''}
-                      </div>
+                      <JobFields job={job} connectionId={connection.id} />
+                      {hasSqlSource && <p className="text-[11px] text-slate-600">SQL Snapshot query configured</p>}
                       {canConfigure && <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
                           type="button"

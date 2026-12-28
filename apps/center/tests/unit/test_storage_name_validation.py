@@ -127,7 +127,7 @@ async def test_validate_name_reports_the_step_one_errors(body: dict[str, Any], c
 
 async def test_validate_name_accepts_a_free_valid_name() -> None:
     async with await _client(_Session(), _FakeTd()) as client:
-        resp = await client.post("/api/v1/storage/td/validate-name", json={"kind": "subtable", "name": "cond_aa10_01",
+        resp = await client.post("/api/v1/storage/td/validate-name", json={"kind": "subtable", "name": "cond_unit_01",
                                                                              "database": DB, "stable": "st_x"})
     assert resp.json() == {"valid": True, "errors": [], "exists": False}
 

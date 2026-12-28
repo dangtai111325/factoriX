@@ -167,7 +167,7 @@ async def seed_5_protocols(
                 now,
             )
             await conn.execute(
-                "INSERT INTO sites (id, tenant_id, code, name, timezone, created_at) VALUES ($1, $2, 'SIM-S1', 'Sim Site 1', 'UTC', $3)",
+                "INSERT INTO sites (id, tenant_id, code, name, timezone, created_at) VALUES ($1, $2, 'SIM-S1', 'Test Lab', 'UTC', $3)",
                 site_id,
                 tenant_id,
                 now,

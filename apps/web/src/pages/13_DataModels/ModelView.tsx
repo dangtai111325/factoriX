@@ -18,7 +18,7 @@ import { errorsByUid, flatten, fromApi } from './spec';
 import type { FieldNode, FieldQualityRow, ModelDetail, ModelListItem, Snapshot } from './types';
 import { isContainer } from './types';
 import { RuleText } from './wizard/RuleEditor';
-import { Banner, CopyButton, JsonBlock, QualityChip, QualityDot, Skeleton, StateChip, sampleLabel, timeAgo, useNow } from './ui';
+import { Banner, CopyButton, countLabel, JsonBlock, QualityChip, QualityDot, Skeleton, StateChip, sampleLabel, timeAgo, useNow } from './ui';
 
 interface Props {
   modelId: string;
@@ -112,7 +112,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
   const parsed = useMemo(() => tryParse(body), [body]);
   // For strict models the evaluated body is authoritative. Field diagnostics
   // poll independently and may still describe the previous evaluation.
-  const evaluation = detail?.spec.strict ? strictHealth(parsed, serverNowMs()) : null;
+  const evaluation = detail?.spec.strict ? strictHealth(parsed, serverNowMs(), detail.spec.strict.factories.length) : null;
   const healthy = evaluation ? evaluation.valid : q.quality?.status === 'good';
   const issueMap = useMemo(() => (root ? errorsByUid(root, [...(detail?.issues || []), ...errors]) : new Map()), [root, detail, errors]);
   const rows = useMemo(() => (root ? flatten(root) : []), [root]);
@@ -270,7 +270,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                 ))}
               </div>
             ) : (
-              <JsonBlock text={body} pretty={pretty} ariaLabel="Live body" placeholder={running ? 'Waiting for the first sample…' : 'No body yet.'} />
+              <JsonBlock text={body} pretty={pretty} ariaLabel="Live body" placeholder={running ? 'Waiting for the first sample…' : 'No model output yet.'} />
             )}
           </div>
           {errors.length > 0 && (
@@ -307,7 +307,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                     {open ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
                     <span className="tabular-nums text-[12px] text-[#111B37]">{s.sampledAt ? new Date(s.sampledAt).toLocaleTimeString(undefined, { hour12: false }) : '—'}</span>
                     <span className="text-[12px] text-fx-muted">{timeAgo(s.sampledAt, now)}</span>
-                    {s.errorCount > 0 && <span className="ml-auto text-[12px] font-semibold text-red-700">{s.errorCount} error(s)</span>}
+                    {s.errorCount > 0 && <span className="ml-auto text-[12px] font-semibold text-red-700">{countLabel(s.errorCount, 'error')}</span>}
                     {!open && !s.errorCount && <span className="ml-auto font-mono text-[12px] text-fx-muted truncate max-w-[55%]">{formatJsonText(s.body, false).slice(0, 80)}</span>}
                   </button>
                   {open && (
@@ -382,7 +382,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                         <td className="px-2 py-1.5 text-[#657794]">{container ? n.type : f!.valueType}</td>
                         <td className="px-2 py-1.5 max-w-[420px]">
                           {container ? (
-                            <span className="text-fx-muted">{n.children.length} item(s)</span>
+                            <span className="text-fx-muted">{countLabel(n.children.length, 'item')}</span>
                           ) : f!.mode === 'mapping' ? (
                             <span
                               className={`font-mono text-[12px] ${f!.missing ? 'text-red-700' : 'text-[#1D4ED8]'}`}

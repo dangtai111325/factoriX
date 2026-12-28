@@ -11,9 +11,9 @@ test('KEEP collapses identical tiers only and keeps missing retention unknown', 
 });
 
 test('captions remove redundant equipment names without hiding different assets', () => {
-  assert.equal(assetCaption('RM-201', 'RM 201'), 'RM-201');
-  assert.equal(assetCaption('RM-201', 'Feed mill'), 'RM-201 · Feed mill');
-  assert.equal(assetCaption(undefined, 'Mill'), 'Mill');
+  assert.equal(assetCaption('UNIT-MAIN', 'UNIT MAIN'), 'UNIT-MAIN');
+  assert.equal(assetCaption('UNIT-MAIN', 'Main unit'), 'UNIT-MAIN · Main unit');
+  assert.equal(assetCaption(undefined, 'Unit'), 'Unit');
 });
 
 test('recording cadence preserves milliseconds exactly', () => {

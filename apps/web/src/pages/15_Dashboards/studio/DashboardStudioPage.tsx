@@ -68,7 +68,7 @@ import {
 } from '../../../features/dashboard/api';
 import { DashboardCanvas, type CanvasEditProps } from '../../../features/dashboard/components/DashboardCanvas';
 import { type CanvasModeEditProps } from '../../../features/dashboard/canvas/CoordinateCanvas';
-import { PopupTrendDialog } from '../../../features/dashboard/components/PopupTrendDialog';
+import { LazyTrendDialog } from '../../../features/dashboard/components/LazyTrendDialog';
 import { DataFreshnessIndicator, DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
 import { MissingBindingsBanner } from '../../../features/dashboard/components/MissingBindingsBanner';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../../features/dashboard/components/WidgetDialogs';
@@ -94,7 +94,7 @@ import {
 import { useSymbolTypes, useThemePresets, useWidgetRegistry } from '../../../features/dashboard/registry';
 import { DashboardRuntimeProvider, useRuntimeFreshness, useRuntimeStatus } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { isUuid } from '../../../features/dashboard/nav';
-import { useSourceCatalog } from '../../../features/dashboard/sources';
+import { issueSourceLabel, useSourceCatalog } from '../../../features/dashboard/sources';
 import { resolveTheme } from '../../../features/dashboard/theme';
 import type {
   Breakpoint,
@@ -115,9 +115,10 @@ import { DuplicateDialog } from '../DashboardListPage';
 import { CanvasObjectInspector } from './CanvasObjectInspector';
 import { EmptyInspector, Inspector, type InspectorTab } from './Inspector';
 import { useSourceNavigation } from '../../../features/dashboard/components/SourcePicker';
+import { FirstWidget } from './StudioPrompts';
 import { DataPanel, LayersPanel, SettingsPanel, ShapesPanel, SymbolsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
 import { ConflictDialog, CustomSymbolDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
-import { useEditorHistory } from './useEditorHistory';
+import { saveSnapshot, useEditorHistory } from './useEditorHistory';
 
 // ------------------------------------------------------------------ page (load + guards)
 
@@ -410,8 +411,10 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         setSelectedId(w.id);
       }
       setInspectorTab(def.data.max_bindings > 0 ? 'data' : 'general');
-      if (def.data.max_bindings > 0) setLeftTab('data');
-      setPanels((p) => ({ ...p, right: true }));
+      if (def.data.max_bindings > 0) {
+        setLeftTab('data');
+        setPanels({ left: true, right: true });
+      } else setPanels((p) => ({ ...p, right: true }));
     },
     [doc, defs, maxWidgets, isCanvas, updateDoc, show],
   );
@@ -561,24 +564,24 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         show({ message: `The dashboard is larger than ${(byteLimit / 1e6).toFixed(1)} MB (images count). Remove an image or widgets.`, tone: 'error' });
         return null;
       }
-      const snap = history.present;
       savingRef.current = true;
       setSaving(true);
       try {
-        const res = await patchDashboard(dashboardId, {
+        const res = await saveSnapshot(history, (snap) => patchDashboard(dashboardId, {
           version: opts.versionOverride ?? meta.version,
           name: snap.name.trim(),
           description: snap.description,
           document: snap.document,
-        });
+        }));
         setMeta(metaOf(res));
-        history.markSaved(snap.id);
         if (!opts.quiet) show({ message: 'Draft saved.', tone: 'success', durationMs: 2500 });
         return res;
       } catch (e) {
         const info = errorInfo(e);
-        if (info.status === 409 && info.code !== 'ARCHIVED') setConflict(true);
-        else if (info.status === 422 && info.issues.length) {
+        if (info.status === 409 && info.code === 'RESOURCE_VERSION_CONFLICT') {
+          setPublishOpen(false);
+          setConflict(true);
+        } else if (info.status === 422 && info.issues.length) {
           validationRequest.current?.abort();
           setValidation({ open: true, loading: false, error: null, issues: info.issues });
           show({ message: 'The draft was not saved: fix the issues listed.', tone: 'error' });
@@ -651,19 +654,43 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     }
   };
 
+  const inspectorRef = useRef<HTMLElement>(null);
+  const [focusIssue, setFocusIssue] = useState<ValidationIssue | null>(null);
+  useEffect(() => {
+    if (!focusIssue?.binding_id) return;
+    // After the dialog releases focus, reveal the exact source in the selected inspector.
+    const frame = requestAnimationFrame(() => {
+      const rows = inspectorRef.current?.querySelectorAll<HTMLElement>('[data-studio-binding]');
+      const target = Array.from(rows || []).find((row) => row.dataset.studioBinding === focusIssue.binding_id);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'nearest' });
+      setFocusIssue(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusIssue]);
+
   const pickIssue = (i: ValidationIssue) => {
-    if (!i.widget_id || !doc.widgets.some((w) => w.id === i.widget_id)) return;
-    setSelectedId(i.widget_id);
+    if (!i.widget_id) return;
+    const widget = doc.widgets.find((w) => w.id === i.widget_id);
+    const object = (doc.objects || []).find((o) => widget ? o.widget_id === widget.id : o.id === i.widget_id);
+    if (!widget && !object) return;
+    setSelectedId(widget?.id ?? null);
+    setSelectedObjectId(object?.id ?? null);
+    setFocusIssue(i.binding_id ? { ...i } : null);
     setInspectorTab(i.binding_id || /BIND|SOURCE|ROLE|RESOLVE|REF/i.test(i.code) ? 'data' : 'general');
     setPanels((p) => ({ ...p, right: true }));
     setPreview(false);
     setValidation((v) => ({ ...v, open: false }));
     setPublishOpen(false);
   };
-  const widgetTitle = useCallback((id: string) => {
-    const w = doc.widgets.find((x) => x.id === id);
-    return w ? w.title || defs.get(w.type)?.label || w.type : null;
-  }, [doc.widgets, defs]);
+  const widgetTitle = useCallback((id: string, bindingId?: string) => {
+    const widget = doc.widgets.find((w) => w.id === id);
+    const object = (doc.objects || []).find((o) => o.id === id);
+    const owner = widget || object;
+    if (!owner) return null;
+    const title = widget ? widget.title || defs.get(widget.type)?.label || widget.type : object?.label || object?.kind || id;
+    return { title, source: bindingId ? issueSourceLabel(owner.bindings, bindingId, catalog) : null };
+  }, [doc.widgets, doc.objects, defs, catalog]);
 
   // ---------------------------------------------------------------- more actions
 
@@ -1151,14 +1178,14 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                   edit={editProps}
                   canvasEdit={canvasEditProps}
                   onNavigate={onNavigate}
-                  empty={
+                  empty={!doc.widgets.length && !atCap ? <FirstWidget defs={defs} add={addWidget} /> :
                     <div className="text-center max-w-sm rounded-xl border-2 border-dashed px-6 py-8" style={{ borderColor: 'var(--dash-border)', color: 'var(--dash-text-muted)' }}>
                       <LayoutGrid className="w-7 h-7 mx-auto mb-2" aria-hidden="true" />
                       <p className="text-[14px] font-semibold" style={{ color: 'var(--dash-text)' }}>
-                        {doc.widgets.length ? 'Every widget is hidden' : 'Start with a widget'}
+                        Every widget is hidden
                       </p>
                       <p className="text-[12px] mt-1">
-                        {doc.widgets.length ? 'Show one from the toolbar above or in the Inspector.' : 'Drag a widget from the Widgets panel here, or click one to add it. Then choose its data in the Data panel.'}
+                        Show one from the toolbar above or in the Inspector.
                       </p>
                     </div>
                   }
@@ -1168,7 +1195,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
           </main>
 
           {!preview && (
-            <aside className={`shrink-0 bg-white border-l border-[#E3EAF3] flex flex-col min-h-0 ${panels.right ? 'w-[320px] xl:w-[340px]' : 'w-11'}`} aria-label="Inspector">
+            <aside ref={inspectorRef} className={`shrink-0 bg-white border-l border-[#E3EAF3] flex flex-col min-h-0 ${panels.right ? 'w-[320px] xl:w-[340px]' : 'w-11'}`} aria-label="Inspector">
               <div className={`h-9 shrink-0 flex items-center border-b border-[#E3EAF3] ${panels.right ? 'px-2 justify-between' : 'justify-center'}`}>
                 {panels.right && <span className="text-[12px] font-bold text-[#111B37] px-1">Inspector</span>}
                 <ToolIcon label={panels.right ? 'Collapse inspector' : 'Expand inspector'} onClick={() => setPanels((p) => ({ ...p, right: !p.right }))}>
@@ -1186,6 +1213,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                       defs={defs}
                       bp={bp}
                       tab={inspectorTab}
+                      focusBindingId={focusIssue?.binding_id}
                       setTab={setInspectorTab}
                       update={(fn, coalesce) => updateWidget(selected.id, fn, coalesce)}
                       catalog={catalog}
@@ -1259,6 +1287,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
 
       {/* ------------------------------------------------------------ dialogs */}
       <ValidateDialog
+        doc={doc}
         open={validation.open}
         loading={validation.loading}
         error={validation.error}
@@ -1269,6 +1298,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         onRerun={() => void runValidate()}
       />
       <PublishDialog
+        doc={doc}
         open={publishOpen}
         dirty={dirty}
         checking={validation.loading}
@@ -1354,7 +1384,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         onCancel={guard.cancel}
         onConfirm={guard.proceed}
       />
-      <PopupTrendDialog open={!!popupTrend} series={popupTrend?.series || []} title={popupTrend?.title} onClose={() => setPopupTrend(null)} />
+      <LazyTrendDialog open={!!popupTrend} series={popupTrend?.series || []} title={popupTrend?.title} onClose={() => setPopupTrend(null)} />
       <ActionToast toast={toast} onDismiss={dismiss} />
     </DashboardRuntimeProvider>
   );

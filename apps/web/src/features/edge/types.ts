@@ -1,3 +1,6 @@
+import type { SyncGap, SyncGapPage, SyncQuarantineItem, SyncQuarantinePage } from './syncResponses.generated';
+export type { SyncProgressResponse } from './syncResponses.generated';
+
 export type LinkStatus =
   | 'UNPAIRED'
   | 'PAIRING'
@@ -56,6 +59,7 @@ export interface FleetEdgeItem {
   applied_policy_revision: number;
   last_seen_at: string | null;
   last_successful_sync_at: string | null;
+  last_history_applied_at?: string | null;
   health_summary: Record<string, unknown>;
   version: number;
   mount_status: MountStatus;
@@ -301,25 +305,6 @@ export interface EdgeSyncPolicyResponse {
   diagnostics: Record<string, unknown>;
 }
 
-export interface SyncProgressResponse {
-  role: 'EDGE' | 'CENTER';
-  stream_counts: Array<{
-    origin_installation_id?: string;
-    stream_kind: string;
-    state: string;
-    cnt: number;
-  }>;
-  checkpoints: Array<{
-    peer_installation_id: string;
-    stream_kind: string;
-    stream_generation: string;
-    contiguous_received: number;
-    contiguous_applied: number;
-    next_send_seq: number;
-    updated_at: string;
-  }>;
-}
-
 export interface BackfillJobItem {
   id: string;
   origin_installation_id: string;
@@ -334,29 +319,14 @@ export interface BackfillJobItem {
   created_at: string;
 }
 
-export interface ReplicationGapItem {
-  id: string;
-  origin_installation_id: string;
-  mapped_source_id: string | null;
-  stream_kind: string;
-  source_epoch: number;
-  from_ts: string | null;
-  to_ts: string | null;
-  from_seq: number | null;
-  to_seq: number | null;
-  reason: string;
-  estimated_count: number | null;
-  resolution: string;
-  created_at: string;
-}
-
-export interface QuarantineItem {
-  id: string;
-  origin_installation_id?: string;
-  stream_kind: string;
-  seq: number;
-  event_key: string;
-  error_code: string | null;
-  error_message?: string | null;
-  updated_at: string;
-}
+// Legacy servers returned only items. Only the added metadata may be absent.
+// The generated current wire format remains strict, including nullable values.
+type Compatible<T, Added extends keyof T> = Omit<T, Added> & Partial<Pick<T, Added>>;
+export type ReplicationGapItem = Compatible<SyncGap, 'source_label' | 'peer_trust_id' | 'stream_generation' | 'updated_at'>;
+export type ReplicationGapPage = Compatible<
+  Omit<SyncGapPage, 'items'>, 'scope' | 'as_of' | 'next_cursor' | 'total' | 'unresolved'
+> & { items: ReplicationGapItem[] };
+export type QuarantineItem = Compatible<SyncQuarantineItem, 'source_epoch' | 'stream_generation'>;
+export type QuarantinePage = Compatible<
+  Omit<SyncQuarantinePage, 'items'>, 'scope' | 'as_of' | 'next_cursor'
+> & { items: QuarantineItem[] };

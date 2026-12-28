@@ -354,7 +354,7 @@ async def test_rabbitmq_to_tdengine_and_pg_end_to_end_with_shadow_parity() -> No
             f_old_out_of_order,
             _obs("int64", 42, dt=t0 + timedelta(seconds=3), seq=3),
             _obs("bool", True, dt=t0 + timedelta(seconds=3), quality=Quality.UNCERTAIN, seq=4),
-            _obs("string", "Lò nung °C — OK", dt=t0 + timedelta(seconds=3), seq=5),
+            _obs("string", "Thiết bị °C — OK", dt=t0 + timedelta(seconds=3), seq=5),
             _obs("enum", "RUNNING", dt=t0 + timedelta(seconds=3), quality=Quality.BAD, seq=6),
             _obs("json", {"nested": [1, 2], "status": "ok"}, dt=t0 + timedelta(seconds=3), seq=7),
             _obs("float64", 99.9, dt=t0 + timedelta(seconds=5), origin=Origin.TEST, seq=8),

@@ -381,3 +381,16 @@ export function appendLocalHistory(
   if (previous[0] && signature(previous[0]) === signature(entry)) return previous;
   return [entry, ...previous].slice(0, limit);
 }
+
+/** Only a completed channel check has a reusable result. Reading status never renews it. */
+export function checkedResultAge(status: Pick<SoftwareUpdateStatus, 'phase' | 'updated_at'>, now: number): string | null {
+  if (status.phase !== 'available' && status.phase !== 'up_to_date') return null;
+  const at = Date.parse(status.updated_at ?? '');
+  if (!Number.isFinite(at)) return 'Check time unknown';
+  const seconds = Math.floor((now - at) / 1000);
+  if (seconds < -60) return 'Check time is ahead of this device clock';
+  if (seconds < 60) return 'Checked less than a minute ago';
+  if (seconds < 3600) return 'Checked ' + Math.floor(seconds / 60) + ' min ago';
+  if (seconds < 86400) return 'Checked ' + Math.floor(seconds / 3600) + ' h ago';
+  return 'Checked ' + Math.floor(seconds / 86400) + ' d ago';
+}

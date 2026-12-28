@@ -6,10 +6,11 @@ import { Plus, X } from 'lucide-react';
 import { triggerNames } from './OutputTable';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
+import { OutputPayloadPreview } from './OutputPayloadPreview';
 import { SearchField } from '../../components/common/SearchPicker';
 import { alarmGet, alarmUrl, type Page, type Rule } from '../alarms/alarmApi';
 import { useInstallation } from '../installation';
-import { createOutput, outputEndpointValid, outputPolicy, outputScope, outputSources, type CreatedOutput, type OutputDraft, type OutputSource, type OutputTrigger } from './outputsApi';
+import { createOutput, outputSetupHint, outputEndpointValid, outputPolicy, outputScope, outputSources, type CreatedOutput, type OutputDraft, type OutputSource, type OutputTrigger } from './outputsApi';
 
 type EventSource = { id: string; name: string };
 function EventSourcePicker({ kind, selected, onChange }: {
@@ -139,7 +140,12 @@ export function OutputForm({ triggers, initialSource, onCreated, onCancel }: { i
         ...(kind === 'mqtt' ? { topic: topic.trim(), ...(username ? { username } : {}), ...(password ? { password } : {}) } : {}),
       });
       setPassword(''); onCreated(result);
-    } catch { setError('Could not confirm creation. Refresh outputs before trying again.'); }
+    } catch (err) {
+      const hint = err instanceof ApiError ? outputSetupHint(err.code) : null;
+      setError(hint || (err instanceof ApiError && err.status === 422
+        ? 'Check the destination, delivery settings and selected sources.'
+        : 'Could not confirm creation. Refresh outputs before trying again.'));
+    }
     finally { setBusy(false); }
   }
   return <Card title="Create output" subtitle="New outputs start as drafts. Activate only after reviewing the destination.">
@@ -226,6 +232,7 @@ export function OutputForm({ triggers, initialSource, onCreated, onCancel }: { i
           <span className="min-w-0 break-words">{item.origin_name} · {item.path}<code className="block text-fx-muted">{item.point_id}</code></span><Button type="button" size="sm" variant="ghost" onClick={() => toggle(item)}>Remove</Button>
         </div>)}
       </fieldset>}
+      <OutputPayloadPreview kind={kind} trigger={trigger} qos={kind === 'mqtt' ? qos : null} />
       {error && <InlineNotice>{error}</InlineNotice>}
       <div className="flex gap-2">
         <Button type="submit" icon={<Plus size={15} />} loading={busy} disabled={eventTrigger ? !events.length : !selected.length}>Create draft</Button>

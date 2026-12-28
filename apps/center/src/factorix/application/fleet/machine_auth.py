@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import get_profile
@@ -15,47 +12,18 @@ from factorix.platform.errors import AppError
 from factorix.platform.security import hash_token
 
 
-def require_machine_peer(
-    *,
-    required_scope: str = "replication",
-    required_local_role: str | None = "CENTER",
-) -> Callable[..., Awaitable[dict[str, Any]]]:
-    """Authenticate machine Bearer token against active `peer_trust` rows; reject human cookies."""
-    from factorix.transport.http.deps import db_session
-
-    async def _guard(
-        request: Request,
-        session: AsyncSession = Depends(db_session, scope="function"),
-    ) -> dict[str, Any]:
-        scheme = (request.url.scheme or "").lower()
-        allow_insecure = os.environ.get("FACTORIX_ALLOW_INSECURE_LOCAL_TEST", "").strip() in {"1", "true", "TRUE"}
-        if scheme != "https" and not allow_insecure:
-            raise AppError(
-                403,
-                "HTTPS_REQUIRED",
-                "Replication endpoints require HTTPS transport on the replication port (:8443).",
-            )
-
-        return await _authenticate_machine_peer(
-            session, request.headers.get("authorization"),
-            required_scope=required_scope, required_local_role=required_local_role,
-        )
-
-    return _guard
-
-
 async def authenticate_live_peer(
     session: AsyncSession, authorization: str | None, *, scheme: str, listener_port: int | None,
 ) -> dict[str, Any]:
     """Check a Live peer on the direct TLS listener, including on frame revalidation."""
     if scheme != "wss" or listener_port != 8443:
         raise AppError(403, "WSS_REQUIRED", "Live replication requires the TLS listener (:8443).")
-    return await _authenticate_machine_peer(
+    return await authenticate_machine_peer(
         session, authorization, required_scope="replication", required_local_role="CENTER", live=True,
     )
 
 
-async def _authenticate_machine_peer(
+async def authenticate_machine_peer(
     session: AsyncSession, authorization: str | None, *,
     required_scope: str, required_local_role: str | None, live: bool = False,
 ) -> dict[str, Any]:

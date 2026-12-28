@@ -14,14 +14,18 @@ export type RuleDraft = {
 export type Rule = RuleDraft & { id: string; revision: number; read_only: boolean };
 export type Incident = {
   id: string; rule_id: string; rule_name: string; rule_revision: number; source_kind: AlarmKind; source_id: string;
-  source_label: string; origin_id: string; origin_label: string | null; severity: Severity; condition: Condition; value: unknown; quality: string;
+  source_label: string; origin_id: string; origin_epoch?: number; origin_label: string | null;
+  severity: Severity; condition: Condition; value: unknown; quality: string;
   serving_point_id: string | null; asset_id: string | null; asset_label: string | null;
   factory_id: string | null; historian_token: string | null;
   state: string; activated_at: string; cleared_at: string | null; acked_at: string | null; ack_by: string | null;
-  ack_note: string | null; revision: number; can_ack: boolean; link_state: string; cause_id: string | null; cause_label: string | null; group_size: number;
+  ack_by_label?: string | null; ack_note: string | null; revision: number; can_ack: boolean; link_state: string; cause_id: string | null; cause_label: string | null; group_size: number;
 };
 export type Transition = { id: string; incident_id: string; transition: string; origin_id: string; sequence: number;
-  occurred_at: string; received_at: string; actor: string | null; note: string | null };
+  occurred_at: string; received_at: string; actor: string | null; note: string | null;
+  actor_label?: string | null; origin_label?: string | null; source_at?: string | null; replica?: boolean;
+  source_label?: string; asset_label?: string | null; rule_name?: string; activated_at?: string;
+  historian_token?: string | null; source_kind?: AlarmKind; origin_epoch?: number };
 export type Page<T> = { items: T[]; next_cursor: string | null };
 export type Counts = { active: number; needs_action: number; groups: number };
 const base = '/api/v1/alarms';

@@ -4,12 +4,13 @@
  *
  * address_json written per protocol (release contract "Source field address schemas"):
  *   mqtt       {topic, jsonpath, qos, timestamp_path?, nullable?, round_digits?}
- *   http       {method:"GET", path, jsonpath, timestamp_path?, nullable?, round_digits?}
+ *   http       {method:"GET"|"POST", path, jsonpath, timestamp_path?, nullable?, round_digits?}
  *   websocket  {jsonpath, timestamp_path?, nullable?, round_digits?}
  *   opcua      {node_id, timestamp_node_id?, nullable?, round_digits?}
  *   modbus_tcp {unit_id, register_area, offset, native_type, register_count, word_order, role?, nullable?, round_digits?}
  * `timestamp_path` is omitted for the default sibling `source_timestamp` rule, "" disables it.
  */
+import { countLabel } from '../../lib/countLabel';
 import { validMappingPath } from './jsonTree';
 import { ProtocolType } from '../../types';
 import { isNewProtocol } from '../../lib/protocols';
@@ -72,6 +73,7 @@ export interface FieldRow {
 
 export interface AddressSettings {
   protocol: ProtocolType;
+  httpMethod?: 'GET' | 'POST';
   mqttQos: number;
   timestampMode: TimestampMode;
   timestampPath: string;
@@ -188,7 +190,7 @@ export function buildAddress(row: FieldRow, settings: AddressSettings): Record<s
     case 'mqtt':
       return { topic: (row.topic || '').trim(), jsonpath: (row.jsonpath || '$').trim(), qos: settings.mqttQos, ...timestampExtras(settings), ...extras };
     case 'http':
-      return { method: 'GET', path: (row.path || '/').trim(), jsonpath: (row.jsonpath || '$').trim(), ...timestampExtras(settings), ...extras };
+      return { method: settings.httpMethod || 'GET', path: (row.path || '/').trim(), jsonpath: (row.jsonpath || '$').trim(), ...timestampExtras(settings), ...extras };
     case 'websocket':
       return { jsonpath: (row.jsonpath || '$').trim(), ...timestampExtras(settings), ...extras };
     case 'opcua': {
@@ -215,13 +217,13 @@ export function buildAddress(row: FieldRow, settings: AddressSettings): Record<s
   }
 }
 
-export function describeAddress(row: FieldRow, protocol: ProtocolType): string {
+export function describeAddress(row: FieldRow, protocol: ProtocolType, httpMethod: 'GET' | 'POST' = 'GET'): string {
   if (isNewProtocol(protocol)) return row.structuredAddress ? addressSummary(protocol, row.structuredAddress) : 'Not configured';
   switch (protocol) {
     case 'mqtt':
       return `${row.topic || '?'} · ${row.jsonpath || '$'}`;
     case 'http':
-      return `GET ${row.path || '/'} · ${row.jsonpath || '$'}`;
+      return `${httpMethod} ${row.path || '/'} · ${row.jsonpath || '$'}`;
     case 'websocket':
       return row.jsonpath || '$';
     case 'opcua':
@@ -289,7 +291,7 @@ export function validateRows(
       } else if (expected !== null && (row.registerArea === 'coil' || row.registerArea === 'discrete') && type !== 'bool') {
         error = 'Coils and discrete inputs only hold bool values.';
       } else if (expected !== null && count !== expected && !(type === 'bool')) {
-        error = `${type} uses ${expected} register(s).`;
+        error = `${type} uses ${countLabel(expected, 'register')}.`;
       } else if (row.isTimestamp && type !== 'uint64' && type !== 'int64') {
         error = 'The source timestamp must be uint64 (epoch milliseconds).';
       } else {
@@ -395,7 +397,7 @@ export function parseRegisterMap(text: string): { rows: Array<Partial<FieldRow>>
     const expected = registersFor(nativeType);
     const registerCount = nativeType === 'ascii' ? count ?? 8 : expected ?? 1;
     if (expected !== null && count !== null && count !== expected) {
-      errors.push(`Line ${index + 1} (${name}): ${nativeType} uses ${expected} register(s), not ${count}.`);
+      errors.push(`Line ${index + 1} (${name}): ${nativeType} uses ${countLabel(expected, 'register')}, not ${count}.`);
     }
     const isTimestamp = name === 'source_timestamp';
     rows.push({
@@ -624,7 +626,7 @@ export function rewriteProblems(protocol: ProtocolType, rows: FieldRow[], rewrit
     return JSON.stringify(rewriteAddress(protocol, source, rewrite)) === JSON.stringify(source);
   });
   if (unchanged.length) {
-    problems.push(`${unchanged.length} field address(es) would stay identical to the source machine (${unchanged.map((r) => r.key).slice(0, 4).join(', ')}).`);
+    problems.push(`${countLabel(unchanged.length, 'field address', 'field addresses')} would remain unchanged from the original mapping (${unchanged.map((r) => r.key).slice(0, 4).join(', ')}).`);
   }
   const stale = new Map<string, StaleReference>();
   rows.forEach((row) => {

@@ -6,6 +6,23 @@ import json
 from typing import Any
 
 
+# Shared by list, detail and Overview. This matches ix_replication_inbox_pending.
+# The local read must not infer work from historical gaps in a checkpoint.
+SYNC_DELAY_SECONDS = 12
+_PENDING_ROWS = """
+        SELECT 1 FROM replication_inbox i
+        WHERE i.tenant_id=fi.tenant_id AND i.origin_installation_id=fi.origin_installation_id
+          AND i.origin_tenant_id=fi.origin_tenant_id
+          AND i.state IN ('RECEIVED', 'WAITING_METADATA', 'APPLYING')
+"""
+FLEET_HAS_PENDING_SQL = f"""
+    EXISTS ({_PENDING_ROWS}) AS center_pending,
+    EXISTS ({_PENDING_ROWS}
+        AND i.received_at < statement_timestamp() - INTERVAL '{SYNC_DELAY_SECONDS} seconds'
+    ) AS center_delayed
+"""
+
+
 def fleet_revoked(row: dict[str, Any]) -> bool:
     return (
         str(row.get("enrollment_state") or "").upper() == "REVOKED"
@@ -52,22 +69,53 @@ def fleet_sync_progress(row: dict[str, Any]) -> str:
     streams = optional_nonneg_int(sync.get("pending_streams"))
     age = optional_age_seconds(sync.get("oldest_pending_s"))
     # Pending bytes alone cannot establish empty, light, or delayed delivery.
-    if (age is not None and age > 12) or (pending is not None and pending > 500):
+    if (row.get("center_delayed") or (age is not None and age > SYNC_DELAY_SECONDS)
+            or (pending is not None and pending > 500)):
         return "CATCHING_UP"
+    # A Center row may arrive after an empty heartbeat. Positive evidence
+    # also wins over contradictory legacy counters within one heartbeat.
+    if row.get("center_pending") or age is not None or pending or streams:
+        return "TRANSMITTING"
     if pending == 0 or streams == 0:
         return "EMPTY"
-    if age is not None or (pending is not None and pending > 0) or (streams is not None and streams > 0):
-        return "TRANSMITTING"
     return "UNKNOWN"
+
+
+def policy_behind(row: dict[str, Any]) -> bool:
+    desired = optional_nonneg_int(row.get("desired_policy_revision"))
+    applied = optional_nonneg_int(row.get("applied_policy_revision"))
+    return desired is not None and applied is not None and applied < desired
+
+
+def counts_as_catching_up(row: dict[str, Any]) -> bool:
+    """Count effective Fleet rows without treating normal delivery as a backlog."""
+    state = row.get("sync_state")
+    if state == "INITIAL_SYNC":
+        return True
+    if state != "CATCHING_UP":
+        return False
+    # Older clients still receive CATCHING_UP for a batch in transit.
+    # Suppress only the online, measured case with no known policy lag.
+    return (row.get("sync_progress") != "TRANSMITTING"
+            or row.get("link_status") != "ONLINE" or policy_behind(row))
 
 
 def fleet_sync_state(row: dict[str, Any]) -> str:
     progress = fleet_sync_progress(row)
     if progress in {"REVOKED", "PAUSED"}:
         return progress
+    stored = str(row.get("sync_state") or "IDLE")
+    if stored in {"BLOCKED", "DEGRADED", "PAUSED", "REVOKED"}:
+        return stored
     if progress == "CATCHING_UP":
         return "CATCHING_UP"
-    stored = str(row.get("sync_state") or "IDLE")
-    if stored == "UP_TO_DATE" and progress == "UNKNOWN":
-        return "UNKNOWN"
+    if stored == "UP_TO_DATE":
+        # Preserve the existing state enum. sync_progress still distinguishes
+        # healthy in-flight delivery from an aging queue.
+        if progress == "TRANSMITTING":
+            return "CATCHING_UP"
+        if progress == "UNKNOWN" or row.get("link_status", "ONLINE") != "ONLINE":
+            return "UNKNOWN"
+        if policy_behind(row):
+            return "CATCHING_UP"
     return stored

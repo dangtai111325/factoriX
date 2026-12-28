@@ -157,3 +157,90 @@ def _ws_spec(url: str) -> JobSpec:
 
 def test_websocket_job_is_subscribe_only() -> None:
     assert _ws_spec("ws://127.0.0.1:1/x").subscribe is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "addresses, expected, overall",
+    [
+        ([("coil", 1)], "FC01 read on unit(s) 1", "PASSED"),
+        ([("discrete", 2)], "FC02 read on unit(s) 2", "PASSED"),
+        ([("holding", 3)], "FC03 read on unit(s) 3", "PASSED"),
+        ([("input", 4)], "FC04 read on unit(s) 4", "PASSED"),
+        (
+            [("input", 4), ("coil", 3), ("discrete", 2), ("holding", 3), ("coil", 1), ("coil", 1)],
+            "FC01 read on unit(s) 1, 3 | FC02 read on unit(s) 2 | FC03 read on unit(s) 3 | FC04 read on unit(s) 4",
+            "PASSED",
+        ),
+        ([("input", 4), ("discrete", 9)], "FC04 read on unit(s) 4", "FAILED"),
+        ([("invalid", 1)], "No valid Modbus address to read.", "FAILED"),
+    ],
+)
+async def test_modbus_read_detail_matches_only_successful_blocks(monkeypatch, addresses, expected, overall):
+    from factorix_acquisition.connectors.errors import ConnectorError
+
+    class FakeModbus:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def read_raw(self, block):
+            if block.unit_id == 9:
+                raise ConnectorError("TIMEOUT", "No reply")
+            return [1] * block.count
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(commissioning, "ModbusConnector", FakeModbus)
+    reports = Reports()
+    commissioner = Commissioner(reports.report, endpoints_for, _no_secret)
+    await commissioner.run({
+        "id": "mixed",
+        "protocol": "modbus_tcp",
+        "config_json": {"host": "127.0.0.1", "port": 502, "unit_id": 1},
+        "fields": [
+            {"key": f"field{i}", "address": {"unit_id": unit, "offset": i, "register_area": area,
+                                              "native_type": "bool" if area in {"coil", "discrete"} else "uint16"}}
+            for i, (area, unit) in enumerate(addresses)
+        ],
+    })
+    report = reports.items["mixed"]
+    assert report["status"] == overall
+    read = next(stage for stage in report["stages"] if stage["stage"] == "READ")
+    assert read["detail"] == expected
+    if addresses[0][0] == "invalid":
+        assert read["status"] == "FAILED"
+
+
+def test_modbus_read_summary_keeps_all_function_codes_on_large_site():
+    detail = commissioning._modbus_read_detail(
+        {(area, unit) for area in ("coil", "discrete", "holding", "input") for unit in range(100, 248)}
+    )
+    assert len(detail) <= 240
+    assert all(code in detail for code in ("FC01", "FC02", "FC03", "FC04"))
+    assert detail.count("(+143)") == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [5, 25, 30, 60])
+async def test_ws_capture_forwards_full_duration_and_claim_identity(monkeypatch, seconds):
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+
+    reports = Reports()
+    commissioner = Commissioner(reports.report, endpoints_for, _no_secret)
+    ws = AsyncMock(url="ws://127.0.0.1:9000/events")
+    capture = AsyncMock(return_value=[])
+    monkeypatch.setattr(commissioner, "_ws_connector", AsyncMock(return_value=ws))
+    monkeypatch.setattr(commissioning.ws_mod, "capture", capture)
+    claimed = datetime.now(timezone.utc)
+    await commissioner.run({
+        "id": "capture", "command_type": "CAPTURE", "protocol": "websocket",
+        "_claimed_at": claimed, "seconds": seconds, "max_messages": 1,
+    })
+    capture.assert_awaited_once_with(ws, seconds, 1)
+    assert reports.items["capture"]["_claimed_at"] == claimed
+    ws.close.assert_awaited_once()

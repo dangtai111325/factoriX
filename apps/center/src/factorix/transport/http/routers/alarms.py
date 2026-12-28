@@ -20,7 +20,7 @@ from factorix.application.alarms.contracts import (
 from factorix.application.alarms.evaluator import preview as simulate
 from factorix.application.alarms.sources import catalog, valid_source
 from factorix.modules.common import fetch_all
-from factorix.platform.permissions import CONFIG_WRITE, CONNECTIONS_OPERATE
+from factorix.platform.permissions import ADMINISTRATOR, CONFIG_WRITE, CONNECTIONS_OPERATE, principal_role
 from factorix.transport.http.deps import _ids, admin, db_session
 from factorix.transport.http.routing import RouteTable
 
@@ -36,6 +36,7 @@ class AlarmContext:
     permissions: set
     installation: UUID
     role: str
+    actor_labels: bool = False
 
     @property
     def can_ack(self):
@@ -45,7 +46,10 @@ class AlarmContext:
 async def context(principal: dict = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")):
     tenant, actor = _ids(principal)
     node = await service.profile(session, tenant)
-    return AlarmContext(session, tenant, actor, set(principal["permissions"]), node["installation_id"], node["role"])
+    return AlarmContext(
+        session, tenant, actor, set(principal["permissions"]), node["installation_id"], node["role"],
+        actor_labels=principal_role(principal) == ADMINISTRATOR,
+    )
 
 
 Ctx = Annotated[AlarmContext, Depends(context, scope="function")]
@@ -194,13 +198,17 @@ async def incidents(
         ctx.tenant, state=state, severity=severity or "", origin_id=origin_id, factory_id=factory_id,
         asset_id=asset_id, cause_id=cause_id, rule_id=rule_id, source_id=source_id, q=q
     )
-    return await views.incidents(ctx.session, params, after=cursor, limit=limit, can_ack=ctx.can_ack, show_all_levels=show_all_levels)
+    return await views.incidents(
+        ctx.session, params, after=cursor, limit=limit, can_ack=ctx.can_ack,
+        show_all_levels=show_all_levels, actor_labels=ctx.actor_labels,
+    )
 
 
 @router.get(BASE + "/incidents/{incident_id}")
 async def incident(incident_id: UUID, ctx: Ctx):
     result = await views.incidents(
-        ctx.session, views.args(ctx.tenant, incident_id=incident_id), limit=1, can_ack=ctx.can_ack
+        ctx.session, views.args(ctx.tenant, incident_id=incident_id), limit=1, can_ack=ctx.can_ack,
+        actor_labels=ctx.actor_labels,
     )
     if not result["items"]:
         raise service.unavailable()
@@ -215,7 +223,9 @@ async def acknowledge(incident_id: UUID, body: Acknowledge, ctx: Ctx):
 
 @router.get(BASE + "/history")
 async def history(ctx: Ctx, incident_id: UUID | None = None, cursor: UUID | None = None, limit: Limit = 50):
-    return await views.timeline(ctx.session, ctx.tenant, incident_id=incident_id, after=cursor, limit=limit)
+    return await views.timeline(
+        ctx.session, ctx.tenant, incident_id=incident_id, after=cursor, limit=limit, actor_labels=ctx.actor_labels,
+    )
 
 
 @router.get(BASE + "/counts")

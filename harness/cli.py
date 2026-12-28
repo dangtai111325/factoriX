@@ -47,6 +47,10 @@ def parser():
         c.add_argument('--limit',type=int,default=40,choices=range(1,201),metavar='1..200')
     c=s.add_parser('audit', help='Optional bootstrap scope audit, not semantic review')
     c.add_argument('--baseline',default=repo.BASE)
+    c=s.add_parser('handoff-check',help='Verify a scoped delivery against local Git and external evidence')
+    c.add_argument('--scope',required=True,type=Path)
+    c.add_argument('--results',required=True,type=Path)
+    c.add_argument('--phase',required=True,choices=('candidate','final'))
     c=s.add_parser('verify')
     c.add_argument('--profile', choices=('harness-only',),default='harness-only')
     c.add_argument('--task')
@@ -78,7 +82,7 @@ def parser():
     t=sub.add_parser('plan'); t.add_argument('id')
     t.add_argument('--scope',required=True,help='approved behavior and delivery target, one line')
     t.add_argument('--worktree',required=True,choices=delivery.WORKTREES,help='new or existing task worktree')
-    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='optional evidence only: local, local-deploy (VPS to 8080), checkout or deploy')
+    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='optional evidence only: local, local-deploy (approved VPS targets), checkout or deploy')
     t.add_argument('--backup',required=True,help='none, pg, td, both or scoped:<what>')
     t.add_argument('--acceptance',default='',help='how completion is judged; optional')
     t.add_argument('--approved-by',required=True,help='owner who approved the plan; recorded as an unverified attestation')
@@ -201,6 +205,11 @@ def operate(root,state,index,a):
         return 0
     if cmd=='verify':
         return verify(root,state,index,a)
+    if cmd=='handoff-check':
+        from .handoff_check import check
+        report=check(root,a.scope,a.results,a.phase)
+        show(report)
+        return int(report['status']!='PASS')
     if cmd=='handoff':
         show(tasks.resume(root,state,a.task)); return 0
     if cmd=='delivery':

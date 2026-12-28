@@ -29,6 +29,12 @@ from factorix.application.replication.capture import (
     sync_quota_bytes,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.materialization_policy import (
+    MAPPING_ORIGIN_CONFLICT,
+    has_explicit_policy,
+    policy_disposition,
+    source_disposition,
+)
 from factorix.application.replication.peer_lock import lock_fleet_for_replica_write, lock_replica_peer
 from factorix.application.replication.policy import (
     filter_model_body,
@@ -61,10 +67,6 @@ LEGACY_LIVE_TRANSPORT = "LEGACY"
 WSS_V1_LIVE_TRANSPORT = "WSS_V1"
 LEGACY_LATEST_SUPPRESSED = "LEGACY_LATEST_SUPPRESSED"
 PEER_TRANSPORT_UNAUTHORIZED = "PEER_TRANSPORT_UNAUTHORIZED"
-POLICY_DENIED = "POLICY_DENIED"
-SOURCE_NOT_AUTHORIZED = "SOURCE_NOT_AUTHORIZED"
-SOURCE_RETIRED = "SOURCE_RETIRED"
-MAPPING_ORIGIN_CONFLICT = "MAPPING_ORIGIN_CONFLICT"
 
 
 def _peer_live_transport(row: Any) -> str | None:
@@ -126,38 +128,6 @@ def _normalize_policy_row(row: Any) -> dict[str, Any] | None:
         "rules_json": rules,
         "origin_installation_id": str(row.get("origin_installation_id") or ""),
     }
-
-
-def _has_explicit_policy(export_scope: dict[str, Any] | None, policy: dict[str, Any] | None) -> bool:
-    if policy is not None or export_scope is None:
-        return True
-    if str(export_scope.get("mode") or "ALL").upper() != "ALL":
-        return True
-    return any(export_scope.get(key) for key in ("denied_resource_ids", "denied_signal_ids", "denied_field_paths"))
-
-
-def _catalog_resource_chain(
-    mapped_resource_id: UUID | None, resources: dict[UUID, dict[str, Any]] | None
-) -> tuple[list[str] | None, str | None]:
-    if mapped_resource_id is None:
-        return [], None
-    if resources is None:
-        return None, SOURCE_NOT_AUTHORIZED
-    chain: list[str] = []
-    seen: set[UUID] = set()
-    current: UUID | None = mapped_resource_id
-    while current is not None:
-        if current in seen or current not in resources:
-            return None, SOURCE_NOT_AUTHORIZED
-        seen.add(current)
-        node = resources[current]
-        status = str(node.get("status") or "").upper()
-        if not node.get("accessible") or status != "ACTIVE":
-            return None, SOURCE_RETIRED if status == "ARCHIVED" else SOURCE_NOT_AUTHORIZED
-        chain.append(str(node["origin_id"]))
-        parent = node.get("mapped_parent_id")
-        current = as_uuid(parent) if parent else None
-    return chain, None
 
 
 async def _resolve_batch_peer_bindings(
@@ -725,6 +695,40 @@ def _validate_batch_ack(
     return matched
 
 
+async def _due_history_rows(
+    session: AsyncSession, *, tenant_id: UUID, peer_trust_id: UUID, now: datetime
+) -> list[dict[str, Any]]:
+    """Interleave due stream prefixes. Sequence numbers are local to each stream."""
+    params = {"tid": tenant_id, "ptid": peer_trust_id, "kinds": list(HISTORY_STREAMS), "now": now}
+    if _is_postgres(session):
+        # Rank at most 100 candidates per stream, never the whole offline backlog.
+        candidates = """
+            SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+            CROSS JOIN LATERAL (
+                SELECT * FROM replication_outbox
+                WHERE tenant_id=:tid AND peer_trust_id=:ptid AND stream_kind=k.kind
+                  AND state='READY' AND (next_attempt_at IS NULL OR next_attempt_at<=:now)
+                ORDER BY seq,created_at,id LIMIT 100) AS candidate
+        """
+    else:
+        candidates = """
+            SELECT * FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid
+              AND state = 'READY'
+              AND stream_kind = ANY(:kinds)
+              AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+        """
+    return await fetch_all(
+        session,
+        candidates + """
+        ORDER BY row_number() OVER (PARTITION BY stream_kind ORDER BY seq,created_at,id),
+                 created_at,stream_kind,id
+        LIMIT 100
+        """,
+        params,
+    )
+
+
 async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True) -> dict[str, int]:
     """Run one bounded Edge replication cycle: recover stale leases, send fair live+history, poll applied ACKs."""
     profile = await get_profile(session)
@@ -810,26 +814,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                 WHERE id = ANY(:ids) AND state = 'READY'
                 """, {"sseq": newest_seq, "now": now, "ids": [old_id]})
 
-    if _is_postgres(session):
-        hist_rows = await fetch_all(session, """SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
-            CROSS JOIN LATERAL (SELECT * FROM replication_outbox WHERE tenant_id=:tid AND peer_trust_id=:ptid
-                AND state='READY' AND stream_kind=k.kind AND (next_attempt_at IS NULL OR next_attempt_at<=:now)
-                ORDER BY seq LIMIT 100) AS candidate ORDER BY candidate.seq LIMIT 100""",
-            {"tid":tenant_id,"ptid":ptid,"kinds":list(HISTORY_STREAMS),"now":now})
-    else:
-        hist_rows = await fetch_all(
-            session,
-            """
-            SELECT * FROM replication_outbox
-            WHERE tenant_id = :tid AND peer_trust_id = :ptid
-              AND state = 'READY'
-              AND stream_kind = ANY(:kinds)
-              AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
-            ORDER BY seq ASC
-            LIMIT 100
-            """,
-            {"tid": tenant_id, "ptid": ptid, "kinds": list(HISTORY_STREAMS), "now": now},
-        )
+    hist_rows = await _due_history_rows(session, tenant_id=tenant_id, peer_trust_id=ptid, now=now)
 
     # Send-time policy revalidation (EDGE-009, R14): never transmit outbox rows disallowed by current policy
     export_scope = dict(trust.get("export_scope_json") or {"mode": "ALL"})
@@ -838,7 +823,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
         "SELECT * FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
         {"tid": tenant_id, "oid": inst_id},
     )
-    has_explicit_policy = _has_explicit_policy(export_scope, policy)
+    explicit_policy = has_explicit_policy(export_scope, policy)
     ancestors_map = (
         await load_resource_ancestors(session, tenant_id)
         if (live_rows or hist_rows) and needs_resource_ancestors(export_scope, policy) else {}
@@ -846,7 +831,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
     authorized_claimed: list[dict[str, Any]] = []
     policy_excluded_ids: list[Any] = []
     for row in [*live_rows, *hist_rows]:
-        if not has_explicit_policy:
+        if not explicit_policy:
             authorized_claimed.append(row)
             continue
         res_id = str(row.get("resource_id") or "")
@@ -1918,88 +1903,44 @@ async def _materialize_peer_rows(
                 {"tid": tid, "oiid": oiid, "otid": otid},
             )
             epoch_cache[ep_key] = int((epoch_row or {}).get("current_epoch") or 1)
-        active_epoch = epoch_cache[ep_key]
-        if src_epoch < active_epoch:
-            pending_epoch_fenced.append((r["id"], ep_key))
-            continue
-        if src_epoch > active_epoch:
-            # An older Edge can race its reset announcement. Do not publish
-            # future data until its own origin's cutoff has arrived.
-            defer_metadata(r, ep_key, "EPOCH_PENDING")
-            continue
-
         map_key = (tid, oiid, otid, src_kind, osrc_id)
         mapped_id = id_cache.get(map_key)
-        if mapped_id is None:
-            defer_metadata(r, ep_key, "UNKNOWN_SOURCE_METADATA")
-            continue
-        if map_key in mapping_conflict_keys:
-            quarantine_ids.append((r["id"], MAPPING_ORIGIN_CONFLICT))
-            continue
-        if src_kind not in {"signal", "model"}:
-            policy_excluded_ids.append((r["id"], SOURCE_NOT_AUTHORIZED))
-            continue
         source_meta = source_meta_cache.get(map_key)
-        if source_meta is None or not source_meta.get("project_exists"):
-            if source_meta and source_meta.get("retired"):
-                policy_excluded_ids.append((r["id"], SOURCE_RETIRED))
+        disposition = source_disposition(
+            source_epoch=src_epoch, active_epoch=epoch_cache[ep_key], mapped_id=mapped_id,
+            mapping_conflict=map_key in mapping_conflict_keys, source_kind=src_kind, metadata=source_meta,
+        )
+        if disposition is not None:
+            if disposition.action == "FENCED":
+                pending_epoch_fenced.append((r["id"], ep_key))
+            elif disposition.action == "WAITING_METADATA":
+                defer_metadata(r, ep_key, disposition.reason)
+            elif disposition.action == "QUARANTINED":
+                quarantine_ids.append((r["id"], disposition.reason))
+            elif disposition.action == "POLICY_EXCLUDED":
+                policy_excluded_ids.append((r["id"], disposition.reason))
             else:
-                defer_metadata(r, ep_key, "UNKNOWN_SOURCE_METADATA")
-            continue
-        source_status = str(source_meta.get("status") or "").upper()
-        if not source_meta.get("accessible") or source_status != "ACTIVE":
-            policy_excluded_ids.append(
-                (r["id"], SOURCE_RETIRED if source_status == "ARCHIVED" else SOURCE_NOT_AUTHORIZED)
-            )
-            continue
-        mapped_resource_id = source_meta.get("mapped_resource_id")
-        resources = await _load_resources(tid, oiid) if mapped_resource_id is not None else {}
-        resource_chain, resource_reason = _catalog_resource_chain(mapped_resource_id, resources)
-        if resource_chain is None:
-            policy_excluded_ids.append((r["id"], resource_reason or SOURCE_NOT_AUTHORIZED))
+                raise RuntimeError("Source admission cannot bypass the policy check.")
             continue
 
+        # Only eligible mappings may trigger a resource lookup. These reads,
+        # the final peer recheck and all state transitions stay under the same lock.
+        assert source_meta is not None and mapped_id is not None
+        mapped_resource_id = source_meta.get("mapped_resource_id")
+        resources = await _load_resources(tid, oiid) if mapped_resource_id is not None else {}
         payload = _json_object(r.get("payload_json") or {})
         if not isinstance(payload, dict):
             payload = {}
-        source_info = payload.get("source") if isinstance(payload.get("source"), dict) else {}
-        field_path_raw = source_info.get("field_path") or payload.get("field_path")
-        field_path = str(field_path_raw) if field_path_raw else None
-        scope_binding = initial_bindings.get((tid, oiid, otid))
-        export_scope = scope_binding.get("export_scope_json") if scope_binding else None
-        policy = policy_cache.get((tid, oiid))
-        if export_scope is None or (
-            _has_explicit_policy(export_scope, policy)
-            and not is_record_authorized(
-                stream_kind=skind,
-                export_scope=export_scope,
-                policy=policy,
-                resource_id=resource_chain[0] if resource_chain else None,
-                ancestor_resource_ids=resource_chain[1:],
-                source_kind=src_kind,
-                source_id=str(osrc_id),
-                field_path=field_path,
-            )
-        ):
-            policy_excluded_ids.append((r["id"], POLICY_DENIED))
+        binding = initial_bindings.get(ep_key)
+        decision = policy_disposition(
+            mapped_resource_id=mapped_resource_id, resources=resources,
+            export_scope=binding.get("export_scope_json") if binding else None,
+            policy=policy_cache.get((tid, oiid)), stream_kind=skind, source_kind=src_kind,
+            source_id=osrc_id, payload=payload,
+        )
+        if decision.action != "APPLY":
+            policy_excluded_ids.append((r["id"], decision.reason))
             continue
-        if (
-            export_scope is not None
-            and _has_explicit_policy(export_scope, policy)
-            and skind in {"latest_model", "model_snapshot"}
-            and isinstance(payload.get("value"), dict)
-        ):
-            _, excluded_fields = filter_model_body(
-                payload.get("value"),
-                model_id=str(osrc_id),
-                resource_id=resource_chain[0] if resource_chain else None,
-                ancestors=resource_chain[1:],
-                export_scope=export_scope,
-                policy=policy,
-            )
-            if excluded_fields:
-                policy_excluded_ids.append((r["id"], POLICY_DENIED))
-                continue
 
         et = _parse_iso_dt(payload.get("event_time") or now)
         st_time = _parse_iso_dt(payload["source_time"]) if payload.get("source_time") else None
@@ -2399,12 +2340,16 @@ async def _materialize_peer_rows(
             )
         elif str(inbox_id) in td_succeeded_inbox_ids:
             confirmed.append(item)
+    last_history = {}
     if confirmed:
         await _write_history_batch(session, confirmed, now=now, td_applied=td_client is not None)
         applied += len(confirmed)
         for item in confirmed:
             touched_seqs.setdefault(item["stream_key"], []).append(item["seq"])
             touched_edges.add((item["tid"], item["oiid"]))
+            # All confirmed rows share one apply timestamp. Keep a single
+            # witness per Edge, not an entry for every signal or history row.
+            last_history[(item["tid"], item["oiid"])] = item
 
     # O(1) incremental contiguous_applied checkpoints (EDGE-019)
     for (tid, oiid, skind, sgen), new_seq_list in sorted(touched_seqs.items(), key=lambda x: (str(x[0][0]), str(x[0][1]), x[0][2], str(x[0][3]))):
@@ -2432,14 +2377,26 @@ async def _materialize_peer_rows(
         )
 
     for tid, oiid in sorted(touched_edges, key=lambda x: (str(x[0]), str(x[1]))):
+        witness = last_history.get((tid, oiid))
+        ref = canonical_json({
+            "id": str(witness["row"]["id"]),
+            "generation": str(witness["sgen"]),
+            "mapped": str(witness["mapped_id"]),
+        }) if witness else None
         await execute(
             session,
             """
             UPDATE fleet_installations
-            SET last_successful_sync_at = :now, sync_state = 'UP_TO_DATE', updated_at = :now
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND desired_paused = FALSE
+            SET last_successful_sync_at = CASE WHEN desired_paused THEN last_successful_sync_at ELSE :now END,
+                sync_state = CASE WHEN desired_paused THEN sync_state ELSE 'UP_TO_DATE' END,
+                health_summary_json = CASE WHEN origin_tenant_id=CAST(:otid AS uuid)
+                    THEN jsonb_set(health_summary_json,'{_center_history}',CAST(:ref AS jsonb))
+                    ELSE health_summary_json END,
+                updated_at = :now
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid
+              AND (desired_paused = FALSE OR origin_tenant_id=CAST(:otid AS uuid))
             """,
-            {"now": now, "tid": tid, "oiid": oiid},
+            {"now": now, "tid": tid, "oiid": oiid, "otid": witness["otid"] if witness else None, "ref": ref},
         )
 
     # Central Managed Recording hook (EDGE-014, R20): ONLY trigger from confirmed live streams when Edge is ONLINE,
@@ -3653,9 +3610,68 @@ async def cancel_backfill_job(session: AsyncSession, *, tenant_id: UUID, job_id:
     return public_backfill_job(row)
 
 
-async def list_sync_progress(session: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
+async def _progress_snapshot(session: AsyncSession, tenant_id: UUID, role: str, view: str) -> dict[str, Any]:
+    """Poll only states covered by the pending indexes. Ledger history is opt-in."""
+    active = view == "active"
+    if role == "EDGE":
+        # Same dispatch states as the Edge heartbeat. PREPARED is not yet
+        # dispatchable; repair, quarantine and other states remain in ledger.
+        states = "AND o.state IN ('READY', 'IN_FLIGHT', 'RECEIPTED')" if active else ""
+        sql = f"""
+            SELECT p.peer_installation_id, o.stream_kind, o.stream_generation, o.source_epoch,
+                   o.state, count(*) AS cnt, min(o.created_at) AS oldest_at, max(o.applied_at) AS latest_application
+            FROM replication_outbox o
+            JOIN peer_trust p ON p.id = o.peer_trust_id AND p.tenant_id = o.tenant_id
+            WHERE o.tenant_id = :tid {states}
+            GROUP BY p.peer_installation_id, o.stream_kind, o.stream_generation, o.source_epoch, o.state
+            ORDER BY 1, 2, 3, 4, 5
+        """
+    else:
+        states = "AND state IN ('RECEIVED', 'WAITING_METADATA', 'APPLYING')" if active else ""
+        sql = f"""
+            SELECT origin_installation_id, stream_kind, stream_generation, source_epoch, state,
+                   count(*) AS cnt, min(received_at) AS oldest_at, max(applied_at) AS latest_application
+            FROM replication_inbox
+            WHERE tenant_id = :tid {states}
+            GROUP BY origin_installation_id, stream_kind, stream_generation, source_epoch, state
+            ORDER BY 1, 2, 3, 4, 5
+        """
+    counts = await fetch_all(session, sql, {"tid": tenant_id})
+    checkpoints = []
+    if not active:
+        # The writer maintains disjoint, ordered closed intervals. Compute
+        # coverage in PostgreSQL without transferring the potentially large JSON.
+        checkpoints = await fetch_all(
+            session,
+            """
+            SELECT c.peer_installation_id, c.stream_kind, c.stream_generation,
+                   c.contiguous_received, c.contiguous_applied, c.next_send_seq, c.updated_at,
+                   (SELECT CASE WHEN count(*) = 1 THEN min(t.live_transport) END
+                      FROM peer_trust t WHERE t.tenant_id = c.tenant_id
+                       AND t.peer_installation_id = c.peer_installation_id
+                       AND t.state IN ('ACTIVE','ROTATING') AND t.revoked_at IS NULL
+                       AND (t.expires_at IS NULL OR t.expires_at > statement_timestamp())) AS live_transport,
+                   (c.applied_ranges_json -> 0 ->> 0)::bigint AS first_applied_after_break,
+                   (SELECT COALESCE(sum((span ->> 1)::bigint - (span ->> 0)::bigint + 1), 0)::bigint
+                      FROM jsonb_array_elements(c.applied_ranges_json) AS span) AS applied_after_break,
+                   (SELECT COALESCE(sum((span ->> 1)::bigint - (span ->> 0)::bigint + 1), 0)::bigint
+                      FROM jsonb_array_elements(c.received_ranges_json) AS span) AS received_after_break
+            FROM replication_checkpoints c WHERE c.tenant_id = :tid
+            ORDER BY c.peer_installation_id, c.stream_kind, c.stream_generation
+            """,
+            {"tid": tenant_id},
+        )
+    return {"role": role, "view": view, "sampled_at": utcnow(), "stream_counts": counts, "checkpoints": checkpoints}
+
+
+async def list_sync_progress(
+    session: AsyncSession, *, tenant_id: UUID, view: str = "full",
+) -> dict[str, Any]:
     profile = await get_profile(session)
     role = str((profile or {}).get("role") or "EDGE").upper()
+    if view in {"active", "ledger"}:
+        return await _progress_snapshot(session, tenant_id, role, view)
+    # Keep the unqualified endpoint response unchanged for existing clients.
     counts = await fetch_all(
         session,
         """
@@ -3679,7 +3695,12 @@ async def list_sync_progress(session: AsyncSession, *, tenant_id: UUID) -> dict[
     )
     checkpoints = await fetch_all(
         session,
-        "SELECT * FROM replication_checkpoints WHERE tenant_id = :tid ORDER BY stream_kind ASC",
+        """
+        SELECT tenant_id, peer_installation_id, stream_kind, stream_generation,
+               contiguous_received, contiguous_applied, next_send_seq, updated_at,
+               received_ranges_json, applied_ranges_json
+        FROM replication_checkpoints WHERE tenant_id = :tid ORDER BY stream_kind ASC
+        """,
         {"tid": tenant_id},
     )
     return {
@@ -3689,31 +3710,131 @@ async def list_sync_progress(session: AsyncSession, *, tenant_id: UUID) -> dict[
     }
 
 
-async def list_gaps(session: AsyncSession, *, tenant_id: UUID) -> list[dict[str, Any]]:
+def _page_position(
+    cursor: str | None, *, area: str, prefix: str = "",
+) -> tuple[datetime | None, datetime | None, UUID | None]:
+    """Keep the DB observation time and exact timestamptz/UUID sort key across pages."""
+    if cursor is None:
+        return None, None, None
+    try:
+        if not 1 <= len(cursor) <= 128 or not cursor.startswith(prefix):
+            raise ValueError
+        snapshot, created, row_id = cursor[len(prefix):].split("|")
+        as_of, before = datetime.fromisoformat(snapshot), datetime.fromisoformat(created)
+        if as_of.tzinfo is None or before.tzinfo is None or before > as_of:
+            raise ValueError
+        return _as_utc(as_of), _as_utc(before), UUID(row_id)
+    except (ValueError, OverflowError) as exc:
+        raise AppError(422, f"INVALID_{area}_CURSOR", "Refresh the replication list to restart pagination.") from exc
+
+
+async def list_gap_page(
+    session: AsyncSession, *, tenant_id: UUID, limit: int = 200, cursor: str | None = None,
+) -> dict[str, Any]:
+    if not 1 <= limit <= 200:
+        raise AppError(422, "INVALID_GAP_LIMIT", "Gap page size must be between 1 and 200.")
+    as_of, before, row_id = _page_position(cursor, area="GAP")
+    # Count and page use one statement snapshot, including when the page is empty.
+    # The cutoff excludes newer captures while paging. This is not a long-running
+    # transaction: a late commit or a resolution update can still become visible.
+    position = "AND (g.created_at, g.id) < (:before, :row_id)" if before is not None else ""
     rows = await fetch_all(
         session,
-        "SELECT * FROM replication_gap_ranges WHERE tenant_id = :tid ORDER BY created_at DESC LIMIT 200",
-        {"tid": tenant_id},
+        f"""
+        WITH cutoff AS (SELECT COALESCE(CAST(:as_of AS timestamptz), statement_timestamp()) AS as_of),
+        totals AS (
+            SELECT count(*) AS total, count(CASE WHEN resolution = 'UNRESOLVED' THEN 1 END) AS unresolved
+            FROM replication_gap_ranges g CROSS JOIN cutoff
+            WHERE g.tenant_id = :tid AND g.created_at <= cutoff.as_of
+        ), page AS (
+            SELECT g.id, g.tenant_id, g.origin_installation_id, g.mapped_source_id, g.stream_kind,
+                   g.source_epoch, g.from_ts, g.to_ts, g.from_seq, g.to_seq, g.reason,
+                   g.estimated_count, g.resolution, g.created_at, g.updated_at,
+                   g.peer_trust_id, g.stream_generation
+            FROM replication_gap_ranges g CROSS JOIN cutoff
+            WHERE g.tenant_id = :tid AND g.created_at <= cutoff.as_of {position}
+            ORDER BY g.created_at DESC, g.id DESC LIMIT :take
+        )
+        SELECT totals.total, totals.unresolved, cutoff.as_of, page.*,
+               COALESCE(NULLIF(s.display_name, ''), s.key, m.display_name) AS source_label
+        FROM totals CROSS JOIN cutoff
+        LEFT JOIN page ON TRUE
+        LEFT JOIN signal_definitions s ON s.tenant_id = page.tenant_id AND s.id = page.mapped_source_id
+             AND page.stream_kind IN ('latest_signal', 'signal_operational', 'signal_recorded')
+        LEFT JOIN output_groups m ON m.tenant_id = page.tenant_id AND m.id = page.mapped_source_id
+             AND page.stream_kind IN ('latest_model', 'model_snapshot', 'model_recorded')
+        ORDER BY page.created_at DESC, page.id DESC
+        """,
+        {"tid": tenant_id, "take": limit + 1, "as_of": as_of, "before": before, "row_id": row_id},
     )
-    return [{**r, "id": str(r["id"]), "origin_installation_id": str(r["origin_installation_id"])} for r in rows]
+    snapshot = _as_utc(rows[0]["as_of"]).isoformat()
+    items = [
+        {key: str(value) if isinstance(value, UUID) else value for key, value in row.items()
+         if key not in {"total", "unresolved", "as_of"}}
+        for row in rows[:limit] if row["id"] is not None
+    ]
+    next_cursor = None
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        next_cursor = f"{snapshot}|{_as_utc(last['created_at']).isoformat()}|{last['id']}"
+    return {
+        "items": items, "total": int(rows[0]["total"]), "unresolved": int(rows[0]["unresolved"]),
+        "scope": "LOCAL", "as_of": snapshot, "next_cursor": next_cursor,
+    }
+
+
+async def list_gaps(session: AsyncSession, *, tenant_id: UUID) -> list[dict[str, Any]]:
+    """Compatibility for callers expecting the original first-page list."""
+    return (await list_gap_page(session, tenant_id=tenant_id))["items"]
+
+
+async def list_quarantine_page(
+    session: AsyncSession, *, tenant_id: UUID, limit: int = 200, cursor: str | None = None,
+) -> dict[str, Any]:
+    if not 1 <= limit <= 200:
+        raise AppError(422, "INVALID_QUARANTINE_LIMIT", "Quarantine page size must be between 1 and 200.")
+    profile = await get_profile(session)
+    role = str((profile or {}).get("role") or "EDGE").upper()
+    prefix = "Q-E|" if role == "EDGE" else "Q-C|"
+    as_of, before, row_id = _page_position(cursor, area="QUARANTINE", prefix=prefix)
+    # Only fixed column and table names enter the query. The inbox has a receipt
+    # timestamp but no updated_at. Fetch one extra row, avoiding a second scan.
+    if role == "EDGE":
+        table, stamp, fields = "replication_outbox", "updated_at", "error_code, error_message"
+    else:
+        table, stamp, fields = "replication_inbox", "received_at", "origin_installation_id, reason_code AS error_code"
+    position = f"AND ({stamp}, id) < (:before, :row_id)" if before is not None else ""
+    rows = await fetch_all(
+        session,
+        f"""
+        WITH cutoff AS (SELECT COALESCE(CAST(:as_of AS timestamptz), statement_timestamp()) AS as_of),
+        page AS (
+            SELECT id, stream_kind, stream_generation, source_epoch, seq, event_key,
+                   {fields}, {stamp} AS updated_at
+            FROM {table}
+            WHERE tenant_id = :tid AND state = 'QUARANTINED'
+              AND {stamp} <= (SELECT as_of FROM cutoff) {position}
+            ORDER BY {stamp} DESC, id DESC LIMIT :take
+        )
+        SELECT cutoff.as_of, page.* FROM cutoff LEFT JOIN page ON TRUE
+        ORDER BY page.updated_at DESC, page.id DESC
+        """,
+        {"tid": tenant_id, "take": limit + 1, "as_of": as_of, "before": before, "row_id": row_id},
+    )
+    snapshot = _as_utc(rows[0]["as_of"]).isoformat()
+    items = [
+        {**{k: v for k, v in row.items() if k != "as_of"}, "id": str(row["id"])}
+        for row in rows[:limit] if row["id"] is not None
+    ]
+    next_cursor = None
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        next_cursor = f"{prefix}{snapshot}|{_as_utc(last['updated_at']).isoformat()}|{last['id']}"
+    return {"items": items, "scope": "LOCAL", "as_of": snapshot, "next_cursor": next_cursor}
 
 
 async def list_quarantine(session: AsyncSession, *, tenant_id: UUID) -> list[dict[str, Any]]:
-    profile = await get_profile(session)
-    role = str((profile or {}).get("role") or "EDGE").upper()
-    if role == "EDGE":
-        rows = await fetch_all(
-            session,
-            "SELECT id, stream_kind, seq, event_key, error_code, error_message, updated_at FROM replication_outbox WHERE tenant_id = :tid AND state = 'QUARANTINED' ORDER BY updated_at DESC LIMIT 200",
-            {"tid": tenant_id},
-        )
-    else:
-        rows = await fetch_all(
-            session,
-            "SELECT id, origin_installation_id, stream_kind, seq, event_key, reason_code AS error_code, received_at AS updated_at FROM replication_inbox WHERE tenant_id = :tid AND state = 'QUARANTINED' ORDER BY received_at DESC LIMIT 200",
-            {"tid": tenant_id},
-        )
-    return [{**r, "id": str(r["id"])} for r in rows]
+    return (await list_quarantine_page(session, tenant_id=tenant_id))["items"]
 
 
 async def retry_quarantine_item(session: AsyncSession, *, tenant_id: UUID, item_id: UUID) -> dict[str, Any]:

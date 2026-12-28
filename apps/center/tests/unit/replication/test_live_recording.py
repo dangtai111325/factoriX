@@ -31,8 +31,8 @@ SIGNAL = UUID("33333333-3333-4333-8333-333333333333")
 MODEL = UUID("44444444-4444-4444-8444-444444444444")
 RESOURCE = UUID("55555555-5555-4555-8555-555555555555")
 DB = f"fx_t_{TENANT.hex}"
-SUB = "sub_direct_tph"
-STABLE = "st_direct_tph"
+SUB = "sub_direct_rate"
+STABLE = "st_direct_rate"
 
 STABLE_COLUMNS = [
     {"name": "ts", "td_type": "TIMESTAMP", "role": "time_key"},

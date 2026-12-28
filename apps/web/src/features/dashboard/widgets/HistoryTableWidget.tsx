@@ -9,10 +9,10 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import type { WidgetRendererProps } from '../types';
-import { formatTime, formatValue } from '../format';
+import { formatNumber, formatTime, formatValue } from '../format';
 import { historyNotes, uniqueNotes } from './data';
 import { BodyMessage, decimalsOf, FOOTNOTE_H, Footnote, optEnum, optInt, seriesColor, StateDot } from './shared';
-import { fitColumns, TableShell, tableScale, tdStyle, thStyle, type Col } from './tableKit';
+import { TableShell, tableScale, tdStyle, thStyle, type Col } from './tableKit';
 import type { DataState } from '../types';
 
 interface Row {
@@ -63,12 +63,12 @@ export function HistoryTableWidget({ options: o, data, theme, size, mode }: Widg
   if (!data.series.length) return <BodyMessage theme={theme} text="No sources" hint={mode === 'edit' ? 'Bind one or more sources' : null} />;
 
   const multi = data.series.length > 1;
-  const all: Col[] = [{ key: 'time', label: 'Time', priority: 0, minWidth: 150 }];
-  if (multi) all.push({ key: 'series', label: 'Series', priority: 1, minWidth: 90 });
-  all.push({ key: 'value', label: 'Value', align: 'right', priority: 0, minWidth: 72 });
-  all.push({ key: 'quality', label: 'Quality', priority: 2, minWidth: 84 });
-  const cols = fitColumns(all, size.width / fs);
-  const hasQuality = cols.some((c) => c.key === 'quality');
+  const cols: Col[] = [{ key: 'time', label: 'Time', priority: 0, minWidth: 164 }];
+  if (multi) cols.push({ key: 'series', label: 'Series', priority: 1, minWidth: 120 });
+  cols.push({ key: 'value', label: 'Value', align: 'right', priority: 0, minWidth: 104 });
+  cols.push({ key: 'quality', label: 'Quality', priority: 2, minWidth: 102 });
+  // Every historical row needs its source and quality, even in the smallest panel.
+  const minWidth = cols.reduce((sum, col) => sum + col.minWidth, 0);
 
   const truncNote = truncated.length ? `Truncated (${truncated.join(', ')}): only the points returned are listed — narrow the time range for more` : '';
   const footerH = 26;
@@ -81,7 +81,7 @@ export function HistoryTableWidget({ options: o, data, theme, size, mode }: Widg
       ) : null}
       <div style={{ height: footerH, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: Math.max(10, fontSize - 1), color: theme.text_muted, padding: '0 2px' }}>
         <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {rows.length ? `${(cur * pageSize + 1).toLocaleString('en-US')}–${(cur * pageSize + slice.length).toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')}` : '0 rows'}
+          {rows.length ? `${formatNumber(cur * pageSize + 1, 0)}–${formatNumber(cur * pageSize + slice.length, 0)} of ${formatNumber(rows.length, 0)}` : '0 rows'}
         </span>
         <span style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
           <PagerButton theme={theme} label="‹" title="Previous page" disabled={cur <= 0} onClick={() => setPage(cur - 1)} />
@@ -105,11 +105,11 @@ export function HistoryTableWidget({ options: o, data, theme, size, mode }: Widg
   }
 
   return (
-    <TableShell theme={theme} fontSize={fontSize} footer={footer}>
+    <TableShell minWidth={Math.ceil(minWidth * fs)} theme={theme} fontSize={fontSize} footer={footer}>
       <thead>
         <tr>
           {cols.map((c) => (
-            <th key={c.key} style={thStyle(theme, fontSize, pad, c.align)}>
+            <th key={c.key} style={{ ...thStyle(theme, fontSize, pad, c.align), width: (100 * c.minWidth / minWidth) + '%' }}>
               {c.label}
             </th>
           ))}
@@ -135,7 +135,6 @@ export function HistoryTableWidget({ options: o, data, theme, size, mode }: Widg
                   content = (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: r.v === null || r.v === undefined ? theme.text_muted : theme.text }}>
                       {formatValue(r.v, { decimals, unit: null, showUnit: false })}
-                      {!hasQuality && st !== 'good' ? <StateDot state={st} theme={theme} title={st} /> : null}
                     </span>
                   );
                 else if (c.key === 'quality')
@@ -152,7 +151,7 @@ export function HistoryTableWidget({ options: o, data, theme, size, mode }: Widg
                     </span>
                   );
                 return (
-                  <td key={c.key} style={tdStyle(theme, pad, c.align)}>
+                  <td key={c.key} style={{ ...tdStyle(theme, pad, c.align), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                     {content}
                   </td>
                 );

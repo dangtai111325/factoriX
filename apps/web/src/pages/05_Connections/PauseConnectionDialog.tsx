@@ -2,11 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ConnectionItem, SignalItem } from '../../types';
 import { fetchSignalsUsage } from '../../lib/impactApi';
+import { countLabel } from '../../lib/countLabel';
 import { ModelUsageList, useModelUsage } from '../08_SignalsCatalog/ModelUsageList';
-
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
 
 /**
  * R3-CN-02: pausing a connection is confirmed and states its impact: how many signals stop
@@ -44,12 +41,12 @@ export const PauseConnectionDialog: React.FC<{
   const summary =
     signalCount === 0
       ? 'No signal is collected through this connection, so nothing stops.'
-      : `${plural(signalCount, 'signal stops', 'signals stop')} collecting${
+      : `${countLabel(signalCount, 'signal stops', 'signals stop')} collecting${
           modelCount === null
             ? '.'
             : modelCount === 0
-              ? '. No data model uses them.'
-              : `. ${plural(modelCount, 'data model uses', 'data models use')} them: those fields keep their last value, marked "Paused", until you resume. Fields from other connections keep updating.`
+              ? '. No data models are affected.'
+              : `. ${countLabel(modelCount, 'data model uses', 'data models use')} ${signalCount === 1 ? 'it' : 'them'}. The affected fields keep their last value, marked "Paused", until you resume. Fields from other connections keep updating.`
         }`;
 
   return (

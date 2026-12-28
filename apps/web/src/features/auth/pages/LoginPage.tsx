@@ -16,7 +16,6 @@ export const LoginPage: React.FC = () => {
   const [params] = useSearchParams()
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
-  const [rememberDevice, setRememberDevice] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [serverError, setServerError] = useState('')
   const [pending, setPending] = useState(false)
@@ -53,7 +52,7 @@ export const LoginPage: React.FC = () => {
 
       {(location.state as { expired?: boolean } | null)?.expired && (
         <div className="mt-6">
-          <AuthAlert>Your session ended. Sign in again to return to the previous page.</AuthAlert>
+          <AuthAlert tone="info">Your session ended. Sign in again to return to the previous page.</AuthAlert>
         </div>
       )}
       {params.get('created') === '1' && (
@@ -63,7 +62,7 @@ export const LoginPage: React.FC = () => {
       )}
       {params.get('setup') === 'done' && (
         <div className="mt-6">
-          <AuthAlert>Setup already completed. Sign in with an existing administrator account.</AuthAlert>
+          <AuthAlert tone="info">This installation is ready. Sign in with your existing account.</AuthAlert>
         </div>
       )}
       {params.get('reset') === 'success' && (
@@ -93,16 +92,7 @@ export const LoginPage: React.FC = () => {
           placeholder="Enter your password"
           error={errors.password}
         />
-        <div className="flex items-center justify-between text-[14px] pt-0.5">
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[#334568]">
-            <input
-              type="checkbox"
-              checked={rememberDevice}
-              onChange={(e) => setRememberDevice(e.target.checked)}
-              className="w-4 h-4 rounded border-[#D4DFEC] text-[#EF1B24] accent-[#EF1B24] focus:ring-[#EF1B24] cursor-pointer"
-            />
-            <span className="text-[14px] text-[#334568]">Remember this device</span>
-          </label>
+        <div className="flex justify-end text-[14px] pt-0.5">
           <Link to="/forgot-password" className="font-semibold text-[#EF1B24] no-underline hover:underline">
             Forgot password?
           </Link>
@@ -114,31 +104,14 @@ export const LoginPage: React.FC = () => {
         </button>
       </form>
 
-      <div className="my-6 flex items-center gap-3 text-[#94A3B8] text-[13px]">
-        <div className="h-px flex-1 bg-[#E3EAF3]" />
-        or
-        <div className="h-px flex-1 bg-[#E3EAF3]" />
-      </div>
-
-      {isFirstRun ? (
+      {isFirstRun && (
         <Link
           to="/register"
-          className="w-full min-h-[50px] rounded-[10px] border border-[#E3EAF3] bg-white hover:bg-[#F9FAFC] transition-colors flex items-center justify-center gap-1.5 text-[15px] text-[#334568] no-underline shadow-sm font-normal"
+          className="mt-6 flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-[#E3EAF3] bg-white text-[15px] font-semibold text-[#334568] hover:bg-[#F9FAFC]"
         >
-          <span>Don’t have an account?</span>
-          <span className="font-bold text-[#EF1B24] inline-flex items-center gap-0.5">
-            Sign up now
-            <ChevronRight className="w-4 h-4" />
-          </span>
+          Create the first administrator
+          <ChevronRight className="w-4 h-4" aria-hidden="true" />
         </Link>
-      ) : (
-        <div
-          className="w-full min-h-[50px] rounded-[10px] border border-[#E3EAF3] bg-[#F9FAFD] flex items-center justify-center gap-1.5 text-[15px] text-[#94A3B8] shadow-sm font-normal cursor-not-allowed"
-          aria-disabled="true"
-          title="Initial setup already completed"
-        >
-          <span>Setup already completed</span>
-        </div>
       )}
 
       <AuthStatusFooter variant="login" />

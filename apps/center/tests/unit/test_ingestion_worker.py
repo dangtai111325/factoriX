@@ -1522,3 +1522,97 @@ async def test_compact_latest_rechecks_racing_insert_or_update_and_notifies_once
     assert len(conn.execute.await_args.args[2]) == 1
     assert "last_good_source_time" not in states[sid]
     assert states[sid]["retained_good"] == '{"v":0}'
+
+
+@pytest.mark.asyncio
+async def test_shutdown_wakes_both_lanes_before_waiting_for_consumers():
+    pg = MagicMock(close=AsyncMock())
+    worker = IngestionWorker(pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=50)
+    entered = set()
+    together = asyncio.Event()
+
+    async def stop_lane(name, *, drain_timeout_s):
+        assert 0 < drain_timeout_s <= 0.4
+        assert worker._wake_live.is_set() and worker._wake_legacy.is_set()
+        entered.add(name)
+        if len(entered) == 2:
+            together.set()
+        await together.wait()
+        return True
+
+    from functools import partial
+    worker._live_consumer = MagicMock(stop=partial(stop_lane, "live"))
+    worker._legacy_consumer = MagicMock(stop=partial(stop_lane, "replay"))
+    assert await worker.stop(drain_timeout_s=0.4)
+    assert entered == {"live", "replay"}
+    pg.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stalled_consumers_and_batcher_do_not_consume_separate_stop_budgets(caplog):
+    pg = MagicMock(close=AsyncMock())
+    worker = IngestionWorker(pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=50)
+    stalled = asyncio.Event()
+    started = []
+
+    async def stop_lane(*, drain_timeout_s):
+        started.append(drain_timeout_s)
+        await stalled.wait()
+
+    worker._live_consumer = MagicMock(stop=stop_lane)
+    worker._legacy_consumer = MagicMock(stop=stop_lane)
+    worker._batcher_task = batch = asyncio.create_task(stalled.wait())
+    assert not await asyncio.wait_for(worker.stop(drain_timeout_s=0.05), timeout=0.6)
+    assert batch.cancelled() and len(started) == 2
+    assert "queued_live=0 queued_replay=0" in caplog.text
+    pg.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_failure_never_reports_success():
+    pg = MagicMock(close=AsyncMock(side_effect=OSError("unavailable")))
+    worker = IngestionWorker(pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=50)
+    assert not await worker.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["live", "legacy"])
+async def test_retry_of_admitted_work_during_drain_is_incomplete_even_before_deadline(lane, caplog):
+    from factorix.application.ingestion.common import _WorkerStoppingRetry
+
+    worker = IngestionWorker(
+        pg_store=MagicMock(close=AsyncMock()), tdengine=MagicMock(), batch_size=1, flush_ms=10,
+    )
+    worker._get_catalog = AsyncMock(side_effect=_WorkerStoppingRetry("PostgreSQL timed out"))
+    admitted = asyncio.Event()
+
+    async def process(batch):
+        admitted.set()
+        await worker._stop_event.wait()
+        await worker._persist_tenant_batch(uuid4(), [(env, MagicMock()) for env in batch])
+
+    worker._process_batch = process
+    worker._batcher_task = asyncio.create_task(worker._batcher_loop())
+    message = MagicMock(body=b"{}", message_id="admitted", headers={}, redelivered=False)
+    submit = worker.handle_live_message if lane == "live" else worker.handle_legacy_message
+    task = asyncio.create_task(submit(message))
+    await asyncio.wait_for(admitted.wait(), timeout=1)
+    assert not await worker.stop(drain_timeout_s=1)
+    assert await task == ConsumeOutcome.RETRY
+    assert "deferred admitted observations for retry: count=1" in caplog.text
+    assert "Ingestion deadline reached" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_earlier_retries_and_requeue_of_unadmitted_deliveries_are_clean():
+    worker = IngestionWorker(pg_store=MagicMock(close=AsyncMock()), tdengine=MagicMock())
+    worker.metrics.retried_total = 17
+
+    async def drain(*, drain_timeout_s):
+        assert await worker.handle_live_message(MagicMock()) == ConsumeOutcome.REQUEUE_ON_STOP
+        assert await worker.handle_legacy_message(MagicMock()) == ConsumeOutcome.REQUEUE_ON_STOP
+        return True
+
+    worker._live_consumer = MagicMock(stop=drain)
+    assert await worker.stop(drain_timeout_s=1)
+    assert worker.metrics.retried_total == 17

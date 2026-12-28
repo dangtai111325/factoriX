@@ -1,3 +1,4 @@
+import { displayLocale, displayNumber } from '../../lib/displayFormat';
 /**
  * Historian — explore time-series values, state changes and stored records (plan §8.3).
  *
@@ -106,7 +107,7 @@ import {
   stateFromSpec,
   statusText,
   toLocalInput,
-  TZ_LABEL,
+  timeZoneLabel,
   ViewState,
 } from './historianModel';
 import { Banner, EmptyState, errorText, ErrorBanner, PageHeader, Segmented, selectCls, Skeleton } from './hsUi';
@@ -598,7 +599,7 @@ export const HistorianExplorerPage: React.FC = () => {
         kind: 'quality',
         series: s,
         title: `Quality ${e.from_state} → ${e.to_state}`,
-        detail: [e.samples != null ? `${e.samples.toLocaleString()} rows` : '', Number.isFinite(until) ? `until ${formatClock(until)}` : ''].filter(Boolean).join(' · ') || undefined,
+        detail: [e.samples != null ? `${e.samples.toLocaleString(displayLocale())} rows` : '', Number.isFinite(until) ? `until ${formatClock(until)}` : ''].filter(Boolean).join(' · ') || undefined,
       });
     }
     for (const s of allSeries) {
@@ -671,6 +672,8 @@ export const HistorianExplorerPage: React.FC = () => {
     ...Array.from(new Set(allSeries.flatMap((s) => s.notes))),
   ].slice(0, 6);
   const downsampled = allSeries.some((s) => s.downsampled);
+  const reconstructionUnavailable = state.mode === 'reconstructed' &&
+    allSeries.some((s) => s.status === 'UNAVAILABLE' && s.requestedMode === 'reconstructed');
 
   // ------------------------------------------------------------------ actions
   const toggleSource = (it: PickItem) => {
@@ -739,7 +742,7 @@ export const HistorianExplorerPage: React.FC = () => {
   const customA = fromLocalInput(customFrom);
   const customB = fromLocalInput(customTo);
   const customError =
-    customA == null || customB == null ? 'Enter a start and an end.' : customB <= customA ? 'The end must be after the start.' : customB - customA > MAX_RANGE_MS ? 'At most 366 days.' : null;
+    customA == null || customB == null ? (!customFrom || !customTo ? 'Enter a start and an end.' : 'Use a valid, unambiguous time in ' + timeZoneLabel() + '.') : customB <= customA ? 'The end must be after the start.' : customB - customA > MAX_RANGE_MS ? 'At most 366 days.' : null;
 
   // copy link
   const copyLink = async () => {
@@ -865,6 +868,10 @@ export const HistorianExplorerPage: React.FC = () => {
   };
   const doExport = async (fmt: 'csv' | 'json') => {
     if (!state.sources.length || exporting) return;
+    if (reconstructionUnavailable) {
+      showToast({ tone: 'error', message: 'Cannot export unavailable reconstruction. Choose Raw for snapshots or remove the source.' });
+      return;
+    }
     const ctrl = new AbortController();
     setExporting({ fmt, startedAt: Date.now(), ctrl });
     const { startMs, endMs } = resolveRange(state.range);
@@ -888,13 +895,14 @@ export const HistorianExplorerPage: React.FC = () => {
         },
         ctrl.signal,
       );
+      if (ctrl.signal.aborted) return;
       setJobs((prev) => [job, ...(prev || []).filter((j) => j.id !== job.id)]);
       const ready = ['COMPLETED', 'READY'].includes(String(job.status).toUpperCase());
       if (ready) triggerDownload(job);
       showToast({
         tone: job.truncated_series?.length ? 'error' : 'success',
         message: ready
-          ? `${fmt.toUpperCase()} export ready: ${(job.row_count ?? 0).toLocaleString()} rows · ${formatBytes(job.byte_size)}.${job.truncated_series?.length ? ` Row limit reached for ${job.truncated_series.join(', ')}.` : ''}`
+          ? `${fmt.toUpperCase()} export ready: ${(job.row_count ?? 0).toLocaleString(displayLocale())} rows · ${formatBytes(job.byte_size)}.${job.truncated_series?.length ? ` Row limit reached for ${job.truncated_series.join(', ')}.` : ''}`
           : `Export ${String(job.status).toLowerCase()}. Follow it in the Exports tab.`,
         action: ready ? { label: 'Download again', run: () => triggerDownload(job) } : { label: 'Open exports', run: () => patch({ tab: 'exports' }) },
       });
@@ -925,7 +933,7 @@ export const HistorianExplorerPage: React.FC = () => {
   const [explainOpen, setExplainOpen] = useState(false);
 
   const exportSummary = state.sources.length
-    ? `${state.sources.length} series · ${rangeLabel(state.range)} · ${modeDef.label}${totalRows ? ` · about ${totalRows.toLocaleString()} rows` : ''}. Every stored row is exported (not the chart buckets); times are UTC ISO-8601.`
+    ? `${state.sources.length} series · ${rangeLabel(state.range)} · ${modeDef.label}${totalRows ? ` · about ${totalRows.toLocaleString(displayLocale())} rows` : ''}. Every stored row is exported (not the chart buckets); times are UTC ISO-8601.`
     : 'Pick at least one series first.';
 
   // ------------------------------------------------------------------ render
@@ -1061,7 +1069,7 @@ export const HistorianExplorerPage: React.FC = () => {
           <Button type="button" size="sm" variant="ghost" onClick={() => { setCustomOpen(false); if (state.range.kind === 'abs') setRange({ kind: 'preset', preset: '1h' }); }}>
             Back to presets
           </Button>
-          <span className="text-[11px] text-[#657794]">{customError || `Times in ${TZ_LABEL}`}</span>
+          <span className="text-[11px] text-[#657794]">{customError || `Times in ${timeZoneLabel()}`}</span>
         </form>
       )}
       <p className="text-[12px] text-[#657794] px-0.5">
@@ -1239,7 +1247,7 @@ export const HistorianExplorerPage: React.FC = () => {
         />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#657794]">
           <span>
-            {formatDateTime(win.startMs)} → {formatDateTime(win.endMs)} · times in {TZ_LABEL}
+            {formatDateTime(win.startMs)} → {formatDateTime(win.endMs)} · {timeZoneLabel(win.startMs)} · numbers {displayLocale()} ({displayNumber(1234.56)})
           </span>
           <span>Drag on the chart to zoom · click a point to inspect it</span>
           <span className="inline-flex items-center gap-2">
@@ -1251,7 +1259,7 @@ export const HistorianExplorerPage: React.FC = () => {
             ))}
           </span>
           {compareSeries.length > 0 && <span>Dashed = {compareLabel}</span>}
-          {downsampled && <span className="font-semibold text-[#334568]">Long range: values are averaged per time bucket on the server (band = min/max).</span>}
+          {downsampled && <span className="font-semibold text-[#334568]">The chart shows averages with a min–max band. Last uses the final reading. Shorten the time range to inspect individual readings and quality.</span>}
         </div>
         {notes.length > 0 && (
           <ul className="text-[11px] text-[#657794] space-y-0.5">
@@ -1278,16 +1286,28 @@ export const HistorianExplorerPage: React.FC = () => {
           {rangeNotice.message}
         </Banner>
       )}
+      {reconstructionUnavailable && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-950">
+          Reconstructed history is unavailable for at least one source. Remove it before exporting, or
+          <button type="button" onClick={() => patch({ mode: 'operational' })} className="ml-1 font-semibold underline">switch to Raw</button>.
+        </div>
+      )}
       {exporting && (
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[12px] text-blue-900">
           <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
           <span className="flex-1 min-w-0">
-            Preparing {exporting.fmt.toUpperCase()} export of {state.sources.length} series{totalRows ? ` (about ${totalRows.toLocaleString()} rows)` : ''}… {Math.round((Date.now() - exporting.startedAt) / 1000)} s
+            Preparing {exporting.fmt.toUpperCase()} export of {state.sources.length} series{totalRows ? ` (about ${totalRows.toLocaleString(displayLocale())} rows)` : ''}… {Math.round((Date.now() - exporting.startedAt) / 1000)} s
           </span>
           <div className="w-40 h-1.5 rounded-full bg-blue-100 overflow-hidden" aria-hidden="true">
             <div className="h-full w-1/3 bg-blue-500 animate-pulse" />
           </div>
-          <Button size="sm" variant="outline" onClick={() => exporting.ctrl.abort()}>
+          <Button size="sm" variant="outline" onClick={() => {
+            exporting.ctrl.abort();
+            showToast({
+              message: 'Export request stopped. If the file already finished, you can find it in Exports.',
+              action: { label: 'Open exports', run: () => patch({ tab: 'exports' }) },
+            });
+          }}>
             Cancel
           </Button>
         </div>
@@ -1423,7 +1443,7 @@ export const HistorianExplorerPage: React.FC = () => {
                 onChange={(id) => patch({ tab: id as HistorianTab })}
                 tabs={[
                   { id: 'trend', label: 'Trend' },
-                  { id: 'records', label: downsampled ? 'Records (buckets)' : 'Records', count: recordCount ? recordCount.toLocaleString() : undefined },
+                  { id: 'records', label: downsampled ? 'Records (buckets)' : 'Records', count: recordCount ? recordCount.toLocaleString(displayLocale()) : undefined },
                   { id: 'events', label: 'Events', count: eventRows.filter((e) => e.kind !== 'storage').length },
                   { id: 'exports', label: 'Exports', count: jobs ? jobs.length : undefined },
                 ]}

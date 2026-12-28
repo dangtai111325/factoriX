@@ -8,6 +8,7 @@ import {
   buildApplyPayload,
   canApplyUpdate,
   canCheckUpdates,
+  checkedResultAge,
   compactHistory,
   describePhase,
   describeUpdateStatus,
@@ -242,4 +243,15 @@ test('local history records meaningful status transitions compactly', () => {
   assert.equal(history[4].target_version, '2.0.0');
   assert.equal(history[4].release_id, 'rel-2');
   assert.equal(history[4].release_notes, 'Fixes and improvements');
+});
+
+test('only completed release checks age, refresh never renews the stored timestamp', () => {
+  const saved = { phase: 'available' as const, updated_at: '2026-01-01T10:00:00Z' };
+  const time = Date.parse(saved.updated_at);
+  assert.equal(checkedResultAge(saved, time), 'Checked less than a minute ago');
+  assert.equal(checkedResultAge(saved, time + 300000), 'Checked 5 min ago');
+  assert.equal(checkedResultAge({ ...saved, phase: 'up_to_date' }, time + 7200000), 'Checked 2 h ago');
+  assert.equal(checkedResultAge({ ...saved, phase: 'committed' }, time), null);
+  assert.equal(checkedResultAge({ phase: 'up_to_date' }, time), 'Check time unknown');
+  assert.match(checkedResultAge(saved, time - 120000) || '', /ahead/);
 });

@@ -1,6 +1,7 @@
+import { displayTimeZone, displayTimestamp } from '../../../lib/displayFormat';
 /** Studio dialogs: validation issues, publish, version conflict, revisions (view / restore), save as template. */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, History, RotateCcw, TriangleAlert } from 'lucide-react';
+import { CircleAlert, History, RotateCcw, TriangleAlert } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { ConfirmDialog } from '../../../components/common/ConfirmDialog';
 import { Dialog, timeAgo } from '../../13_DataModels/ui';
@@ -12,21 +13,21 @@ import { resolveTheme } from '../../../features/dashboard/theme';
 import type { CustomSymbolDef, DashboardDocument, RegistryLimits, RevisionSummary, SourceResource, ThemePreset, ValidationIssue, WidgetTypeDef } from '../../../features/dashboard/types';
 import { baseName, CustomSymbolError, customSymbolDef, readCustomSymbolFile, type ImportedSymbolImage } from '../../../features/dashboard/canvas/importCustomSymbol';
 
+import { ValidationSummary } from './ValidationSummary';
+
 // ------------------------------------------------------------------ issues list
 
+type IssueLocation = (id: string, bindingId?: string) => { title: string; source: string | null } | null;
+
 export const IssueList: React.FC<{
+  doc: DashboardDocument;
   issues: ValidationIssue[];
-  widgetTitle: (id: string) => string | null;
+  widgetTitle: IssueLocation;
   onPick?: (issue: ValidationIssue) => void;
-}> = ({ issues, widgetTitle, onPick }) => {
+}> = ({ doc, issues, widgetTitle, onPick }) => {
   const errors = issues.filter((i) => i.severity === 'error');
   const warnings = issues.filter((i) => i.severity !== 'error');
-  if (!issues.length)
-    return (
-      <p className="flex items-center gap-2 text-[13px] text-emerald-800">
-        <CircleCheck className="w-4 h-4" aria-hidden="true" /> No issue found: every widget is valid and every data source resolves.
-      </p>
-    );
+  if (!issues.length) return <ValidationSummary doc={doc} />;
   return (
     <div className="space-y-2">
       <p className="text-[12px] text-[#334568]">
@@ -36,21 +37,21 @@ export const IssueList: React.FC<{
       </p>
       <ul className="space-y-1 max-h-[50vh] overflow-y-auto">
         {[...errors, ...warnings].map((i, k) => {
-          const title = i.widget_id ? widgetTitle(i.widget_id) : null;
+          const location = i.widget_id ? widgetTitle(i.widget_id, i.binding_id) : null;
           const body = (
             <>
               {i.severity === 'error' ? <CircleAlert className="w-4 h-4 text-red-600 shrink-0 mt-px" aria-hidden="true" /> : <TriangleAlert className="w-4 h-4 text-amber-600 shrink-0 mt-px" aria-hidden="true" />}
-              <span className="min-w-0">
-                {title !== null && i.widget_id && <span className="block text-[11px] font-semibold text-[#111B37]">{title || i.widget_id}</span>}
-                <span className="block text-[12px] text-[#334568]">{i.message}</span>
-                <span className="block text-[10px] font-mono text-[#94A3B8]">{i.code}</span>
+              <span className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                {i.widget_id && <span className="block text-[13px] font-semibold text-[#111B37]">{location?.title || i.widget_id}</span>}
+                {location?.source && <span className="block text-[12px] font-medium text-[#334568]">{location.source}</span>}
+                <span className="block text-[12px] text-[#475569]" title={i.code}>{i.message}</span>
               </span>
             </>
           );
           return (
             <li key={`${i.code}-${i.widget_id || ''}-${i.binding_id || ''}-${k}`}>
-              {onPick && i.widget_id ? (
-                <button type="button" onClick={() => onPick(i)} className="w-full flex items-start gap-2 p-2 rounded-lg border border-[#E3EAF3] text-left hover:bg-[#F9FAFD] hover:border-[#CBD5E1]" title="Select this widget">
+              {onPick && i.widget_id && location !== null ? (
+                <button type="button" onClick={() => onPick(i)} className="w-full flex items-start gap-2 p-2 rounded-lg border border-[#E3EAF3] text-left hover:bg-[#F9FAFD] hover:border-[#CBD5E1]" title={i.binding_id ? 'Show this data source' : 'Select this item'}>
                   {body}
                 </button>
               ) : (
@@ -65,20 +66,21 @@ export const IssueList: React.FC<{
 };
 
 export const ValidateDialog: React.FC<{
+  doc: DashboardDocument;
   open: boolean;
   loading: boolean;
   error: string | null;
   issues: ValidationIssue[];
-  widgetTitle: (id: string) => string | null;
+  widgetTitle: IssueLocation;
   onPick: (i: ValidationIssue) => void;
   onClose: () => void;
   onRerun: () => void;
-}> = ({ open, loading, error, issues, widgetTitle, onPick, onClose, onRerun }) => (
+}> = ({ doc, open, loading, error, issues, widgetTitle, onPick, onClose, onRerun }) => (
   <Dialog
     open={open}
     onClose={onClose}
     title="Validation"
-    subtitle="Checks the current draft (including unsaved changes): structure, limits, and that every data source resolves and fits its widget."
+    subtitle="Checks the layout and data sources, including unsaved changes. Select an issue to see where it occurs."
     width="md"
     footer={
       <>
@@ -91,11 +93,12 @@ export const ValidateDialog: React.FC<{
       </>
     }
   >
-    {loading ? <p className="text-[13px] text-[#657794]">Checking…</p> : error ? <p className="text-[12px] text-red-700">{error}</p> : <IssueList issues={issues} widgetTitle={widgetTitle} onPick={onPick} />}
+    {loading ? <p className="text-[13px] text-[#657794]">Checking…</p> : error ? <p className="text-[12px] text-red-700">{error}</p> : <IssueList doc={doc} issues={issues} widgetTitle={widgetTitle} onPick={onPick} />}
   </Dialog>
 );
 
 export const PublishDialog: React.FC<{
+  doc: DashboardDocument;
   open: boolean;
   dirty: boolean;
   checking: boolean;
@@ -103,11 +106,11 @@ export const PublishDialog: React.FC<{
   issues: ValidationIssue[];
   isEmpty: boolean;
   nextRevision: number;
-  widgetTitle: (id: string) => string | null;
+  widgetTitle: IssueLocation;
   onPick: (i: ValidationIssue) => void;
   onClose: () => void;
   onPublish: (note: string) => Promise<void>;
-}> = ({ open, dirty, checking, checkError, issues, isEmpty, nextRevision, widgetTitle, onPick, onClose, onPublish }) => {
+}> = ({ doc, open, dirty, checking, checkError, issues, isEmpty, nextRevision, widgetTitle, onPick, onClose, onPublish }) => {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -160,7 +163,7 @@ export const PublishDialog: React.FC<{
         ) : checkError ? (
           <p className="text-[12px] text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">The check failed ({checkError}); the server checks again when you publish.</p>
         ) : (
-          <IssueList issues={issues} widgetTitle={widgetTitle} onPick={onPick} />
+          (!showEmptyHint || issues.length > 0) && <IssueList doc={doc} issues={issues} widgetTitle={widgetTitle} onPick={onPick} />
         )}
         <div>
           <label htmlFor="publish-note" className="block text-[12px] font-semibold text-[#334568] mb-1">
@@ -281,7 +284,7 @@ export const RevisionsDialog: React.FC<{
                     Revision {r.revision}
                     {r.revision === publishedRevision && <span className="ml-2 text-[10px] font-bold uppercase text-emerald-700">Published</span>}
                   </div>
-                  <div className="text-[11px] text-[#657794] truncate" title={new Date(r.published_at).toLocaleString()}>
+                  <div className="text-[11px] text-[#657794] truncate" title={displayTimestamp(r.published_at, false) + ' ' + displayTimeZone()}>
                     {timeAgo(r.published_at)}
                     {r.published_by_name || r.published_by ? ` · ${r.published_by_name || r.published_by}` : ''} · {r.widget_count} widget{r.widget_count === 1 ? '' : 's'}
                   </div>
@@ -562,7 +565,7 @@ export const CustomSymbolDialog: React.FC<{
             value={name}
             maxLength={120}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Tank site A"
+            placeholder="e.g. Process unit"
           />
         </div>
         <div

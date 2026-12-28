@@ -4,11 +4,40 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from factorix.application.data_api.contracts_v1 import LatestBatch, LatestValue
 from factorix.application.integration_access import Principal
 from factorix.transport.http import data_api_v1 as api
+
+
+def test_public_discriminators_are_required_on_every_mapped_variant():
+    schema = api.public_schema()
+    registry = schema["components"]["schemas"]
+
+    def discriminators(node):
+        if isinstance(node, dict):
+            if "discriminator" in node:
+                yield node["discriminator"]
+            for value in node.values():
+                yield from discriminators(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from discriminators(value)
+
+    checked = set()
+    for union in discriminators(schema):
+        key = union["propertyName"]
+        for tag, ref in union["mapping"].items():
+            assert ref.startswith("#/components/schemas/")
+            name = ref.rsplit("/", 1)[1]
+            branch = registry[name]
+            assert key in branch["required"]
+            assert branch["properties"][key]["const"] == tag
+            checked.add((name, key))
+    assert {("AvailableItem", "status"), ("UnavailableItem", "status")} <= checked
 
 
 def test_v1_consumer_decodes_batch_and_openapi_after_optional_addition(monkeypatch):
@@ -55,6 +84,14 @@ def test_v1_consumer_decodes_batch_and_openapi_after_optional_addition(monkeypat
         assert set(declaration.get("required", [])) <= row.keys()
         assert set(row) <= declaration["properties"].keys()
         assert consume({**row,"future_optional":42}) == consume(row)
+        # An independent tolerant reader and a strict generated reader differ here.
+        assert declaration["additionalProperties"] is False
+        with pytest.raises(ValidationError) as error:
+            LatestBatch.model_validate({"items": [{**row, "future_optional": 42}]})
+        assert error.value.errors()[0]["type"] == "extra_forbidden"
+        with pytest.raises(ValidationError) as error:
+            LatestBatch.model_validate({"items": [{k: v for k, v in row.items() if k != "status"}]})
+        assert error.value.errors()[0]["type"] == "union_tag_not_found"
     assert [consume(row) for row in data["items"]] == [
         (a,"GOOD",True,int,0),(b,"GOOD",True,bool,False),(missing,"NOT_AVAILABLE"),(a,"GOOD",True,int,0)]
 

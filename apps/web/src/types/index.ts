@@ -89,6 +89,9 @@ export interface AcquisitionJob {
   enabled: boolean;
   version: number;
   field_count: number;
+  active_field_count?: number;
+  inactive_field_count?: number;
+  unbound_field_count?: number;
   source_config_json: Partial<SqlSourceConfig>;
 }
 

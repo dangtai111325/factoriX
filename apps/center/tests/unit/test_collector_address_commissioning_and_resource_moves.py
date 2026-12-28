@@ -20,13 +20,13 @@ from factorix.platform.errors import AppError
 
 
 def test_opc_address_patch_rewrites_source_time_node() -> None:
-    current = {"node_id": "ns=3;s=Devices.AA10-02.Electrical.voltage_1", "timestamp_node_id": "ns=2;s=Devices.AA10-01.Electrical.source_timestamp"}
-    check = validate_address_patch("opcua", current, {"timestamp_node_id": "ns=3;s=Devices.AA10-02.Electrical.source_timestamp"}, data_type="float64")
+    current = {"node_id": "ns=3;s=Devices.EQ47-02.Electrical.voltage_1", "timestamp_node_id": "ns=2;s=Devices.EQ47-01.Electrical.source_timestamp"}
+    check = validate_address_patch("opcua", current, {"timestamp_node_id": "ns=3;s=Devices.EQ47-02.Electrical.source_timestamp"}, data_type="float64")
     assert check.ok
-    assert check.address == {"node_id": current["node_id"], "timestamp_node_id": "ns=3;s=Devices.AA10-02.Electrical.source_timestamp"}
+    assert check.address == {"node_id": current["node_id"], "timestamp_node_id": "ns=3;s=Devices.EQ47-02.Electrical.source_timestamp"}
     removed = validate_address_patch("opcua", current, {"timestamp_node_id": None}, data_type="float64")
     assert removed.ok and "timestamp_node_id" not in removed.address
-    bad = validate_address_patch("opcua", current, {"node_id": "Devices.AA10-02"}, data_type="float64")
+    bad = validate_address_patch("opcua", current, {"node_id": "Devices.EQ47-02"}, data_type="float64")
     assert [e["code"] for e in bad.errors] == ["INVALID_NODE_ID"]
 
 
@@ -98,12 +98,12 @@ async def test_bulk_address_is_all_or_nothing_with_per_item_errors() -> None:
     good, stale = uuid4(), uuid4()
     db = _SignalDB(
         {good: {"version": 3, "status": "ACTIVE", "data_type": "float64", "display_name": "V1"}, stale: {"version": 5, "status": "ACTIVE", "data_type": "float64", "display_name": "V2"}},
-        {good: _source(edge, "ns=3;s=D.AA10-02.v1", "ns=2;s=D.AA10-01.ts"), stale: _source(edge, "ns=3;s=D.AA10-02.v2", "ns=2;s=D.AA10-01.ts")},
+        {good: _source(edge, "ns=3;s=D.EQ47-02.v1", "ns=2;s=D.EQ47-01.ts"), stale: _source(edge, "ns=3;s=D.EQ47-02.v2", "ns=2;s=D.EQ47-01.ts")},
     )
     body = collect.SignalBulkAddressIn(
         items=[
-            {"signal_id": str(good), "version": 3, "address_patch": {"timestamp_node_id": "ns=3;s=D.AA10-02.ts"}},
-            {"signal_id": str(stale), "version": 4, "address_patch": {"timestamp_node_id": "ns=3;s=D.AA10-02.ts"}},
+            {"signal_id": str(good), "version": 3, "address_patch": {"timestamp_node_id": "ns=3;s=D.EQ47-02.ts"}},
+            {"signal_id": str(stale), "version": 4, "address_patch": {"timestamp_node_id": "ns=3;s=D.EQ47-02.ts"}},
             {"signal_id": str(good), "version": 3, "address_patch": {"offset": 1}},
         ]
     )
@@ -112,21 +112,22 @@ async def test_bulk_address_is_all_or_nothing_with_per_item_errors() -> None:
         with pytest.raises(AppError) as exc:
             await collect.bulk_address_signals(None, uuid4(), uuid4(), body, "c")
         assert exc.value.status == 422 and exc.value.code == "BULK_ADDRESS_REJECTED"
+        assert "2 rows" in exc.value.message
         codes = {(e["index"], e["code"]) for e in exc.value.extra["item_errors"]}
         assert codes == {(1, "RESOURCE_VERSION_CONFLICT"), (2, "DUPLICATE"), (2, "UNKNOWN_FIELD")}
         assert db.executed == [] and bump.await_count == 0  # nothing written
 
         ok = collect.SignalBulkAddressIn(
             items=[
-                {"signal_id": str(good), "version": 3, "address_patch": {"timestamp_node_id": "ns=3;s=D.AA10-02.ts"}},
-                {"signal_id": str(stale), "version": 5, "address_patch": {"timestamp_node_id": "ns=2;s=D.AA10-01.ts"}},  # unchanged
+                {"signal_id": str(good), "version": 3, "address_patch": {"timestamp_node_id": "ns=3;s=D.EQ47-02.ts"}},
+                {"signal_id": str(stale), "version": 5, "address_patch": {"timestamp_node_id": "ns=2;s=D.EQ47-01.ts"}},  # unchanged
             ]
         )
         result = await collect.bulk_address_signals(None, uuid4(), uuid4(), ok, "c")
     assert result["count"] == 1 and result["unchanged"] == [str(stale)]
     updated = result["updated"][0]
     assert updated["signal_id"] == str(good) and updated["version"] == 4
-    assert updated["source"]["address_json"]["timestamp_node_id"] == "ns=3;s=D.AA10-02.ts"
+    assert updated["source"]["address_json"]["timestamp_node_id"] == "ns=3;s=D.EQ47-02.ts"
     statements = [sql for sql, _ in db.executed]
     assert any(sql.startswith("UPDATE signal_bindings SET valid_to") for sql in statements)
     new_binding = next(params for sql, params in db.executed if sql.startswith("INSERT INTO signal_bindings"))
@@ -185,7 +186,7 @@ def test_resource_edit_history_records_every_changed_field() -> None:
 @pytest.mark.asyncio
 async def test_move_rewrites_descendant_paths_with_typed_exact_prefix() -> None:
     tenant, actor, node, parent, site = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
-    current = {"id": node, "code": "AA10_01", "name": "AA10-01", "path_code": "T/F/L_1/AA10_01", "site_id": site, "version": 2, "type_key": "machine", "parent_id": uuid4()}
+    current = {"id": node, "code": "EQ47_01", "name": "EQ47-01", "path_code": "T/F/L_1/EQ47_01", "site_id": site, "version": 2, "type_key": "machine", "parent_id": uuid4()}
     target = {"id": parent, "code": "L2", "name": "Line 2", "path_code": "T/F/L2", "site_id": site, "version": 1, "type_key": "line"}
     executed: list[tuple[str, dict[str, Any]]] = []
 
@@ -198,9 +199,9 @@ async def test_move_rewrites_descendant_paths_with_typed_exact_prefix() -> None:
     sql, params = next((sql, params) for sql, params in executed if "SUBSTRING" in sql)
     assert "SUBSTRING(path_code FROM CAST(:pos AS integer))" in sql and "LIKE" not in sql
     assert "left(path_code, CAST(:prefix_len AS integer)) = CAST(:old_prefix AS text)" in sql
-    assert params["new_prefix"] == "T/F/L2/AA10_01"
-    assert params["pos"] == len("T/F/L_1/AA10_01") + 1 and isinstance(params["pos"], int)
-    assert params["old_prefix"] == "T/F/L_1/AA10_01/" and params["prefix_len"] == len(params["old_prefix"])
+    assert params["new_prefix"] == "T/F/L2/EQ47_01"
+    assert params["pos"] == len("T/F/L_1/EQ47_01") + 1 and isinstance(params["pos"], int)
+    assert params["old_prefix"] == "T/F/L_1/EQ47_01/" and params["prefix_len"] == len(params["old_prefix"])
 
 
 # ---------------------------------------------------------------------------------------- asyncpg typing

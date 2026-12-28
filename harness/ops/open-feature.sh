@@ -7,7 +7,7 @@ id=$1
 case "$id" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_-]*) fail 'Invalid task ID';; esac
 [ "${#id}" -le 64 ] || fail 'Invalid task ID'
 root=$(git rev-parse --show-toplevel); cd "$root"
-[ "$(git symbolic-ref --short HEAD)" = main ] || fail 'Run from the canonical main checkout'
+[ "$(git symbolic-ref --short HEAD)" = iiot-platform ] || fail 'Run from the canonical iiot-platform checkout'
 [ "$(basename "$root")" = repo ] || fail 'Expected canonical VPS layout .../repo'
 base=$(dirname "$root")/worktrees
 [ ! -L "$base" ] || fail 'Worktree parent must not be a symlink'
@@ -18,8 +18,8 @@ if [ -d "$path" ] && [ ! -L "$path" ] && git worktree list --porcelain | grep -F
 fi
 [ ! -e "$path" ] && [ ! -L "$path" ] || fail 'Refusing to reuse an unrelated path'
 [ -z "$(git status --porcelain)" ] || fail 'Canonical checkout is dirty'
-git fetch --no-tags origin main
-[ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || fail 'Sync the clean main checkout with verified remote main before branching'
+git fetch --no-tags origin iiot-platform
+[ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || fail 'Sync the clean iiot-platform checkout with verified remote iiot-platform before branching'
 # Do not silently reuse an existing remote task branch or hide a failed lookup.
 if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null; then fail 'Remote task branch already exists: resume it'; else rc=$?; [ "$rc" = 2 ] || exit "$rc"; fi
 mkdir -p "$base"

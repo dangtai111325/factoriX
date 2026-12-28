@@ -119,6 +119,12 @@ class Output(BaseModel):
     last_error: str | None
     pending: int
     failed: int
+    # Derived from retained delivery metadata, excluding tests and manual replays.
+    live_pending: int = 0
+    live_failed: int = 0
+    last_live_success_at: Timestamp | None = None
+    last_live_failure_at: Timestamp | None = None
+    next_read_at: Timestamp | None = None
 
 
 class Attempt(BaseModel):
@@ -146,3 +152,5 @@ class Delivery(BaseModel):
     last_error: str | None
     test: bool
     replay: bool
+    # Presence alone never authorizes replay. No encrypted body is returned.
+    body_retained: bool | None = None

@@ -7,9 +7,11 @@ import { useSubmit } from '../../../lib/useSubmit';
 import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { formatValue } from '../../../lib/format';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
-import { createModel, errorText, getModel, isDuplicateName, isVersionConflict, setRunning, specErrorsOf, updateModel } from '../api';
+import { createModel, errorText, getModel, isDuplicateName, isVersionConflict, specErrorsOf, updateModel } from '../api';
+import { validateBasics } from './validateBasics';
 import { useCatalog, usePreviewLoop, useValidation } from '../hooks';
 import { nodeAt, nodeText, tryParse } from '../json';
+import { outputSchema } from '../previewOutput';
 import {
   allFields,
   bodyMachines,
@@ -50,18 +52,17 @@ import {
   ModelDetail,
   ModelListItem,
   SAMPLE_MS_DEFAULT,
-  SAMPLE_MS_MAX,
-  SAMPLE_MS_MIN,
   SAMPLE_PRESETS,
   StrictSpec,
   ValueType,
   isContainer,
 } from '../types';
-import { Banner, JsonBlock, Skeleton, StateChip, fieldCls, labelCls, sampleLabel } from '../ui';
+import { Banner, JsonBlock, Skeleton, StateChip, countLabel, fieldCls, labelCls, sampleLabel } from '../ui';
 import { BodyTable, DropPlace, LiveCell, RowActions } from './BodyTable';
 import { MapAllDialog, PasteJsonDialog } from './BuilderDialogs';
 import { DataTree } from './DataTree';
 import { PreviewPane } from './PreviewPane';
+import { needsReview } from './PreviewFields';
 import { RuleDraft, RuleEditorDialog, RuleText } from './RuleEditor';
 import { StrictModelSection, useStrictModelControls } from './StrictModelSection';
 import { syncStrictOutputFields } from './strictModel';
@@ -70,6 +71,7 @@ interface Props {
   /** Model id, or null to create. */
   modelId: string | null;
   allowReplicaSummary: boolean;
+  canOperate: boolean;
   models: ModelListItem[];
   onCancel: () => void;
   onSaved: (id: string, message: string) => void;
@@ -172,7 +174,7 @@ const PaneResizer: React.FC<{ width: number; min: number; max: number; onChange:
   );
 };
 
-export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSummary, onCancel, onSaved }) => {
+export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSummary, canOperate, onCancel, onSaved }) => {
   const isEdit = Boolean(modelId);
   const catalog = useCatalog();
   const index = catalog.index;
@@ -213,6 +215,8 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   const [treeWidth, setTreeWidth] = useState<number>(initialTreeWidth);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shownStep = useRef(1);
+  const basicsRef = useRef<HTMLElement>(null);
+  const [focusBasicsError, setFocusBasicsError] = useState(false);
 
   useEffect(() => setPreviewOpen(wide || !lg), [wide, lg]);
 
@@ -252,12 +256,17 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   }, [load]);
 
   useEffect(() => {
-    // R4-DM-10: on first render the name input keeps its autofocus. Moving focus to the heading
-    // blurred it, which marked the form as touched and showed "Name is required." before any input.
-    if (shownStep.current === step) return;
+    const changed = shownStep.current !== step;
     shownStep.current = step;
-    headingRef.current?.focus();
-  }, [step]);
+    if (focusBasicsError && step === 1) {
+      // Wait for the error text and aria-invalid to be committed before moving focus.
+      const field = basicsRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)');
+      (field ?? headingRef.current)?.focus();
+      setFocusBasicsError(false);
+    } else if (changed) {
+      headingRef.current?.focus();
+    }
+  }, [step, focusBasicsError]);
 
   useEffect(() => {
     if (!notice) return;
@@ -315,19 +324,25 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     const res = preview.result;
     if (!res) return out;
     const byNode = new Map(res.fields.filter((f) => f.nodeId).map((f) => [f.nodeId!, f]));
-    const parsed = tryParse(res.body);
+    const parsed = byNode.size < fieldCount ? tryParse(res.body) : null;
     flatten(root).forEach((row) => {
       if (isContainer(row.node)) return;
       const f = byNode.get(row.node.uid);
-      if (f) out.set(row.node.uid, { text: displayValue(f.value), error: f.error, quality: f.quality, qualityReason: f.qualityReason ?? null });
+      if (f) out.set(row.node.uid, { text: f.literal ?? displayValue(f.value), error: f.error || f.typeIssue || null, quality: f.quality, qualityReason: f.qualityReason ?? null });
       else if (parsed) {
         const node = nodeAt(parsed, row.segments);
         if (node) out.set(row.node.uid, { text: nodeText(node), error: null });
       }
     });
     return out;
-  }, [preview.result, root]);
+  }, [preview.result, root, fieldCount]);
 
+  const schema = useMemo(
+    () => apiSpec.strict ? undefined : specBlocking ? null : outputSchema(apiSpec),
+    [apiSpec, specBlocking],
+  );
+  const flagged = preview.result?.fields.filter(needsReview).length ?? 0;
+  const canStart = canOperate && (!isEdit || detail?.state === 'PAUSED');
   const usedSignalIds = useMemo(() => new Set(bodySignalIds(root, index)), [root, index]);
   const machines = useMemo(() => bodyMachines(root, index), [root, index]);
   const ruleCount = fields.filter((f) => f.mode === 'calculated').length;
@@ -364,7 +379,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     setNotice(note ? { text: note, undo: true } : null);
   };
 
-  // ------------------------------------------------------------ strict two-Edge controls
+  // ------------------------------------------------------------ strict multi-Edge controls
   const handleStrictSpecChange = (next: StrictSpec | undefined, previous: StrictSpec | undefined) => {
     setStrict(next);
     if (next) {
@@ -386,7 +401,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     strictControls.validation.pending && strictControls.validation.issues.length === 0
       ? 'Strict mode is still verifying confirmed Edge origins and mirrored signals.'
       : `${strictControls.validation.issues.length || 1} strict issue${strictControls.validation.issues.length === 1 ? '' : 's'}: ${
-          strictControls.validation.issues[0]?.message || 'Complete the strict two-Edge configuration.'
+          strictControls.validation.issues[0]?.message || 'Complete the strict multi-Edge configuration.'
         }`;
   const toggleStrict = (enabled: boolean) => {
     if (enabled) {
@@ -595,14 +610,12 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   // ------------------------------------------------------------ step 1 validation
   const trimmedName = name.trim();
   const nameTaken = models.some((m) => m.id !== modelId && m.name.trim().toLowerCase() === trimmedName.toLowerCase());
-  const nameError = !trimmedName ? 'Name is required.' : trimmedName.length > 200 ? 'At most 200 characters.' : nameTaken ? 'Another data model already uses this name.' : nameConflict;
-  const sampleError =
-    !Number.isFinite(sampleMs) || sampleMs < SAMPLE_MS_MIN
-      ? `At least ${SAMPLE_MS_MIN} ms (0.2 s).`
-      : sampleMs > SAMPLE_MS_MAX
-      ? 'At most 1 hour (3600 s).'
-      : null;
-  const basicsValid = !nameError && !sampleError;
+  const { nameError, sampleError } = validateBasics(name, nameTaken, nameConflict, sampleMs);
+  const showBasicsErrors = () => {
+    setTouched(true);
+    setFocusBasicsError(true);
+    setStep(1);
+  };
 
   // ------------------------------------------------------------ save
   const save = useSubmit(async (run: boolean) => {
@@ -620,29 +633,25 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
     }, SAVE_TIMEOUT_MS);
     const payload = { name: trimmedName, description: description.trim(), sample_ms: sampleMs, spec: apiSpec };
     try {
-      let id = modelId;
-      let wasPaused = detail?.state === 'PAUSED';
-      if (isEdit && modelId && detail) {
-        const updated = await updateModel(modelId, detail.version, payload, ctrl.signal);
-        wasPaused = updated.state === 'PAUSED';
-      } else {
-        const created = await createModel({ ...payload, state: run ? 'RUNNING' : 'PAUSED' }, ctrl.signal);
-        id = created.id;
-        wasPaused = created.state === 'PAUSED';
-      }
-      if (run && id && wasPaused) await setRunning(id, true);
+      const saved = isEdit && modelId && detail
+        ? await updateModel(modelId, detail.version, {
+          ...payload, ...(run && detail.state === 'PAUSED' ? { resume_on_save: true } : {}),
+        }, ctrl.signal)
+        : await createModel({ ...payload, state: run ? 'RUNNING' : 'PAUSED' }, ctrl.signal);
+      if (!saved.id) throw new Error('Missing saved model identifier. Check the catalog before retrying.');
       guard.allowNext();
       setBaseline(fingerprint);
       notifyCatalogChanged('data_models');
-      onSaved(id!, isEdit ? `Saved “${trimmedName}”.${run ? ' It is running.' : ''}` : `Created “${trimmedName}”${run ? ' and started sampling' : ''}.`);
+      onSaved(saved.id, `${isEdit ? 'Saved' : 'Created'} “${trimmedName}”. ${saved.state === 'RUNNING'
+        ? 'Sampling is enabled.' : run ? 'The model remains paused. Check its settings before resuming.' : 'The model is paused.'}`);
     } catch (err) {
       if (timedOut) {
-        setSaveError('FactoriX did not answer in time. Your changes are kept on this page — retry in a moment.');
+        setSaveError('The server did not confirm the save in time. Check the model list in another tab before retrying. This draft is still here.');
         return;
       }
       if (isDuplicateName(err)) {
         setNameConflict('Another data model already uses this name.');
-        setStep(1);
+        showBasicsErrors();
         return;
       }
       if (isVersionConflict(err)) {
@@ -653,7 +662,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       if (issues.length) {
         setSaveIssues(issues);
         setStep(2);
-        // Same count as the body status bar ("N row(s) with errors"), not the raw issue count.
+        // Count rows with errors as the Body status bar does.
         const rows = errorsByUid(root, issues.filter((e) => e.severity !== 'warning')).size;
         const first = issues.find((e) => e.severity !== 'warning') || issues[0];
         setSaveError(`Not saved: ${rows} row${rows === 1 ? '' : 's'} need${rows === 1 ? 's' : ''} fixing. ${first.path ? `${first.path}: ` : ''}${first.message}`);
@@ -667,14 +676,27 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   });
 
   const requestCancel = () => {
+    if (save.pending || saving) return;
     if (dirty) setConfirmLeave(true);
     else onCancel();
   };
 
+  useEffect(() => {
+    if (step !== 3 || dialogOpen || guard.pending || saving || save.pending) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      event.preventDefault();
+      if (dirty) setConfirmLeave(true);
+      else onCancel();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [step, dialogOpen, guard.pending, saving, save.pending, dirty, onCancel]);
+
   const goStep = (n: number) => {
-    setTouched(true);
-    if (n > 1 && (!basicsValid || strictBlocking)) {
-      setStep(1);
+    if (n > 1 && (nameError || sampleError || strictBlocking)) {
+      showBasicsErrors();
       return;
     }
     setStep(n);
@@ -693,10 +715,18 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
 
   const unattached = issuesByUid.get(root.uid) || [];
   const jumpTo = (path: string, nodeId?: string) => {
-    const row = flatten(root).find((r) => r.node.uid === nodeId || r.pointer === path);
+    const rows = flatten(root);
+    const row = rows.find(r => r.node.uid === nodeId) ?? rows.find(r => r.pointer === path);
     if (!row) return;
+    setCollapsed(previous => {
+      const next = new Set(previous);
+      rows.forEach(parent => {
+        if (row.pointer.startsWith(parent.pointer + '/')) next.delete(parent.node.uid);
+      });
+      return next;
+    });
     setSelected(row.node.uid);
-    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${row.node.uid}"]`)?.focus());
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.node.uid)}"]`)?.focus());
   };
 
   if (loadState === 'loading') {
@@ -738,7 +768,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   }
 
   const stepNav = (
-    <ol className="flex flex-wrap items-center gap-1.5" aria-label="Steps">
+    <ol className="flex max-w-full flex-wrap items-center gap-1 sm:gap-1.5" aria-label="Steps">
       {STEPS.map((label, i) => {
         const n = i + 1;
         const current = step === n;
@@ -749,7 +779,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               type="button"
               aria-current={current ? 'step' : undefined}
               onClick={() => goStep(n)}
-              className={`inline-flex items-center gap-2 h-8 pl-1.5 pr-3 rounded-full text-[12px] font-semibold border transition ${
+              className={`inline-flex items-center gap-1 h-9 px-2 sm:gap-2 sm:pl-1.5 sm:pr-3 rounded-full text-[12px] font-semibold border transition ${
                 current ? 'bg-[#111B37] text-white border-[#111B37]' : done ? 'bg-white text-[#111B37] border-[#D4DFEC]' : 'bg-white text-[#657794] border-[#E2E8F0]'
               }`}
             >
@@ -758,7 +788,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               </span>
               {label}
             </button>
-            {n < STEPS.length && <ChevronRight className="w-3.5 h-3.5 text-slate-300" aria-hidden="true" />}
+            {n < STEPS.length && <ChevronRight className="hidden sm:block w-3.5 h-3.5 text-slate-300" aria-hidden="true" />}
           </li>
         );
       })}
@@ -779,7 +809,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             <span className="sr-only">, step {step} of 3: {STEPS[step - 1]}</span>
           </h1>
           <div className="flex items-center gap-2 text-[12px] text-[#657794]">
-            <StateChip state={detail ? detail.state : 'NEW'} />
+            {(detail || !dirty) && <StateChip state={detail ? detail.state : 'NEW'} />}
             {dirty && <span className="text-amber-700 font-semibold">Unsaved changes</span>}
           </div>
         </div>
@@ -802,114 +832,126 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
 
       {/* ---------------------------------------------------------------- Step 1 */}
       {step === 1 && (
-        <section aria-label="Basics" className="max-w-2xl bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-5">
-          <div>
-            <label htmlFor="dm-name" className={labelCls}>
-              Name <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="dm-name"
-              value={name}
-              maxLength={200}
-              autoFocus
-              aria-invalid={touched && Boolean(nameError)}
-              aria-describedby="dm-name-err"
-              onChange={(e) => {
-                setName(e.target.value);
-                setNameConflict(null);
-              }}
-              onBlur={() => setTouched(true)}
-              placeholder="e.g. Equipment state"
-              className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
-            />
-            {/* Reserve a line so blur validation cannot move the control being clicked. */}
-            <p id="dm-name-err" aria-live="polite" className="mt-1 min-h-4 text-[11px] leading-4 text-red-700">
-              {touched ? nameError : null}
-            </p>
-          </div>
-          <div>
-            <label htmlFor="dm-desc" className={labelCls}>
-              Description
-            </label>
-            <textarea
-              id="dm-desc"
-              rows={3}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What this body is for and who consumes it."
-              className="w-full px-3 py-2 border border-[#D4DFEC] rounded-lg text-[13px] focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-          <fieldset>
-            <legend className={labelCls}>Sampling rate</legend>
-            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Sampling rate">
-              {SAMPLE_PRESETS.map((p) => {
-                const on = !customSample && sampleMs === p.ms;
-                return (
-                  <button
-                    key={p.ms}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    disabled={strictSamplingLocked}
-                    onClick={() => {
-                      setCustomSample(false);
-                      setSampleMs(p.ms);
-                      setSampleText(String(p.ms / 1000));
-                    }}
-                    className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${on ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={customSample}
-                disabled={strictSamplingLocked}
-                onClick={() => setCustomSample(true)}
-                className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${customSample ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
-              >
-                Custom
-              </button>
-            </div>
-            {customSample && (
-              <div className="mt-2 flex items-center gap-2">
+        <section ref={basicsRef} aria-label="Basics" className="w-full min-w-0 space-y-5 rounded-xl border border-[#CBD5E1] bg-white p-4 sm:p-5">
+          <div className="grid min-w-0 gap-5 xl:grid-cols-2 xl:gap-6">
+            <div className="min-w-0 space-y-2">
+              <div>
+                <label htmlFor="dm-name" className={labelCls}>
+                  Name <span className="text-red-600">*</span>
+                </label>
                 <input
-                  type="number"
-                  min={0.2}
-                  max={3600}
-                  step={0.1}
-                  value={sampleText}
-                  disabled={strictSamplingLocked}
-                  aria-label="Custom sampling rate in seconds"
-                  aria-invalid={Boolean(sampleError)}
+                  id="dm-name"
+                  value={name}
+                  maxLength={200}
+                  autoFocus
+                  aria-required="true"
+                  aria-invalid={touched && Boolean(nameError)}
+                  aria-describedby="dm-name-err"
                   onChange={(e) => {
-                    setSampleText(e.target.value);
-                    const seconds = Number(e.target.value);
-                    setSampleMs(e.target.value.trim() === '' ? Number.NaN : Math.round(seconds * 1000));
+                    setName(e.target.value);
+                    setNameConflict(null);
                   }}
-                  className={`${fieldCls} w-32`}
+                  onBlur={() => setTouched(true)}
+                  placeholder="e.g. Equipment state"
+                  className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
                 />
-                <span className="text-[12px] text-[#657794]">seconds (0.2 – 3600)</span>
+                {/* Reserve a line so blur validation cannot move the control being clicked. */}
+                <p id="dm-name-err" aria-live="polite" className="mt-1 min-h-4 text-[11px] leading-4 text-red-700">
+                  {touched ? nameError : null}
+                </p>
               </div>
-            )}
-            {sampleError ? (
-              // R4-DM-19: an invalid value shows only the error, never "Every 100 ms …" next to it.
-              <p className="mt-1 text-[11px] text-red-700" role="alert">
-                {sampleError}
-              </p>
-            ) : strictSamplingLocked ? (
-              <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
-                Strict two-Edge models sample every second, including unchanged data.
-              </p>
-            ) : (
-              <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
-                Every {sampleLabel(sampleMs)} the model reads the latest value of each data point. Independent of how often the collector reads the source.
-              </p>
-            )}
-          </fieldset>
+              <div>
+                <label htmlFor="dm-desc" className={labelCls}>
+                  Description <span className="font-normal text-slate-500">(optional)</span>
+                </label>
+                <textarea
+                  id="dm-desc"
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="What does this model measure, and who will use it?"
+                  className="w-full px-3 py-2 border border-[#D4DFEC] rounded-lg text-[13px] focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+            <fieldset className="min-w-0 border-t border-slate-100 pt-4 xl:border-t-0 xl:border-l xl:pl-6 xl:pt-0">
+              <legend className="sr-only">Sampling rate</legend>
+              <span className={labelCls} aria-hidden="true">Sampling rate</span>
+              <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap" role="radiogroup" aria-label="Sampling rate">
+                {SAMPLE_PRESETS.map((p) => {
+                  const on = !customSample && sampleMs === p.ms;
+                  return (
+                    <button
+                      key={p.ms}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      disabled={strictSamplingLocked}
+                      onClick={() => {
+                        setCustomSample(false);
+                        setSampleMs(p.ms);
+                        setSampleText(String(p.ms / 1000));
+                      }}
+                      className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${on ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={customSample}
+                  disabled={strictSamplingLocked}
+                  onClick={() => setCustomSample(true)}
+                  className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${customSample ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
+                >
+                  Custom
+                </button>
+              </div>
+              {customSample && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={0.2}
+                    max={3600}
+                    step={0.1}
+                    value={sampleText}
+                    disabled={strictSamplingLocked}
+                    aria-label="Custom sampling rate in seconds"
+                    aria-invalid={Boolean(sampleError)}
+                    aria-describedby={sampleError ? 'dm-sample-err' : undefined}
+                    onChange={(e) => {
+                      setSampleText(e.target.value);
+                      const seconds = Number(e.target.value);
+                      setSampleMs(e.target.value.trim() === '' ? Number.NaN : Math.round(seconds * 1000));
+                    }}
+                    className={`${fieldCls} w-32`}
+                  />
+                  <span className="text-[12px] text-[#657794]">seconds (0.2 – 3600)</span>
+                </div>
+              )}
+              {sampleError ? (
+                // R4-DM-19: an invalid value shows only the error, never "Every 100 ms …" next to it.
+                <p id="dm-sample-err" className="mt-1 text-[11px] text-red-700" role="alert">
+                  {sampleError}
+                </p>
+              ) : strictSamplingLocked ? (
+                <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
+                  This rate is fixed at 1 second for a strict multi-Edge summary, even when the readings stay the same.
+                </p>
+              ) : (
+                <p className="mt-3 max-w-prose text-[13px] leading-relaxed text-slate-600">
+                  The model reads the latest values every {sampleLabel(sampleMs)}. This does not change how often the collector reads the equipment.
+                </p>
+              )}
+              {!sampleError && !strictSamplingLocked && (
+                <p className="mt-2 max-w-prose text-[13px] leading-relaxed text-slate-600">
+                  Sampling faster than the source can repeat values. A slower rate may miss short changes.
+                </p>
+              )}
+            </fieldset>
+          </div>
           {(allowReplicaSummary || strictSamplingLocked) && (
             <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
           )}
@@ -917,7 +959,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             <Button variant="outline" size="sm" onClick={requestCancel}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={() => goStep(2)} disabled={strictBlocking || (touched && !basicsValid)}>
+            <Button variant="primary" size="sm" onClick={() => goStep(2)} disabled={strictBlocking}>
               Next: Body <ArrowRight className="w-3.5 h-3.5" />
             </Button>
           </div>
@@ -928,7 +970,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       {step === 2 && (
         <>
           <div
-            style={{ ['--tree-w' as string]: `${treeWidth}px` } as React.CSSProperties}
+            style={{ ['--tree-w' as string]: `min(${treeWidth}px, 36%)` } as React.CSSProperties}
             className={`grid grid-cols-1 gap-4 min-w-0 ${
               !previewOpen
                 ? 'lg:grid-cols-[var(--tree-w)_minmax(0,1fr)_40px]'
@@ -962,7 +1004,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                 usedSignalIds={usedSignalIds}
               />
             </section>
-            <section aria-label="Body fields" className="bg-white border border-[#CBD5E1] rounded-xl p-3 min-w-0 min-h-[420px] lg:h-[calc(100vh-260px)] lg:min-h-[520px] flex flex-col">
+            <section aria-label="Body fields" className="flex min-w-0 flex-col rounded-xl border border-[#CBD5E1] bg-white p-3 lg:h-[calc(100vh-260px)] lg:min-h-[520px]">
               {notice && (
                 <div role="status" className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-[12px] text-[#334568]">
                   <span className="min-w-0 flex-1">{notice.text}</span>
@@ -995,7 +1037,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               />
             </section>
             {previewOpen ? (
-              <section aria-label="Live preview" className={`bg-white border border-[#CBD5E1] rounded-xl p-3 min-w-0 flex flex-col ${wide ? 'lg:h-[calc(100vh-260px)] lg:min-h-[520px]' : lg ? 'lg:col-span-2 h-[420px]' : 'h-[420px]'}`}>
+              <section aria-label="Live preview" className={`bg-white border border-[#CBD5E1] rounded-xl p-3 min-w-0 flex flex-col ${wide ? 'lg:h-[calc(100vh-260px)] lg:min-h-[520px]' : `lg:col-span-2 ${fieldCount ? 'h-[420px]' : ''}`}`}>
                 {lg && !wide && (
                   <div className="flex justify-end -mb-1">
                     <button type="button" onClick={() => setPreviewOpen(false)} className="text-[11px] font-semibold text-[#134074] hover:underline">
@@ -1004,6 +1046,8 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                   </div>
                 )}
                 <PreviewPane
+                  index={index}
+                  schema={schema}
                   result={preview.result}
                   error={preview.error}
                   running={preview.running}
@@ -1032,18 +1076,18 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
           </div>
           <div className="flex flex-wrap items-center gap-3 bg-white border border-[#CBD5E1] rounded-xl px-4 py-2.5">
             <span className="text-[12px] text-[#334568]">
-              <strong>{fieldCount}</strong> field(s) · <strong>{mappedCount}</strong> mapped · <strong>{ruleCount}</strong> rule(s)
-              {machines.length > 0 && <> · {machines.length} resource(s)</>}
+              <strong>{fieldCount}</strong> field{fieldCount !== 1 && 's'} · <strong>{mappedCount}</strong> mapped · <strong>{ruleCount}</strong> rule{ruleCount !== 1 && 's'}
+              {machines.length > 0 && <> · {machines.length} resource{machines.length !== 1 && 's'}</>}
             </span>
             {blockingCount > 0 ? (
-              <span className="text-[12px] font-semibold text-red-700">{blockingCount} row(s) with errors</span>
+              <span className="text-[12px] font-semibold text-red-700">{blockingCount} row{blockingCount !== 1 && 's'} with errors</span>
             ) : validation.pending ? (
               <span className="text-[12px] text-[#657794]">Checking…</span>
             ) : fieldCount > 0 ? (
               <span className="text-[12px] font-semibold text-emerald-700">No errors</span>
             ) : null}
             {strictBlocking && <span className="text-[12px] font-semibold text-red-700">Strict configuration incomplete</span>}
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={requestCancel}>
                 Cancel
               </Button>
@@ -1061,7 +1105,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       {/* ---------------------------------------------------------------- Step 3 */}
       {step === 3 && (
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4">
-          <section aria-label="Summary" className="bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-4">
+          <section aria-label="Summary" className="min-w-0 [overflow-wrap:anywhere] bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-4">
             <h2 className="text-[14px] font-bold text-[#111B37]">Summary</h2>
             <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {[
@@ -1101,21 +1145,37 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             {ruleCount > 0 && (
               <div>
                 <h3 className="text-[12px] font-bold text-[#111B37] mb-1.5">Rules</h3>
+                <p className="mb-2 text-xs text-[#334568]">Each formula calculates the output field on its left. Compare its result with the source readings. A missing input can produce a null value unless the rule supplies a fallback.</p>
                 <ul className="space-y-1 max-h-56 overflow-y-auto">
                   {flatten(root)
                     .filter((r) => !isContainer(r.node) && r.node.mode === 'calculated')
                     .map((r) => (
                       <li key={r.node.uid} className="text-[11px] flex gap-1.5 items-start">
-                        <span className="font-mono font-semibold text-[#111B37] shrink-0">{r.path} =</span>
-                        <RuleText text={(r.node as FieldNode).exprText} index={index} />
+                        <span className="font-mono font-semibold text-[#111B37] min-w-0 max-w-[45%]">{r.path} =</span>
+                        <span className="min-w-0 break-words">
+                          <RuleText text={(r.node as FieldNode).exprText} index={index} />
+                          {values.has(r.node.uid) && <span className="block pt-1 text-[#334568]">
+                            Preview · {values.get(r.node.uid)?.error || values.get(r.node.uid)?.text}
+                          </span>}
+                        </span>
                       </li>
                     ))}
                 </ul>
               </div>
             )}
+            {validation.error && <Banner tone="warning">Validation could not finish. The server will check the model again on save.</Banner>}
+            {flagged > 0 && (
+              <Banner tone="warning" action={<Button size="sm" variant="outline" onClick={() => setStep(2)}>Review inputs</Button>}>
+                {flagged} {flagged === 1 ? 'field has' : 'fields have'} a missing or unreliable reading. Check source quality and units before using these values.
+                {(!isEdit || detail?.state === 'PAUSED') && ' Save paused while you check them.'}
+              </Banner>
+            )}
+            {isEdit && detail?.state === 'RUNNING' && (
+              <p className="text-xs text-[#334568]">This model is running. Saving changes the next evaluations. Check dependent dashboards and integrations first.</p>
+            )}
             {(specBlocking > 0 || blockingCount > 0) && (
               <Banner tone="error" action={<Button size="sm" variant="outline" onClick={() => setStep(2)}>Fix in Body</Button>}>
-                {Math.max(specBlocking, blockingCount)} problem(s) must be fixed before saving.
+                Fix {countLabel(Math.max(specBlocking, blockingCount), 'problem')} before saving.
               </Banner>
             )}
             {strictBlocking && (
@@ -1127,27 +1187,31 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               <Button variant="outline" size="sm" onClick={() => setStep(2)}>
                 <ArrowLeft className="w-3.5 h-3.5" /> Body
               </Button>
-              <div className="flex gap-2">
-                {isEdit && (
-                  <Button variant="outline" size="sm" icon={<Save className="w-3.5 h-3.5" />} disabled={save.pending || specBlocking > 0 || strictBlocking} onClick={() => void save.run(false)}>
-                    {save.pending ? 'Saving…' : detail?.state === 'PAUSED' ? 'Save (keep paused)' : 'Save'}
-                  </Button>
-                )}
-                <Button
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="ghost" size="sm" disabled={save.pending || saving} onClick={requestCancel}>
+                  Cancel
+                </Button>
+                <span className="text-xs text-fx-muted">Run every {sampleLabel(sampleMs)}</span>
+                <Button variant="outline" size="sm" icon={<Save className="w-3.5 h-3.5" />} disabled={save.pending || validation.pending || specBlocking > 0 || strictBlocking || fieldCount === 0} onClick={() => void save.run(false)}>
+                  {save.pending ? 'Saving…' : !isEdit ? 'Save paused' : detail?.state === 'PAUSED' ? 'Save (keep paused)' : 'Save changes'}
+                </Button>
+                {canStart && <Button
                   variant="primary"
                   size="sm"
                   icon={<Rocket className="w-3.5 h-3.5" />}
-                  disabled={save.pending || specBlocking > 0 || strictBlocking || fieldCount === 0}
+                  disabled={save.pending || validation.pending || specBlocking > 0 || strictBlocking || fieldCount === 0}
                   aria-busy={save.pending}
                   onClick={() => void save.run(true)}
                 >
                   {save.pending ? 'Saving…' : 'Save & run'}
-                </Button>
+                </Button>}
               </div>
             </div>
           </section>
-          <section aria-label="Final body" className="bg-white border border-[#CBD5E1] rounded-xl p-5 flex flex-col min-h-[420px]">
+          <section aria-label="Final body" className="min-w-0 bg-white border border-[#CBD5E1] rounded-xl p-5 flex flex-col min-h-[420px]">
             <PreviewPane
+              index={index}
+              schema={schema}
               result={preview.result}
               error={preview.error}
               running={preview.running}

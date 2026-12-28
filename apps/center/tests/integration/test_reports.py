@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi import Request
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from factorix.application.reports import catalog, definitions, jobs, worker, engine
@@ -16,6 +17,49 @@ from factorix.application.reports.render import render
 from factorix.platform.errors import AppError
 from factorix.platform.security import hash_token
 from factorix.transport.http.routers import reports
+
+
+@pytest.mark.asyncio
+async def test_report_cleanup_with_immutable_managed_role():
+    """Mirror 003_managed_grants.sql in a rolled-back test transaction."""
+    db = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
+    role = "report_fixture_" + uuid4().hex
+    try:
+        async with AsyncSession(db) as session:
+            if not (await session.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname=current_user"))).scalar_one():
+                pytest.skip("A disposable role fixture requires the isolated PostgreSQL admin")
+            await session.execute(text("CREATE TEMP TABLE report_artifacts (LIKE public.report_artifacts INCLUDING ALL)"))
+            await session.execute(text(f"CREATE ROLE {role} NOLOGIN"))
+            await session.execute(text(f"GRANT SELECT, INSERT, DELETE ON pg_temp.report_artifacts TO {role}"))
+            await session.execute(text(f"SET LOCAL ROLE {role}"))
+            assert not (await session.execute(text(
+                "SELECT has_table_privilege('report_artifacts', 'UPDATE')"
+            ))).scalar_one()
+            # Original retention SQL fails even against an empty table.
+            with pytest.raises(ProgrammingError) as denied:
+                async with session.begin_nested():
+                    await session.execute(text("""
+                        DELETE FROM report_artifacts WHERE (tenant_id,run_id,format) IN
+                        (SELECT tenant_id,run_id,format FROM report_artifacts WHERE expires_at<=now()
+                            ORDER BY expires_at LIMIT 16 FOR UPDATE SKIP LOCKED)
+                    """))
+            assert denied.value.orig.sqlstate == "42501"
+            await worker._expire_artifacts(session)
+            await session.execute(text("""
+                INSERT INTO report_artifacts(tenant_id,run_id,format,sha256,content,expires_at)
+                SELECT gen_random_uuid(),gen_random_uuid(),'pdf',repeat('0',64),'x',
+                       CASE WHEN n=18 THEN now()+interval '1 day' ELSE now() END
+                FROM generate_series(1,18) n
+            """))
+            for remaining in (2, 1, 1):
+                await worker._expire_artifacts(session)
+                counts = await session.execute(text("""
+                    SELECT count(*), count(*) FILTER (WHERE expires_at>now()) FROM report_artifacts
+                """))
+                assert counts.one() == (remaining, 1)
+            await session.rollback()
+    finally:
+        await db.dispose()
 
 
 @pytest.mark.asyncio

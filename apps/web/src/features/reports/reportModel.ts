@@ -1,4 +1,4 @@
-import type { Coverage, SourceKind, ReportBlock, ReportSource, Scope, SourceBinding, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
+import type { Coverage, HistoryEvidence, SourceKind, ReportBlock, ReportSource, Scope, SourceBinding, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
 
 export const emptyScope = (): Scope => ({ origin_ids: [], factory_ids: [], area_ids: [], line_ids: [], equipment_ids: [], model_ids: [] });
 export const blockKinds: ReportBlock['kind'][] = ['header', 'text', 'kpi', 'trend', 'bar', 'table', 'alarm_table', 'footer'];
@@ -66,7 +66,12 @@ export function moveItem<T>(items: T[], from: number, to: number): T[] {
   if (from < 0 || to < 0 || from >= items.length || to >= items.length) return items;
   const copy = [...items]; const [item] = copy.splice(from, 1); copy.splice(to, 0, item); return copy;
 }
-export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSources = 100): string | null {
+export function missingEvidence(binding: Partial<Pick<SourceBinding, 'method' | 'reset_policy'>>, evidence: HistoryEvidence[] = []): string | null {
+  if (binding.method === 'batch_sum' && !evidence.includes('batch_id')) return 'Batch total requires batch IDs in history.';
+  if (binding.reset_policy === 'declared_reset' && !evidence.includes('reset_marker')) return 'Declared reset requires confirmed reset markers in history.';
+  return null;
+}
+export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSources = 100, evidence?: HistoryEvidence[]): string | null {
   if (!draft.name.trim()) return 'Enter a report name.';
   if (!draft.blocks.length || draft.blocks.length > maxBlocks) return 'Check the number of blocks.';
   let total = 0;
@@ -82,6 +87,8 @@ export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSource
           return 'Ratio inputs must use integral or counter change over the same report window.';
       }
       for (const binding of block.bindings) {
+        const missing = missingEvidence(binding, evidence);
+        if (missing) return [block.title, missing].filter(Boolean).join(' · ');
         if (block.kind === 'alarm_table' && binding.kind !== 'alarm_journal') return 'Alarm tables require an alarm journal source.';
         if (binding.kind !== 'alarm_journal' && draft.scope.origin_ids.length && !draft.scope.origin_ids.includes(binding.origin_id))
           return 'A mapped source is outside the selected origins. Remove it or adjust the scope.';
@@ -148,7 +155,7 @@ export function mappingAdvice(source: ReportSource, title: string): { method: So
   if (['kw','mw','w','t/h','kg/h','m3/h','m³/h'].includes(unit))
     return { method: 'integral', note: 'Integrate the rate over time. Confirm unit, interpolation and maximum gap.' };
   if (['kwh','mwh','wh','t','kg','ton'].includes(unit))
-    return { method: 'counter_delta', note: 'Use counter delta only if this is a cumulative counter. For batch quantities, select Batch total with verified batch IDs.' };
+    return { method: 'counter_delta', note: 'Use counter change only for a cumulative counter. Unexplained decreases are flagged.' };
   return { method: suggestedMethod(source), note: 'Confirm the method and units for this source.' };
 }
 
@@ -159,6 +166,19 @@ export function displayedRange(rows: Record<string, unknown>[]) {
   const identities = new Set(rows.filter(row => row.metric === 'observation').map(row =>
     JSON.stringify([row.source_id, row.origin_id, row.unit])));
   return values.length && identities.size === 1 ? { min: Math.min(...values), max: Math.max(...values), count: values.length } : null;
+}
+
+export function timeCoverage(value: number | null) {
+  if (value == null || !Number.isFinite(value) || value < 0 || value > 1) return 'Unknown';
+  const percent = (100 * value).toFixed(1);
+  if (value > 0 && percent === '0.0') return '<0.1%';
+  if (value < 1 && percent === '100.0') return '>99.9% and below 100%';
+  return percent + '%';
+}
+
+export function missingWindow(from?: string, to?: string) {
+  if (!from || !to || !(Date.parse(from) < Date.parse(to))) return null;
+  return new Date(from).toISOString() + ' to ' + new Date(to).toISOString();
 }
 
 export function coverageFields(c: Coverage, kinds: SourceKind[]) {
@@ -173,7 +193,7 @@ export function coverageFields(c: Coverage, kinds: SourceKind[]) {
       c.valid_samples + ' / ' + (c.expected_samples ?? 'Unknown')]);
   }
   if (samples || minutes || !kinds.length) {
-    fields.push(['Time coverage', c.time_fraction == null ? 'Unknown' : (100 * c.time_fraction).toFixed(1) + '%']);
+    fields.push(['Time coverage', timeCoverage(c.time_fraction)]);
     fields.push(['Longest gap', c.longest_gap_ms == null ? 'Unknown' : c.longest_gap_ms + ' ms']);
   }
   return fields;

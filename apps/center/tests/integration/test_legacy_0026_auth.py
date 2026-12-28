@@ -142,7 +142,9 @@ def test_explicit_legacy_pin_accepts_only_exact_0026_and_real_legacy_app_flow(
         with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
             SG.verify_schema(dsn=_plain_dsn())
         plain_env = {k: v for k, v in os.environ.items() if k not in _LEGACY_ENV}
-        assert SG.verify_schema(dsn=_plain_dsn(), environ=plain_env) == "0027_rbac_roles"
+        # This intermediate revision is neither the pinned legacy schema nor the current head.
+        with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
+            SG.verify_schema(dsn=_plain_dsn(), environ=plain_env)
         assert _db_observation() == (head, has_role, before_columns)
         return
 

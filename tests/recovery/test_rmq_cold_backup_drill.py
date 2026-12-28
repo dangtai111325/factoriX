@@ -42,7 +42,6 @@ DENY = ("dangtai", "factorix", "fxweb")
 TEST_LABEL = "factorix.recovery.test"
 RUN_LABEL = "factorix.recovery.run"
 PYTHON_CLIENT_IMAGE = "python:3.12-slim-bookworm"
-DEFAULT_DEPS = "/srv/dangtai/iiot-platform/state/ota-beta-tools/deps"
 ZERO_BLOCK = b"\0" * 512
 
 # Runs without root, capabilities, Docker socket or broker volumes. The synthetic password is
@@ -164,6 +163,12 @@ except Exception as exc:
     print(type(exc).__name__, file=sys.stderr)
     sys.exit(1)
 '''
+
+
+def recovery_deps() -> Path:
+    """Use a host-local client cache shared by opt-in broker drills."""
+    configured = os.environ.get("FACTORIX_RMQ_RECOVERY_DEPS")
+    return (Path(configured) if configured else Path.home() / ".cache/factorix/recovery-deps").expanduser().resolve()
 
 
 def _docker_bin() -> str:
@@ -1106,13 +1111,21 @@ class RabbitMqColdBackupDrillTest(unittest.TestCase):
         source_image = locked["source"]
         image_id = locked["image_id"]
         cp = _run(["image", "inspect", "--format", "{{.Id}}", source_image], timeout=20)
-        if cp.returncode != 0:
-            self.fail(f"pinned local RabbitMQ image is unavailable: {source_image}")
-        actual_image = cp.stdout.decode().strip()
-        self.assertEqual(actual_image, image_id)
+        if cp.returncode == 0:
+            self.assertEqual(cp.stdout.decode().strip(), image_id)
+        else:
+            # Managed installations cache the exact platform manifest under
+            # the distribution alias instead of tagging a multi-arch index.
+            image_id = locked["manifest_digest"]
+            self.assertRegex(image_id, r"^sha256:[0-9a-f]{64}$")
+            observed = _ok(
+                ["image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", locked["alias"]],
+                timeout=20,
+            ).decode("ascii").split()
+            self.assertEqual(observed, [image_id, "linux/amd64"])
         python_image_id = _ok(["image", "inspect", "--format", "{{.Id}}", PYTHON_CLIENT_IMAGE], timeout=20).decode().strip()
         self.assertRegex(python_image_id, r"^sha256:[0-9a-f]{64}$")
-        deps = Path(os.environ.get("FACTORIX_RMQ_RECOVERY_DEPS", DEFAULT_DEPS))
+        deps = recovery_deps()
         if not (deps / "aio_pika").is_dir():
             self.fail("cached Python 3.12 AMQP client dependency is unavailable")
         uid, gid = _rabbitmq_identity(image_id)

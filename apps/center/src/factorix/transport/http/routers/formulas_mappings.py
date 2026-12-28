@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.application.installation import require_capability
+from factorix.transport.http.guards import require_capability
 from factorix.modules import collect
 from factorix.modules.collect import FormulaIn, MappingPreviewIn, PreviewIn
 from factorix.modules.common import fetch_all, parse_uuid

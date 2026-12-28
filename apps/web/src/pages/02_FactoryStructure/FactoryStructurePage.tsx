@@ -66,6 +66,8 @@ import {
   allowedChildTypes,
   ancestorPath,
   buildResourceTree,
+  confirmedMove,
+  undoResourceMove,
   childrenOf,
   filterResourcesWithAncestors,
   hasChildren,
@@ -332,7 +334,6 @@ export const FactoryStructurePage: React.FC = () => {
     selectedResourceId,
     setSelectedResourceId,
     addResource,
-    moveResource,
     refresh,
     loadState,
   } = useApp();
@@ -747,7 +748,7 @@ export const FactoryStructurePage: React.FC = () => {
 
   const handleCreateResource = async (input: NewResourceInput) => {
     setPageError(null);
-    await addResource({
+    const created = await addResource({
       name: input.name,
       code: input.code,
       parentId: input.parent_id || undefined,
@@ -757,6 +758,10 @@ export const FactoryStructurePage: React.FC = () => {
     if (input.parent_id) setExpandedNodes((prev) => ({ ...prev, [input.parent_id as string]: true }));
     notifyModelChanged('resource');
     notifyCatalogChanged('resources');
+    expectModel((list) => list.some((item) => item.id === created.id));
+    if (created.reloadFailed) {
+      setPageError(`Added "${input.name}". The scope list could not be updated. Use More → Reload model to refresh it.`);
+    }
     showToast({ message: `Added "${input.name}"`, tone: 'info' });
   };
 
@@ -769,13 +774,16 @@ export const FactoryStructurePage: React.FC = () => {
 
   /** Move through the API directly: a failed reload after a successful move is not a failed move. */
   const moveTo = useCallback(
-    async (resource: ResourceNode, parentId: string): Promise<{ success: boolean; error?: string }> => {
+    async (resource: ResourceNode, parentId: string): Promise<{ success: boolean; error?: string; moved?: ResourceNode }> => {
       if (resource.id === parentId) return { success: false, error: 'A resource cannot contain itself.' };
+      setPageError(null);
+      let moved: ResourceNode | undefined;
       try {
-        await api(`/api/v1/resources/${encodeURIComponent(resource.id)}/move`, {
+        const receipt = await api<{ id: string; parent_id: string; version: number }>(`/api/v1/resources/${encodeURIComponent(resource.id)}/move`, {
           method: 'POST',
           body: JSON.stringify({ version: Number(resource.attributes?.version || 1), parent_id: parentId }),
         });
+        moved = confirmedMove(resource, parentId, receipt);
       } catch (caught) {
         return { success: false, error: translateApiError(caught) };
       }
@@ -783,7 +791,7 @@ export const FactoryStructurePage: React.FC = () => {
       notifyModelChanged('resource');
       notifyCatalogChanged('resources');
       await safeRefresh();
-      return { success: true };
+      return { success: true, moved };
     },
     [expectModel, safeRefresh],
   );
@@ -796,24 +804,29 @@ export const FactoryStructurePage: React.FC = () => {
     const res = await moveTo(moved, targetParentId);
     if (!res.success) return { success: false, error: res.error || 'Move failed' };
     setExpandedNodes((prev) => ({ ...prev, [targetParentId]: true }));
-    setPageError(null);
+    const undoTarget = res.moved;
     const newParent = resources.find((item) => item.id === targetParentId);
     showToast({
       message: `Moved "${moved.name}"${newParent ? ` under ${newParent.name}` : ''}`,
       tone: 'info',
-      action: oldParentId
+      action: oldParentId && undoTarget
         ? {
             label: 'Undo',
             run: async () => {
-              // Undo uses the moved resource's current version (the move bumped it).
-              const latest = rawResources.find((item) => item.id === moved.id);
-              const undo = latest
-                ? await moveTo(latest, oldParentId)
-                : await moveResource(moved.id, oldParentId).then((r) => ({ ...r, error: r.error && translateApiError(r.error) }));
+              const undo = await undoResourceMove(
+                undoTarget,
+                oldParentId,
+                (id) => api<{ id: string; parent_id: string | null; version: number }>(
+                  `/api/v1/resources/${encodeURIComponent(id)}`, { cache: 'no-store' },
+                ),
+                moveTo,
+              ).catch((error) => ({ success: false, error: translateApiError(error) }));
               if (undo.success) {
                 showToast({ message: `Moved "${moved.name}" back`, tone: 'info' });
               } else {
+                expectRef.current = null;
                 showToast({ message: `Undo failed: ${undo.error || 'Move failed'}`, tone: 'error' });
+                await safeRefresh();
               }
             },
           }
@@ -1249,6 +1262,7 @@ export const FactoryStructurePage: React.FC = () => {
                 label: 'Reload model',
                 icon: <RefreshCw className="w-4 h-4" />,
                 onSelect: () => {
+                  setPageError(null);
                   void safeRefresh();
                   setHistoryTick((value) => value + 1);
                 },
@@ -1865,7 +1879,7 @@ export const FactoryStructurePage: React.FC = () => {
           <p>{factoryPreview.cells.length} Cells · {factoryPreview.machine_ids.length} Machines · {factoryPreview.signal_count} signals · {factoryPreview.binding_count} bindings</p>
           {factoryPreview.cells.map(cell=><div key={cell.resource_id}><strong>{cell.resource_name}</strong> → {cell.direct_children.map(child=>child.name).join(', ') || 'No children'}</div>)}
           {factoryPreview.blockers.map((blocker,index)=><p className="text-red-700" key={index}>{blocker.message || 'Unresolved dependency'}</p>)}
-          <p>Target: Enterprise / Binh Duong / Plant / Zone / Line / Machine.</p>
+          <p>This preview lists the cells in the selected branch and their direct children.</p>
         </div>}
       </ConfirmDialog>
       <ConfirmDialog

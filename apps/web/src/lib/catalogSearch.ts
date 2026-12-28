@@ -1,4 +1,4 @@
-/** Match a full installation label as one phrase. Otherwise "01" in SL-401 could select Edge 02. */
+/** Match a full installation label as one phrase. A substring of an asset code must not select another source. */
 export function catalogSearch(query: string, sources: readonly { originLabel?: string }[]) {
   const normalize = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'d').trim().toLowerCase().replace(/\s+/g, ' ');
   const phrase = ' ' + normalize(query) + ' ';

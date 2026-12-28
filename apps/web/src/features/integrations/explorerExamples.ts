@@ -1,4 +1,4 @@
-import { quoteShell, type Endpoint, publicBase } from './explorerModel';
+import { isAggregate, isHistoryPost, quoteShell, type Endpoint, publicBase } from './explorerModel';
 
 // Only known contract fields are included. Arbitrary values, identifiers and free text are removed.
 const fields = new Set([
@@ -8,7 +8,8 @@ const fields = new Set([
   'value', 'quality', 'freshness', 'source_time', 'acquired_at', 'last_change_at', 'committed_at',
   'served_at', 'age_basis', 'age_ms', 'usable', 'reason', 'status', 'role', 'limits', 'write',
   'page_default', 'page_max', 'latest_batch_max', 'series', 'points', 'mode', 'fidelity',
-  'timestamp', 'gaps', 'good_count', 'from', 'to', 'limit', 'next_cursor',
+  'timestamp', 'gaps', 'buckets', 'method', 'bucket_ms', 'sample_count', 'good_count',
+  'used_count', 'excluded_count', 'ineligible_count', 'from', 'to', 'limit', 'next_cursor',
 ]);
 const enums = new Set(['GOOD', 'BAD', 'UNCERTAIN', 'FRESH', 'STALE', 'UNKNOWN', 'NO_DATA', 'OK',
   'NOT_AVAILABLE', 'EDGE', 'CENTER', 'signal', 'model_field', 'v1', 'acquired_at', 'operational', 'recorded']);
@@ -31,10 +32,10 @@ export function curlExample(endpoint: Pick<Endpoint, 'method' | 'path'>, origin:
   const template = endpoint.path.replace(/\{([^}]+)\}/g, (_, name: string) => 'REPLACE_' + name.toUpperCase());
   const url = origin + publicBase + template;
   const example = endpoint.path === '/points/latest' ? { point_ids: ['REPLACE_POINT_ID'] }
-    : ['/history/query', '/history/aggregate'].includes(endpoint.path) ? {
+    : isHistoryPost(endpoint.path) ? {
       from: 'REPLACE_FROM_UTC', to: 'REPLACE_TO_UTC', limit: 100,
       series: [{ point_id: 'REPLACE_POINT_ID', mode: 'operational' }],
-      ...(endpoint.path === '/history/aggregate' ? { method: 'avg', bucket_ms: 60000 } : {}),
+      ...(isAggregate(endpoint.path) ? { method: 'avg', bucket_ms: 60000 } : {}),
     } : null;
   const body = endpoint.method === 'POST' && example
     ? ' -H "Content-Type: application/json" --data ' + quoteShell(JSON.stringify(example))

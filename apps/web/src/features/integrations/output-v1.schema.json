@@ -1,0 +1,619 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FactoriX outbound message v1",
+  "$defs": {
+    "Freshness": {
+      "description": "Freshness at the time this snapshot was served.",
+      "enum": [
+        "FRESH",
+        "DELAYED",
+        "STALE",
+        "UNKNOWN",
+        "NO_DATA"
+      ],
+      "title": "Freshness",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "LatestValue": {
+      "additionalProperties": false,
+      "properties": {
+        "point_id": {
+          "minLength": 1,
+          "title": "Point Id",
+          "type": "string"
+        },
+        "origin_id": {
+          "minLength": 1,
+          "title": "Origin Id",
+          "type": "string"
+        },
+        "sample_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sample Id"
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epoch"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "evaluation_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evaluation Id"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "description": "JSON value. Integers outside the JavaScript safe integer range use decimal strings."
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Unit"
+        },
+        "quality": {
+          "$ref": "#/$defs/Quality"
+        },
+        "freshness": {
+          "$ref": "#/$defs/Freshness"
+        },
+        "source_time": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Time"
+        },
+        "acquired_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Acquired At"
+        },
+        "last_change_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Change At"
+        },
+        "committed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Committed At"
+        },
+        "served_at": {
+          "format": "date-time",
+          "title": "Served At",
+          "type": "string"
+        },
+        "clock_error_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clock Error Ms"
+        },
+        "age_basis": {
+          "anyOf": [
+            {
+              "const": "acquired_at",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Age Basis"
+        },
+        "age_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Age Ms"
+        },
+        "usable": {
+          "title": "Usable",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "point_id",
+        "origin_id",
+        "value",
+        "unit",
+        "quality",
+        "freshness",
+        "acquired_at",
+        "served_at",
+        "age_basis",
+        "age_ms",
+        "usable",
+        "reason"
+      ],
+      "title": "LatestValue",
+      "type": "object"
+    },
+    "Notification": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "origin_id": {
+          "format": "uuid",
+          "title": "Origin Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "replay": {
+          "title": "Replay",
+          "type": "boolean"
+        },
+        "event": {
+          "enum": [
+            "report.completed",
+            "report.partial"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "template_id": {
+          "format": "uuid",
+          "title": "Template Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "COMPLETED",
+            "PARTIAL"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "test": {
+          "const": false,
+          "title": "Test",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "origin_id",
+        "occurred_at",
+        "replay",
+        "event",
+        "run_id",
+        "template_id",
+        "status",
+        "version",
+        "test"
+      ],
+      "title": "Notification",
+      "type": "object",
+      "description": "The event ID must equal the run ID.",
+      "oneOf": [
+        {
+          "properties": {
+            "event": {
+              "const": "report.completed"
+            },
+            "status": {
+              "const": "COMPLETED"
+            }
+          }
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "report.partial"
+            },
+            "status": {
+              "const": "PARTIAL"
+            }
+          }
+        }
+      ]
+    },
+    "Probe": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "origin_id": {
+          "format": "uuid",
+          "title": "Origin Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "replay": {
+          "const": false,
+          "title": "Replay",
+          "type": "boolean"
+        },
+        "event": {
+          "const": "integration.test",
+          "title": "Event",
+          "type": "string"
+        },
+        "test": {
+          "const": true,
+          "title": "Test",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "origin_id",
+        "occurred_at",
+        "replay",
+        "event",
+        "test"
+      ],
+      "title": "Probe",
+      "type": "object"
+    },
+    "Quality": {
+      "description": "Source quality. Check freshness and usability separately.",
+      "enum": [
+        "GOOD",
+        "UNCERTAIN",
+        "BAD",
+        "STALE"
+      ],
+      "title": "Quality",
+      "type": "string"
+    },
+    "Snapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "origin_id": {
+          "format": "uuid",
+          "title": "Origin Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "replay": {
+          "title": "Replay",
+          "type": "boolean"
+        },
+        "event": {
+          "const": "latest",
+          "title": "Event",
+          "type": "string"
+        },
+        "test": {
+          "const": false,
+          "title": "Test",
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/LatestValue"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Items",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "origin_id",
+        "occurred_at",
+        "replay",
+        "event",
+        "test",
+        "items"
+      ],
+      "title": "Snapshot",
+      "type": "object"
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "origin_id": {
+          "format": "uuid",
+          "title": "Origin Id",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "replay": {
+          "title": "Replay",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "alarm.transition",
+          "title": "Type",
+          "type": "string"
+        },
+        "origin_epoch": {
+          "minimum": 1,
+          "title": "Origin Epoch",
+          "type": "integer"
+        },
+        "rule_id": {
+          "format": "uuid",
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "rule_revision": {
+          "minimum": 1,
+          "title": "Rule Revision",
+          "type": "integer"
+        },
+        "incident_id": {
+          "format": "uuid",
+          "title": "Incident Id",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "transition": {
+          "enum": [
+            "ACTIVATE",
+            "ACK",
+            "CLEAR",
+            "ADMIN_CLOSE"
+          ],
+          "title": "Transition",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "INFO",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "quality": {
+          "maxLength": 32,
+          "title": "Quality",
+          "type": "string"
+        },
+        "source_kind": {
+          "enum": [
+            "signal",
+            "model_field",
+            "connection",
+            "edge",
+            "system"
+          ],
+          "title": "Source Kind",
+          "type": "string"
+        },
+        "source_id": {
+          "format": "uuid",
+          "title": "Source Id",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Measurement. Integers outside the JavaScript safe range use decimal strings.",
+          "title": "Value"
+        },
+        "test": {
+          "const": false,
+          "title": "Test",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "origin_id",
+        "occurred_at",
+        "replay",
+        "type",
+        "origin_epoch",
+        "rule_id",
+        "rule_revision",
+        "incident_id",
+        "sequence",
+        "transition",
+        "severity",
+        "quality",
+        "source_kind",
+        "source_id",
+        "value",
+        "test"
+      ],
+      "title": "Transition",
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Probe"
+    },
+    {
+      "$ref": "#/$defs/Snapshot"
+    },
+    {
+      "$ref": "#/$defs/Transition"
+    },
+    {
+      "$ref": "#/$defs/Notification"
+    }
+  ]
+}

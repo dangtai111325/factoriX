@@ -2,7 +2,7 @@ import { InspectAction } from '../../dataSources/InspectAction';
 /** Read-only widget actions of view mode: the data table of a widget's series, and a full-screen widget. */
 import React, { useMemo, useState } from 'react';
 import { Dialog } from '../../../pages/13_DataModels/ui';
-import { STATE_LABEL, formatTime, formatValue } from '../format';
+import { STATE_LABEL, formatNumber, formatTime, formatValue } from '../format';
 import { useRuntime, useWidgetData } from '../runtime/RuntimeProvider';
 import { themeStyle } from '../theme';
 import type { DashboardWidget, NavTarget, SeriesData } from '../types';
@@ -61,7 +61,7 @@ const WidgetDataBody: React.FC<{ widget: DashboardWidget }> = ({ widget }) => {
                 <td>{s.latest ? STATE_LABEL[s.latest.state] : '—'}</td>
                 <td className="whitespace-nowrap">{formatTime(s.latest?.ts ?? null)}</td>
                 <td className="text-[12px]">
-                  {s.history ? `${s.history.points.length.toLocaleString()} point${s.history.points.length === 1 ? '' : 's'}${s.history.downsampled ? ' · downsampled' : ''}` : 'Not used'}
+                  {s.history ? `${formatNumber(s.history.points.length, 0)} point${s.history.points.length === 1 ? '' : 's'}${s.history.downsampled ? ' · downsampled' : ''}` : 'Not used'}
                 </td>
               </tr>
             ))}

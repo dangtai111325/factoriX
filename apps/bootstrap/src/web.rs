@@ -299,6 +299,9 @@ impl Operation {
                 };
                 state.result = Some(value);
             }
+            Ok(Err(error)) if error.is::<crate::cancellation::Cancelled>() => {
+                state.status = Status::Cancelled;
+            }
             Ok(Err(error)) => {
                 state.status = Status::Failed;
                 state.error = Some(clip(error.to_string(), MAX_ERROR_CHARS));
@@ -712,14 +715,10 @@ async fn run_action(
     }
 
     let mut payload = payload;
-    let operation_id = payload
-        .get("operation_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| token(12));
+    // The browser may retry a request. Never reuse a client-supplied operation ID.
+    let operation_id = token(12);
     if let Value::Object(map) = &mut payload {
-        // The dispatcher receives the console's operation id so its journal, and any cancel that
-        // arrives while it runs, refer to the same run.
+        // Cancellation uses a per-run ID, independent of the persistent provisioning journal.
         map.insert("operation_id".to_string(), json!(operation_id));
     }
 
@@ -771,21 +770,11 @@ async fn operation_cancel(
     if let Err(response) = app.require(&headers, true) {
         return response;
     }
-    let operation = lock(&app.operations).get(&id).cloned();
-    let Some(operation) = operation else {
-        return fail(
-            StatusCode::NOT_FOUND,
-            "unknown_operation",
-            "That operation is not known to this console.",
-        );
-    };
-    // Cancellation is addressed to the installer's own handle (`instance` for an installation in
-    // progress), so the body is forwarded as the client sent it.
+    // Both cancellation routes validate the active operation before dispatch.
     let payload = match parse_body(&body) {
         Ok(payload) => payload,
         Err(message) => return fail(StatusCode::BAD_REQUEST, "invalid_body", message),
     };
-    operation.cancel_requested.store(true, Ordering::SeqCst);
     cancel_and_answer(&app, &id, payload).await
 }
 
@@ -795,6 +784,13 @@ async fn operation_cancel(
 /// within the budget, and this reply says exactly that rather than claiming the run is cancelled.
 async fn cancel_and_answer(app: &Arc<App>, target: &str, payload: Value) -> Response {
     let package = app.package.clone();
+    let operation = lock(&app.operations).get(target).cloned();
+    let Some(operation) = operation else {
+        return fail(StatusCode::NOT_FOUND, "unknown_operation", "Unknown operation.");
+    };
+    if lock(&operation.state).status != Status::Running {
+        return fail(StatusCode::CONFLICT, "too_late", "This operation has already finished.");
+    }
     let target = target.to_string();
     let mut payload = payload;
     if let Value::Object(map) = &mut payload {
@@ -821,10 +817,13 @@ async fn cancel_and_answer(app: &Arc<App>, target: &str, payload: Value) -> Resp
         })
     });
 
+    if accepted == Some(true) {
+        operation.cancel_requested.store(true, Ordering::SeqCst);
+    }
     json_response(
         StatusCode::OK,
         json!({
-            "cancel_requested": true,
+            "cancel_requested": accepted == Some(true),
             "accepted": accepted,
             "answer": answer,
             // Said plainly because it is true: cancellation is cooperative, and the run continues

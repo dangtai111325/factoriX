@@ -23,11 +23,15 @@ export interface QualitySummary {
   noConnection: number;
   /** GOOD signals whose value is late in the pipeline (server freshness DELAYED, R2-02). */
   delayed: number;
-  /** Signals expected to collect: total minus paused and disabled. */
+  /** IDs without a completed read or push are outside the assessed count. */
+  pending: number;
+  late: number;
+  failed: number;
+  /** Active signals whose verdict (even a verified NO_DATA) was read. */
   active: number;
 }
 
-export function summarizeQualities(signals: Array<{ quality?: unknown; freshness?: unknown }>): QualitySummary {
+export function summarizeQualities(signals: Array<{ quality?: unknown; freshness?: unknown; reasonCode?: string }>): QualitySummary {
   const s: QualitySummary = {
     total: signals.length,
     good: 0,
@@ -39,9 +43,15 @@ export function summarizeQualities(signals: Array<{ quality?: unknown; freshness
     disabled: 0,
     noConnection: 0,
     delayed: 0,
+    pending: 0,
+    late: 0,
+    failed: 0,
     active: 0,
   };
   for (const signal of signals) {
+    if (signal.reasonCode === 'LATEST_READ_PENDING') { s.pending++; continue; }
+    if (signal.reasonCode === 'LATEST_READ_TIMEOUT') { s.late++; continue; }
+    if (signal.reasonCode === 'LATEST_READ_FAILED') { s.failed++; continue; }
     const q = normalizeQuality(signal.quality);
     if (q === 'GOOD') {
       s.good++;
@@ -55,7 +65,7 @@ export function summarizeQualities(signals: Array<{ quality?: unknown; freshness
     else if (q === 'NO_CONNECTION') s.noConnection++;
     else s.nodata++;
   }
-  s.active = s.total - s.paused - s.disabled;
+  s.active = s.total - s.paused - s.disabled - s.pending - s.late - s.failed - s.noConnection;
   return s;
 }
 
@@ -90,15 +100,19 @@ export function qualityLine(summary: QualitySummary, ready: boolean): { text: st
   if (summary.total === 0) return { text: 'No signals bound yet', tone: 'neutral' };
   if (!ready) return { text: 'Loading signal values…', tone: 'loading' };
   if (summary.noConnection > 0) return { text: 'Signal status unknown (no connection to appliance)', tone: 'unknown' };
+  const incomplete = summary.pending + summary.late + summary.failed > 0;
   const extras = [
+    summary.failed ? `${summary.failed} unread` : '',
+    summary.late ? `${summary.late} overdue` : '',
+    summary.pending ? `${summary.pending} pending` : '',
     summary.delayed ? `${summary.delayed} delayed` : '',
     summary.paused ? `${summary.paused} paused` : '',
     summary.disabled ? `${summary.disabled} disabled` : '',
   ].filter(Boolean);
   const suffix = extras.length ? ` · ${extras.join(' · ')}` : '';
   if (summary.active === 0) {
-    return { text: `${summary.total} ${summary.total === 1 ? 'signal' : 'signals'}${suffix}`, tone: 'neutral' };
+    return { text: `${summary.total} ${summary.total === 1 ? 'signal' : 'signals'}${suffix}`, tone: incomplete ? 'warning' : 'neutral' };
   }
-  const text = `${summary.good} of ${summary.active} ${summary.active === 1 ? 'signal' : 'signals'} good${suffix}`;
-  return { text, tone: summary.good === summary.active && summary.delayed === 0 ? 'good' : 'warning' };
+  const text = `${summary.good} of ${summary.active} ${incomplete ? 'checked ' : ''}${summary.active === 1 ? 'signal' : 'signals'} good${suffix}`;
+  return { text, tone: !incomplete && summary.good === summary.active && summary.delayed === 0 ? 'good' : 'warning' };
 }

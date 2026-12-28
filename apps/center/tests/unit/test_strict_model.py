@@ -42,14 +42,14 @@ def _factories(
 ) -> list[S.StrictFactory]:
     return [
         S.StrictFactory(
-            "factory_01",
-            _reading("factory_01_production_rate", rate_values[0], "t/h", rate_observeds[0]),
-            _reading("factory_01_power", power_values[0], "kW", power_observeds[0]),
+            "source_alpha",
+            _reading("source_alpha_production_rate", rate_values[0], S.PRODUCTION_RATE_UNIT, rate_observeds[0]),
+            _reading("source_alpha_power", power_values[0], "kW", power_observeds[0]),
         ),
         S.StrictFactory(
-            "factory_02",
-            _reading("factory_02_production_rate", rate_values[1], "t/h", rate_observeds[1]),
-            _reading("factory_02_power", power_values[1], "kW", power_observeds[1]),
+            "source_beta",
+            _reading("source_beta_production_rate", rate_values[1], S.PRODUCTION_RATE_UNIT, rate_observeds[1]),
+            _reading("source_beta_power", power_values[1], "kW", power_observeds[1]),
         ),
     ]
 
@@ -82,7 +82,7 @@ def test_fixture_valid_totals_and_full_precision_ratio() -> None:
     assert all(item.valid and item.reason is None for item in result.inputs)
 
     assert result.total_production_rate.value == 275
-    assert result.total_production_rate.unit == "t/h"
+    assert result.total_production_rate.unit == S.PRODUCTION_RATE_UNIT
     assert result.total_production_rate.status == S.STRICT_STATUS_VALID
     assert result.total_power.value == 9700
     assert result.total_power.unit == "kW"
@@ -91,7 +91,7 @@ def test_fixture_valid_totals_and_full_precision_ratio() -> None:
     assert result.specific_energy_rate.value == pytest.approx(9700 / 275)
     assert abs(result.specific_energy_rate.value - 35.27272727272727) < 1e-12
     assert result.specific_energy_rate.value != 35.27
-    assert result.specific_energy_rate.unit == "kWh/t"
+    assert result.specific_energy_rate.unit == S.SPECIFIC_ENERGY_UNIT
 
     body = result.to_body()
     assert body["evaluated_at"] == "2026-12-18T10:00:05.000Z"
@@ -114,12 +114,12 @@ def test_age_5001_ms_is_stale_and_null() -> None:
     stale = NOW - timedelta(milliseconds=5001)
     fresh_enough = NOW - timedelta(milliseconds=5000)
     fresh_mid = NOW - timedelta(milliseconds=1000)
-    # E01 is 1 ms past the age limit; E02 stays within age and within 2 s skew.
+    # Alpha is 1 ms past the age limit; Beta stays within age and within 2 s skew.
     factories = _factories(rate_observeds=(stale, fresh_enough), power_observeds=(stale, fresh_mid))
     result = S.evaluate_strict_summary(factories, now=NOW)
     _assert_all_null(result, S.REASON_AGE, "1/2")
-    assert _input(result, "factory_01_production_rate").reason == S.REASON_AGE
-    assert not _input(result, "factory_01_production_rate").valid
+    assert _input(result, "source_alpha_production_rate").reason == S.REASON_AGE
+    assert not _input(result, "source_alpha_production_rate").valid
 
 
 @pytest.mark.parametrize("skew_ms", [1999, 2000])
@@ -164,7 +164,7 @@ def test_clock_missing_incomparable_and_future() -> None:
         factories = _factories(rate_observeds=(observed, FRESH), power_observeds=(FRESH, FRESH))
         result = S.evaluate_strict_summary(factories, now=NOW)
         _assert_all_null(result, reason, "1/2")
-        assert _input(result, "factory_01_production_rate").reason == reason
+        assert _input(result, "source_alpha_production_rate").reason == reason
 
 
 @pytest.mark.parametrize("quality", ["UNCERTAIN", "BAD", "STALE", "DELAYED", "NO_DATA", None])
@@ -172,37 +172,37 @@ def test_rejected_quality_never_reuses_last_known_value(quality: str | None) -> 
     factories = _factories()
     bad = factories[1].production_rate
     assert bad is not None
-    factories[1] = S.StrictFactory("factory_02", _reading(bad.key, 150, "t/h", FRESH, quality=quality), factories[1].power)
+    factories[1] = S.StrictFactory("source_beta", _reading(bad.key, 150, S.PRODUCTION_RATE_UNIT, FRESH, quality=quality), factories[1].power)
     result = S.evaluate_strict_summary(factories, now=NOW)
     _assert_all_null(result, S.REASON_QUALITY, "1/2")
-    assert _input(result, "factory_02_production_rate").reason == S.REASON_QUALITY
+    assert _input(result, "source_beta_production_rate").reason == S.REASON_QUALITY
 
 
 def test_unauthorized_source_is_rejected_without_leaking_field_status() -> None:
     factories = _factories()
     factories[1] = S.StrictFactory(
-        "factory_02",
-        _reading("factory_02_production_rate", 150, "t/h", FRESH, authorized=False),
+        "source_beta",
+        _reading("source_beta_production_rate", 150, S.PRODUCTION_RATE_UNIT, FRESH, authorized=False),
         factories[1].power,
     )
     result = S.evaluate_strict_summary(factories, now=NOW)
     _assert_all_null(result, S.REASON_UNAUTHORIZED, "1/2")
     keys = {item.key for item in result.inputs}
-    assert "factory_02_production_rate" not in keys
-    assert "factory_01_production_rate" in keys
-    assert "factory_02_power" in keys
+    assert "source_beta_production_rate" not in keys
+    assert "source_alpha_production_rate" in keys
+    assert "source_beta_power" in keys
 
 
 def test_inactive_source_is_rejected() -> None:
     factories = _factories()
     factories[0] = S.StrictFactory(
-        "factory_01",
+        "source_alpha",
         factories[0].production_rate,
-        _reading("factory_01_power", 4500, "kW", FRESH, active=False),
+        _reading("source_alpha_power", 4500, "kW", FRESH, active=False),
     )
     result = S.evaluate_strict_summary(factories, now=NOW)
     _assert_all_null(result, S.REASON_INACTIVE, "1/2")
-    assert _input(result, "factory_01_power").reason == S.REASON_INACTIVE
+    assert _input(result, "source_alpha_power").reason == S.REASON_INACTIVE
 
 
 @pytest.mark.parametrize(
@@ -217,7 +217,7 @@ def test_inactive_source_is_rejected() -> None:
 def test_wrong_unit_is_rejected(factory_index: int, field: str, value: object, unit: str | None) -> None:
     factories = _factories()
     factory = factories[factory_index]
-    key = f"factory_0{factory_index + 1}_{field}"
+    key = f"{factory.key}_{field}"
     replacement = _reading(key, value, unit)
     if field == "production_rate":
         factories[factory_index] = S.StrictFactory(factory.key, replacement, factory.power)
@@ -233,14 +233,14 @@ def test_non_finite_or_non_numeric_value_is_rejected(value: object) -> None:
     factories = _factories(rate_values=(value, 150))
     result = S.evaluate_strict_summary(factories, now=NOW)
     _assert_all_null(result, S.REASON_VALUE, "1/2")
-    assert _input(result, "factory_01_production_rate").reason == S.REASON_VALUE
+    assert _input(result, "source_alpha_production_rate").reason == S.REASON_VALUE
 
 
 def test_coverage_null_and_recovery_transitions() -> None:
-    def state(e01: bool, e02: bool) -> list[S.StrictFactory]:
+    def state(alpha: bool, beta: bool) -> list[S.StrictFactory]:
         factories = _factories()
         out: list[S.StrictFactory] = []
-        for idx, (factory, active) in enumerate(zip(factories, (e01, e02), strict=True)):
+        for idx, (factory, active) in enumerate(zip(factories, (alpha, beta), strict=True)):
             if active:
                 out.append(factory)
                 continue
@@ -251,13 +251,13 @@ def test_coverage_null_and_recovery_transitions() -> None:
             out.append(
                 S.StrictFactory(
                     factory.key,
-                    _reading(prod.key, prod.value, "t/h", old, quality="STALE"),
+                    _reading(prod.key, prod.value, S.PRODUCTION_RATE_UNIT, old, quality="STALE"),
                     _reading(power.key, power.value, "kW", old, quality="STALE"),
                 )
             )
         return out
 
-    # E02 disconnected: only E01 is complete; stale E02 values are never added.
+    # Beta disconnected: only Alpha is complete; stale Beta values are never added.
     one = S.evaluate_strict_summary(state(True, False), now=NOW)
     _assert_all_null(one, S.REASON_QUALITY, "1/2")
     assert one.valid_factories == 1
@@ -267,7 +267,7 @@ def test_coverage_null_and_recovery_transitions() -> None:
     _assert_all_null(zero, S.REASON_QUALITY, "0/2")
     assert zero.valid_factories == 0
 
-    # E01 recovered while E02 still disconnected: 1/2 again.
+    # Alpha recovered while Beta still disconnected: 1/2 again.
     recovered_one = S.evaluate_strict_summary(state(True, False), now=NOW)
     _assert_all_null(recovered_one, S.REASON_QUALITY, "1/2")
 
@@ -314,10 +314,10 @@ def test_empty_configuration_is_incomplete_not_zero() -> None:
 
 def test_missing_required_reading_is_incomplete() -> None:
     factories = _factories()
-    factories[1] = S.StrictFactory("factory_02", None, factories[1].power)
+    factories[1] = S.StrictFactory("source_beta", None, factories[1].power)
     result = S.evaluate_strict_summary(factories, now=NOW)
     _assert_all_null(result, S.REASON_MISSING, "1/2")
-    assert _input(result, "factory_02.production_rate").reason == S.REASON_MISSING
+    assert _input(result, "source_beta.production_rate").reason == S.REASON_MISSING
 
 
 def test_unchanged_readings_expire_on_later_tick() -> None:

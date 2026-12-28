@@ -1,3 +1,4 @@
+import { countLabel } from '../../lib/countLabel';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { ProtocolType, ResourceNode } from '../../types';
@@ -134,7 +135,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
       setSelected((prev) => ({ ...prev, [rw.resourceId]: { ...prev[rw.resourceId], offsets: { ...prev[rw.resourceId].offsets, ...map } } }));
       applied += 1;
     });
-    setMatrixInfo(applied ? `Offsets filled for ${applied} resource(s). Review them below.` : 'No line starts with the code of a selected resource.');
+    setMatrixInfo(applied ? `Offsets filled for ${countLabel(applied, 'resource')}. Review the offsets below.` : 'No line starts with the code of a selected resource.');
   };
 
   const textInput = 'px-2 py-1 border border-slate-300 rounded text-[11px] font-mono';
@@ -147,7 +148,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
           <div>
             <h3 id={titleId} className="text-[14px] font-bold text-[#111B37]">Apply to similar resources</h3>
             <p className="text-[12px] text-[#657794] mt-0.5">
-              Create the same {rows.length} signal(s) on other resources. Every target needs its own source addresses: review the generated table before confirming.
+              Copy {countLabel(rows.length, 'signal')} to other resources. Each target needs its own source addresses. Review the table before confirming.
             </p>
           </div>
           <button type="button" aria-label="Close" onClick={onCancel} className="p-1 text-slate-400 hover:text-slate-700">
@@ -230,12 +231,12 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
                           return (
                             <tr key={row.id}>
                               <td className="px-2 py-1 font-semibold text-[#111B37]">{row.key}</td>
-                              <td className="px-2 py-1 text-slate-500 break-all">{describeAddress(row, protocol)}</td>
+                              <td className="px-2 py-1 text-slate-500 break-all">{describeAddress(row, protocol, settings.httpMethod)}</td>
                               <td
                                 className={`px-2 py-1 break-all ${stale.length ? 'text-red-700 bg-red-50 font-semibold' : 'text-[#111B37]'}`}
                                 title={stale.length ? stale.map((ref) => `${ADDRESS_KEY_LABEL[ref.field] || ref.field} ${ref.reason}`).join('; ') : undefined}
                               >
-                                {describeAddress(applyRewrite(protocol, row, rw), protocol)}
+                                {describeAddress(applyRewrite(protocol, row, rw), protocol, settings.httpMethod)}
                                 {stale.length > 0 && <StaleMark />}
                               </td>
                             </tr>
@@ -334,7 +335,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
 
         <div className="p-4 border-t border-slate-200 flex items-center justify-between gap-2">
           <span className="text-[11px] text-[#657794]">
-            {ordered.length} resource(s) × {rows.length} field(s) = {ordered.length * rows.length} additional signal(s)
+            {countLabel(ordered.length, 'resource')} × {countLabel(rows.length, 'field')} = {countLabel(ordered.length * rows.length, 'additional signal')}
           </span>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={onCancel}>

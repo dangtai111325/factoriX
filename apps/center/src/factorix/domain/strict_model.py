@@ -8,7 +8,7 @@ comparable clock, is older than 5000 ms or is skewed by more than 2000 ms makes 
 aggregate values null with an explicit reason and factory coverage instead of reusing
 stale last-known values.
 
-Integration seam (intentionally not wired in this slice): ModelEngine strict evaluation
+ModelEngine strict evaluation
 reads the canonical catalog/replica latest states and builds StrictFactory entries from
 each required source, then calls evaluate_strict_summary once per 1-second tick and
 stores its body/quality.
@@ -24,6 +24,11 @@ from typing import Any, Sequence
 from factorix.domain.quality import Quality, ensure_utc
 from factorix.domain.rules import fmt_ts
 
+# With one rate and one power value per origin, the generated OR expression
+# has at most 32 operands, leaving room inside the 64-level rule depth budget.
+# Keep in sync with the web editor's strict summary controls.
+STRICT_MIN_ORIGINS = 2
+STRICT_MAX_ORIGINS = 16
 STRICT_MAX_AGE_MS = 5000
 STRICT_MAX_SKEW_MS = 2000
 STRICT_ACCEPTED_QUALITY = Quality.GOOD.value
@@ -43,6 +48,8 @@ REASON_AGE = "AGE_EXCEEDED"
 REASON_SKEW = "TIME_SKEW"
 REASON_DENOMINATOR = "INVALID_DENOMINATOR"
 
+# Defaults retained for callers of the original pure Python helper only.
+# Persisted summaries must declare all units explicitly.
 PRODUCTION_RATE_UNIT = "t/h"
 POWER_UNIT = "kW"
 SPECIFIC_ENERGY_UNIT = "kWh/t"

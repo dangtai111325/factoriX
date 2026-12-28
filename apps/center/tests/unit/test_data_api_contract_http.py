@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from factorix.application.data_api.contracts_v1 import (
     LatestBatch, LatestBatchRequest, PointCapabilities, PointMetadata,
@@ -89,7 +90,7 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
     assert set(document["paths"]) == {"/points", "/points/{point_id}", "/points/latest", "/points/{point_id}/latest",
                                        "/alarms/active", "/alarms/history",
                                        "/reports", "/reports/{run_id}", "/reports/{run_id}/download",
-                                       "/asset-types", "/assets/{asset_id}/relations", "/history/aggregate",
+                                       "/asset-types", "/assets/{asset_id}/relations", "/history/aggregate", "/history/aggregate/details",
                                        "/points/{point_id}/history", "/points/{point_id}/history/availability",
                                        "/assets", "/origins", "/assets/{asset_id}", "/assets/{asset_id}/children",
                                        "/assets/{asset_id}/points", "/assets/{asset_id}/ancestors",
@@ -115,6 +116,35 @@ def test_discovery_has_only_public_routes_and_permissions(environment):
         assert {"401", "403", "429", "503"} <= operation["responses"].keys()
     download = document["paths"]["/reports/{run_id}/download"]["get"]["responses"]["200"]
     assert {"text/csv", "application/pdf"} <= download["content"].keys()
+
+
+def test_all_public_operations_document_their_request_ids_and_error_headers():
+    for methods in api.public_schema()["paths"].values():
+        for operation in methods.values():
+            responses = operation["responses"]
+            for status, response in responses.items():
+                headers = response["headers"]
+                assert headers["X-Request-ID"]["schema"]["format"] == "uuid"
+                assert ("Retry-After" in headers) == (status in {"429", "503"})
+                if status != "200":
+                    assert response["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
+            assert "500" in responses
+            assert responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
+
+
+@pytest.mark.parametrize(("failure", "status", "code"), [
+    (SQLAlchemyError("private-marker"), 503, "PROVIDER_UNAVAILABLE"),
+    (RuntimeError("private-marker"), 500, "INTERNAL_ERROR"),
+])
+def test_documented_data_api_provider_errors_match_wire(environment, monkeypatch, failure, status, code):
+    client, _ = environment
+    monkeypatch.setattr(api.PointReader, "latest", AsyncMock(side_effect=failure))
+    response = client.post("/points/latest", json={"point_ids": ["sample"]})
+    assert response.status_code == status and "private-marker" not in response.text
+    body = api.ErrorResponse.model_validate(response.json())
+    assert body.error.code == code and body.error.retryable == (status == 503)
+    assert str(UUID(body.request_id)) == response.headers["X-Request-ID"]
+    assert response.headers.get("Retry-After") == ("1" if status == 503 else None)
 
 
 def test_list_cursor_is_bound_to_caller_filters_route_and_revision(environment, monkeypatch):
@@ -195,6 +225,30 @@ async def test_history_uses_same_grants_and_snapshot_for_preview_and_wire(enviro
     assert client.post("/history/query", json=body).status_code == 409
 
 
+@pytest.mark.asyncio
+async def test_history_wire_preserves_int64_and_text_in_http_and_explorer(environment, monkeypatch):
+    client, ctx = environment
+    sid = str(uuid4())
+    start, end = "2026-12-24T00:00:00Z", "2026-12-24T00:01:00Z"
+    body = {"series": [{"point_id": sid, "mode": "operational"}], "from": start, "to": end}
+    values = [2**53 - 1, 2**53 + 1, -(2**63), "0012", False]
+    result = api.HistoryResponse(series=[dict(
+        point_id=sid, origin_id=str(ctx.principal.installation_id), epoch=1, mode="operational",
+        fidelity="operational_full", unit=None, page_from=start, page_to=end, good_count=len(values),
+        points=[dict(id=str(i), value=v, timestamp=start, quality="GOOD", source_time=None, unit=None)
+                for i, v in enumerate(values)],
+        gaps=dict(gap_count=0, longest_gap_ms=0, max_silence_ms=1, coverage_pct=100, threshold_ms=1000),
+        next_cursor=None,
+    )])
+    monkeypatch.setattr(api.HistoryReader, "query", AsyncMock(return_value=result))
+    response = client.post("/history/query", json=body)
+    preview = await api.preview(ctx.session, ctx.access, ctx.principal, "POST", "/history/query", {}, body)
+    assert response.status_code == 200 and response.json() == preview
+    assert [p["value"] for p in preview["series"][0]["points"]] == [
+        9007199254740991, "9007199254740993", "-9223372036854775808", "0012", False,
+    ]
+
+
 def test_scoped_asset_paths_cannot_be_redirected_by_query(environment, monkeypatch):
     client, ctx = environment
     asset_id = uuid4()
@@ -229,3 +283,55 @@ def test_read_budget_error_and_recovery(environment, monkeypatch):
     assert response.json()["error"]["retryable"]
     clock[0] += int(response.headers["Retry-After"])
     assert client.get("/info").status_code == 200
+
+
+def test_opt_in_counts_preserve_closed_aggregate_schema(environment, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from factorix.application.data_api.history import _bucket
+    from factorix.application.data_api.history_contracts import (
+        AggregateResponse, AggregateSeries, HistoryPoint,
+    )
+
+    client, ctx = environment
+    point_id = str(uuid4())
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=1)
+    points = [
+        HistoryPoint(id=str(i), timestamp=start + timedelta(seconds=i), source_time=None, value=v,
+                     quality=q, unit=None)
+        for i, (v, q) in enumerate([(10, "GOOD"), (20, "GOOD"), (80, "BAD")])
+    ]
+    series = AggregateSeries(point_id=point_id, origin_id="station", mode="operational", epoch=1,
+                             unit=None, buckets=[_bucket(points, start, end, None, "avg")])
+    original = AggregateResponse(method="avg", bucket_ms=60000, series=[series])
+    read = AsyncMock(return_value=original)
+    monkeypatch.setattr(api.HistoryReader, "aggregate", read)
+    args = {"series": [{"point_id": point_id, "mode": "operational"}], "from": start.isoformat(),
+            "to": end.isoformat(), "bucket_ms": 60000, "method": "avg"}
+    old = client.post("/history/aggregate", json=args)
+    assert old.status_code == 200
+    assert AggregateResponse.model_validate_json(old.content) == original
+    detail = "/history/aggregate/details"
+    response = client.post(detail, json=args)
+    assert response.status_code == 200
+    row = response.json()["series"][0]["buckets"][0]
+    assert (row["sample_count"], row["good_count"], row["ineligible_count"]) == (3, 2, 1)
+    assert (row["used_count"], row["excluded_count"], row["value"]) == (0, 3, None)
+    assert api.public_schema()["paths"][detail]["post"]["x-required-permission"] == "history.read"
+    assert client.post(detail, json={**args, "ignore_gaps": True}).status_code == 422
+    assert client.get(detail).status_code == 405
+    assert read.await_count == 2
+    monkeypatch.setattr(api, "MAX_BYTES", len(old.content))
+    assert client.post(detail, json=args).status_code == 422
+
+
+def test_detailed_history_propagates_scope_denial(environment, monkeypatch):
+    client, _ = environment
+    blocked = AsyncMock(side_effect=AppError(403, "FORBIDDEN", "Access denied."))
+    monkeypatch.setattr(api.HistoryReader, "aggregate", blocked)
+    args = {"series": [{"point_id": str(uuid4()), "mode": "operational"}],
+            "from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:01:00Z",
+            "bucket_ms": 60000, "method": "sum"}
+    assert client.post("/history/aggregate/details", json=args).status_code == 403
+    blocked.assert_awaited_once()

@@ -158,14 +158,14 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         site = await client.post(
             "/api/v1/sites",
             headers=headers,
-            json={"code": "DongNai", "name": "Dong Nai", "timezone": "Asia/Ho_Chi_Minh"},
+            json={"code": "SiteA", "name": "Site A", "timezone": "Asia/Ho_Chi_Minh"},
         )
         assert site.status_code == 201, site.text
         site_id = site.json()["id"]
         enterprise = await client.post(
             "/api/v1/resources",
             headers=headers,
-            json={"type_key": "enterprise", "code": "TIPA", "name": "TIPA"},
+            json={"type_key": "enterprise", "code": "ORG", "name": "ORG"},
         )
         assert enterprise.status_code == 201, enterprise.text
         second = await client.post(
@@ -176,14 +176,14 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         assert second.status_code == 201, second.text
         listed = await client.get("/api/v1/resources?view=all&limit=200", headers=headers)
         codes = {item["code"] for item in listed.json()["items"]}
-        assert {"TIPA", "NORTH"} <= codes
+        assert {"ORG", "NORTH"} <= codes
         site_resource = await client.post(
             "/api/v1/resources",
             headers=headers,
             json={
                 "type_key": "site",
-                "code": "DongNai-Site",
-                "name": "Dong Nai",
+                "code": "SiteA-Site",
+                "name": "Site A",
                 "site_id": site_id,
                 "parent_id": enterprise.json()["id"],
             },
@@ -194,8 +194,8 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
             headers=headers,
             json={
                 "type_key": "plant",
-                "code": "Factory-1",
-                "name": "Factory 1",
+                "code": "Plant-A",
+                "name": "Plant A",
                 "site_id": site_id,
                 "parent_id": site_resource.json()["id"],
             },
@@ -206,8 +206,8 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
             headers=headers,
             json={
                 "type_key": "machine",
-                "code": "AA10-01",
-                "name": "AA10-01",
+                "code": "UNIT-01",
+                "name": "UNIT-01",
                 "site_id": site_id,
                 "parent_id": plant.json()["id"],
             },
@@ -216,13 +216,13 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         renamed = await client.patch(
             f"/api/v1/resources/{machine.json()['id']}",
             headers=headers,
-            json={"version": 1, "name": "May AA10-01"},
+            json={"version": 1, "name": "May UNIT-01"},
         )
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["id"] == machine.json()["id"]
 
         # Legacy /api/v1/edges mutations & /api/v1/edge-sync/* are permanently retired (410, P0.03).
-        legacy_edge = await client.post("/api/v1/edges", headers=headers, json={"name": "edge-01", "site_id": site_id})
+        legacy_edge = await client.post("/api/v1/edges", headers=headers, json={"name": "node-alpha", "site_id": site_id})
         assert legacy_edge.status_code == 410 and legacy_edge.json()["error"]["code"] == "LEGACY_EDGE_RETIRED"
         refused = await client.post("/api/v1/edge-sync/enroll", json={"enrollment_token": "tok"})
         assert refused.status_code == 410 and refused.json()["error"]["code"] == "EDGE_SYNC_DISABLED", refused.text
@@ -233,7 +233,7 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
             "/api/v1/connections",
             headers=headers,
             json={
-                "name": "PLC AA10",
+                "name": "PLC UNIT",
                 "site_id": site_id,
                 "protocol": "modbus_tcp",
                 "config": {"host": "192.168.2.108", "port": 1502, "unit_id": 1, "timeout_ms": 3000, "retries": 1},
@@ -499,7 +499,12 @@ async def _verify_viewer_in_chrome(credentials: dict[str, str]) -> None:
                     await page.locator("main").first.wait_for()
                     await page.locator("#login-password").wait_for(state="hidden")
                     await page.goto("/dashboards")
-                    await expect(page.get_by_text("No dashboards yet.", exact=True)).to_be_visible()
+                    await expect(
+                        page.get_by_text(
+                            "No dashboards available. Ask a dashboard editor to publish one for your team.",
+                            exact=True,
+                        )
+                    ).to_be_visible()
                     for label in ("Import", "New dashboard"):
                         await expect(page.get_by_role("button", name=label, exact=True)).to_have_count(0)
                     profile = await page.request.get("/api/v1/auth/me")

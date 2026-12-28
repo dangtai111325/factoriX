@@ -243,7 +243,7 @@ def _ref(key: str, label: str, kind: str, group: str = "data", **kw: Any) -> Opt
 
 _VALUE_MODES = ("latest", "min", "max", "avg", "sum", "count", "delta", "first")
 _HISTORY_MODE = _enum("history_mode", "History mode", ("operational", "recorded"), "operational", "data",
-                      help="operational = every acquired sample; recorded = rows of a managed recording.")
+                      help="Operational shows available samples. Recorded uses the history saved by your recording policy.")
 _MAX_POINTS = _int("max_points", "Max points", DEFAULT_MAX_POINTS, 100, MAX_POINTS, "data")
 _FONT_SIZES = ("sm", "md", "lg", "xl")
 
@@ -582,7 +582,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _HISTORY_MODE,
             _MAX_POINTS,
         )),
-    _wt("pareto", "Pareto chart", "compare", "Ranked nonnegative bars with cumulative percentage share curve.", "bar-chart-3",
+    _wt("pareto", "Pareto chart", "compare", "Rank positive values in one unit. The cumulative curve includes all eligible sources in its denominator.", "bar-chart-3",
         (6, 5), (3, 3), (1, 50), ("number",), "optional", (
             _enum("value_mode", "Value", ("latest", "count", "sum", "avg"), "latest", "data"),
             _num("reference_percent", "Reference line (%)", 80, "display", lo=0, hi=100),
@@ -713,7 +713,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _HISTORY_MODE,
             _MAX_POINTS,
         ), release_tier="conditional"),
-    _wt("treemap", "Treemap hierarchy", "compare", "Hierarchical area share across nonnegative weights.", "layout-dashboard",
+    _wt("treemap", "Treemap hierarchy", "compare", "Share of positive weights by resource and signal. Bind comparable sources in one unit.", "layout-dashboard",
         (6, 5), (3, 3), (1, 50), ("number",), "optional", (
             _enum("layout", "Layout", ("treemap", "sunburst"), "treemap"),
             _enum("weight_mode", "Weight", ("latest", "sum", "avg", "count"), "latest", "data"),
@@ -724,7 +724,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _enum("zero_policy", "Zero values", ("hide", "list"), "hide"),
             _HISTORY_MODE,
         )),
-    _wt("node_graph", "Node topology", "industrial", "Directed topology graph from declared nodes/resources and bindings.", "share-2",
+    _wt("node_graph", "Node topology", "industrial", "See resource membership or choose Manual to place sensors using local X and Y percentages.", "share-2",
         (6, 6), (4, 4), (0, 50), ("any",), "none", (
             _enum("layout", "Layout", ("layered", "force", "manual"), "layered"),
             _enum("node_label", "Node labels", ("name", "value", "both"), "both"),
@@ -734,7 +734,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _thresholds(),
             _mappings(),
         )),
-    _wt("spatial_heatmap", "Spatial overlay", "industrial", "Positioned markers and heatmap over normalized coordinates.", "crosshair",
+    _wt("spatial_heatmap", "Spatial overlay", "industrial", "Use X and Y under Data sources to place sensors by percentage or pixels. Unplaced readings remain in a list.", "crosshair",
         (6, 5), (4, 3), (1, 50), ("number",), "none", (
             _enum("coordinate_mode", "Coordinates", ("normalized", "pixels"), "normalized"),
             _enum("render_mode", "Render mode", ("points", "cells"), "points"),
@@ -754,7 +754,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _MAX_POINTS,
         ), release_tier="conditional"),
     # ---- R3 Specialized / Capability-Gated Widgets
-    _wt("sankey", "Sankey flow", "compare", "Acyclic directed flow weights across sequential bindings.", "workflow",
+    _wt("sankey", "Sankey flow", "compare", "Positive contributions by resource. Use comparable signals in one unit. Physical flow paths are unspecified.", "workflow",
         (6, 5), (4, 3), (2, 50), ("number",), "optional", (
             _enum("node_label", "Node labels", ("name", "total", "both"), "both"),
             _enum("weight_mode", "Weight mode", ("latest", "sum", "avg"), "latest", "data"),
@@ -762,7 +762,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _int("node_width", "Node width (px)", 16, 8, 40),
             _int("node_gap", "Node gap (px)", 12, 4, 40),
             _num("edge_opacity", "Edge opacity", 0.45, "style", lo=0.1, hi=1.0),
-            _bool("show_balance", "Show residual balance", True),
+            _bool("show_balance", "Show included total", True),
             _HISTORY_MODE,
         ), capability_gate="directed_flow", release_tier="specialized"),
     _wt("wind_rose", "Polar distribution", "distribution", "Angular-magnitude polar histogram across direction sectors.", "compass",
@@ -778,7 +778,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _MAX_POINTS,
         ), roles=(RoleSpec("angle", "Angle", True), RoleSpec("magnitude", "Magnitude", True)),
         capability_gate="angular_magnitude", release_tier="specialized"),
-    _wt("geomap", "Offline geomap", "industrial", "Local coordinate map for explicitly declared positions (offline).", "map-pin",
+    _wt("geomap", "Offline geomap", "industrial", "Local X and Y percentages from the top left, available offline. Open each source to position it.", "map-pin",
         (6, 5), (4, 3), (1, 50), ("any",), "none", (
             _enum("base_map", "Base layer", ("offline", "blank"), "offline"),
             _enum("marker_style", "Marker style", ("dot", "cluster"), "dot"),
@@ -810,7 +810,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _MAX_POINTS,
         ), roles=(RoleSpec("actual", "Actual", True), RoleSpec("reference", "Reference", False)),
         release_tier="specialized"),
-    _wt("operating_envelope", "Operating envelope", "distribution", "2D XY operating points plotted inside polygon/rectangle bounds.", "square-dashed",
+    _wt("operating_envelope", "Operating envelope", "distribution", "Compare GOOD raw XY pairs against your own rectangles or polygons. Without regions the points are unclassified.", "square-dashed",
         (6, 5), (3, 3), (2, 2), ("number",), "required", (
             _enum("region_kind", "Region kind", ("rectangle", "polygon"), "rectangle", "data"),
             OptionSpec("regions", "Envelope regions", "thresholds", "regions", []),
@@ -825,11 +825,11 @@ _TYPES: tuple[WidgetType, ...] = (
             _MAX_POINTS,
         ), roles=(RoleSpec("x", "X axis", True), RoleSpec("y", "Y axis", True)),
         release_tier="specialized"),
-    _wt("spc", "SPC control chart", "distribution", "Statistical process control chart with supplied or computed limits.", "line-chart",
+    _wt("spc", "SPC control chart", "distribution", "Individuals and moving ranges for consecutive GOOD raw samples. Computed limits follow the visible window.", "line-chart",
         (8, 5), (4, 4), (1, 1), ("number",), "required", (
             _enum("chart_type", "Chart type", ("individuals_mr", "xbar_r", "xbar_s", "p", "np", "c", "u"), "individuals_mr", "data"),
             _enum("limit_mode", "Control limits", ("supplied", "baseline_compute"), "supplied", "data"),
-            _int("subgroup_size", "Subgroup size", 5, 2, 25, "data"),
+            _int("subgroup_size", "Subgroup size (unused for Individuals)", 5, 2, 25, "data"),
             _num("center_line", "Center line (CL)", None, "thresholds"),
             _num("ucl", "Upper control limit (UCL)", None, "thresholds"),
             _num("lcl", "Lower control limit (LCL)", None, "thresholds"),
@@ -839,7 +839,7 @@ _TYPES: tuple[WidgetType, ...] = (
             _HISTORY_MODE,
             _MAX_POINTS,
         ), capability_gate="spc_exact", release_tier="specialized"),
-    _wt("frequency_spectrum", "Frequency spectrum", "distribution", "Supplied spectrum bins or gated uniform-rate FFT.", "audio-waveform",
+    _wt("frequency_spectrum", "Frequency spectrum", "distribution", "FFT of contiguous, uniformly sampled raw waveform data. Frequency bins require explicit frequency metadata.", "audio-waveform",
         (6, 5), (4, 3), (1, 4), ("number",), "required", (
             _enum("input_kind", "Input kind", ("spectrum", "waveform"), "spectrum", "data"),
             _enum("view", "View", ("spectrum", "spectrogram"), "spectrum"),
@@ -1330,8 +1330,13 @@ def default_options(wt: WidgetType) -> dict[str, Any]:
     return {spec.key: _copy(spec.default) for spec in wt.all_options}
 
 
-def normalize_options(wt: WidgetType, options: Any, *, variable_ids: frozenset[str] | set[str] = frozenset()
-                      ) -> tuple[dict[str, Any], list[tuple[str, str, str, str]]]:
+def normalize_options(
+    wt: WidgetType,
+    options: Any,
+    *,
+    variable_ids: frozenset[str] | set[str] = frozenset(),
+    has_bindings: bool = True,
+) -> tuple[dict[str, Any], list[tuple[str, str, str, str]]]:
     """Validate ``options`` against the registry spec of ``wt``.
 
     Returns ``(normalized, problems)``; ``normalized`` has every declared key (missing ones from the defaults),
@@ -1352,7 +1357,7 @@ def normalize_options(wt: WidgetType, options: Any, *, variable_ids: frozenset[s
             out[spec.key] = validate_option(spec, options[spec.key], variable_ids=variable_ids)
         except OptionError as exc:
             problems.append(("error", exc.code, spec.key, f"{spec.label}: {exc.message}"))
-    problems.extend(_cross_checks(wt, out))
+    problems.extend(_cross_checks(wt, out, has_bindings=has_bindings))
     return out, problems
 
 
@@ -1363,7 +1368,7 @@ def _pair(out: dict[str, Any], lo_key: str, hi_key: str, label: str) -> list[tup
     return []
 
 
-def _cross_checks(wt: WidgetType, out: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+def _cross_checks(wt: WidgetType, out: dict[str, Any], *, has_bindings: bool) -> list[tuple[str, str, str, str]]:
     problems: list[tuple[str, str, str, str]] = []
     if out.get("background") == "custom" and out.get("background_color") is None:
         problems.append(("warning", "OPTION_MISSING", "background_color", "Custom background without a color uses the theme surface."))
@@ -1376,8 +1381,28 @@ def _cross_checks(wt: WidgetType, out: dict[str, Any]) -> list[tuple[str, str, s
         problems += _pair(out, "min", "target_value", "Progress range")
     elif wt.type in ("timeseries", "bar", "deviation_chart"):
         problems += _pair(out, "y_min", "y_max", "Y axis")
-    elif wt.type in ("scatter", "operating_envelope"):
+    elif wt.type == "scatter":
         problems += _pair(out, "x_min", "x_max", "X axis") + _pair(out, "y_min", "y_max", "Y axis")
+    elif wt.type == "operating_envelope":
+        if not out["show_points"] and not out["show_trajectory"]:
+            problems.append(("warning", "OPTION_MISSING", "show_points", "Show points or enable the XY trajectory."))
+        if out["regions"] and out["region_kind"] == "polygon" and "log" in {out["x_scale"], out["y_scale"]}:
+            problems.append(("warning", "REGION_INVALID", "region_kind", "Use linear scales to draw polygon edges."))
+        for region in out["regions"]:
+            vertices = region["vertices"]
+            if vertices[0] == vertices[-1]:
+                vertices = vertices[:-1]
+            if out["region_kind"] == "rectangle" and (len(vertices) != 4 or any(
+                x != vertices[i - 1][0] and y != vertices[i - 1][1] for i, (x, y) in enumerate(vertices)
+            )):
+                problems.append(("warning", "REGION_INVALID", "regions",
+                                 "Use four axis-aligned corners per rectangle or switch the region kind to Polygon."))
+                break
+            if any((out["x_scale"] == "log" and x <= 0) or (out["y_scale"] == "log" and y <= 0)
+                   for x, y in vertices):
+                problems.append(("warning", "REGION_INVALID", "regions",
+                                 "Logarithmic axes need positive region coordinates."))
+                break
     elif wt.type == "range_indicator":
         problems += _pair(out, "low", "high", "Operating range") + _pair(out, "axis_min", "axis_max", "Axis")
     elif wt.type == "sparkline_matrix":
@@ -1395,6 +1420,22 @@ def _cross_checks(wt: WidgetType, out: dict[str, Any]) -> list[tuple[str, str, s
     elif wt.type == "spc":
         problems += _pair(out, "lcl", "ucl", "Control limits") + _pair(out, "lsl", "usl", "Spec limits")
         cl, ucl, lcl = out.get("center_line"), out.get("ucl"), out.get("lcl")
+        if out["chart_type"] != "individuals_mr":
+            problems.append(("warning", "OPTION_MISSING", "chart_type",
+                             "Only Individuals / MR is available. Subgroup and attribute charts will not be drawn."))
+        if out["limit_mode"] == "supplied":
+            if not is_number(ucl) and not is_number(lcl):
+                # An unbound default draft has no process to specify limits for yet.
+                if has_bindings or is_number(cl):
+                    problems.append(("warning", "OPTION_MISSING", "limit_mode",
+                                     "Enter UCL or LCL, or select Baseline compute to estimate limits for the displayed range."))
+            elif (is_number(cl) and (cl == lcl or cl == ucl)) or (is_number(ucl) and ucl == lcl):
+                problems.append(("warning", "OUT_OF_RANGE", "center_line",
+                                 "Control limits and center must be distinct to display this chart."))
+            elif not (is_number(cl) and is_number(ucl) and is_number(lcl)
+                      and abs((ucl - cl) - (cl - lcl)) <= (ucl - lcl) * 1e-9):
+                problems.append(("warning", "OPTION_MISSING", "center_line",
+                                 "Only direct limit crossings will be flagged. Western Electric zones require symmetric limits and a center."))
         if is_number(cl) and is_number(ucl) and float(cl) > float(ucl):
             problems.append(("error", "OUT_OF_RANGE", "ucl", "UCL must be >= center line."))
         if is_number(cl) and is_number(lcl) and float(lcl) > float(cl):
@@ -1403,4 +1444,18 @@ def _cross_checks(wt: WidgetType, out: dict[str, Any]) -> list[tuple[str, str, s
         problems += _pair(out, "lsl", "usl", "Spec limits")
     elif wt.type == "frequency_spectrum":
         problems += _pair(out, "frequency_min", "frequency_max", "Frequency range")
+        size = out["fft_size"]
+        if size & (size - 1):
+            problems.append(("warning", "OUT_OF_RANGE", "fft_size", "Choose a power of two for FFT. No spectrum will be drawn."))
+        elif size > out["max_points"]:
+            problems.append(("warning", "OUT_OF_RANGE", "fft_size",
+                             "FFT size exceeds the point limit. Only the available power-of-two window can be analyzed."))
+        if has_bindings and out["input_kind"] == "spectrum":
+            problems.append(("warning", "OPTION_MISSING", "input_kind",
+                             "Spectrum requires explicit frequency bins. Select Waveform only for raw time-domain samples."))
+        if out["view"] == "spectrogram":
+            problems.append(("warning", "OPTION_MISSING", "view", "Select Spectrum for a single FFT window."))
+        rate = out["sample_rate_hz"]
+        if is_number(rate) and out["frequency_min"] >= rate / 2:
+            problems.append(("warning", "OUT_OF_RANGE", "frequency_min", "Check the frequency range against half the sample rate."))
     return problems

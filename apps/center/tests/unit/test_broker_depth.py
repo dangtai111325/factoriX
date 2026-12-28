@@ -167,3 +167,32 @@ async def test_ready_verbose_adds_processes_and_broker_depth(api: Any, monkeypat
     down = await _ready(api, "/health/ready?verbose=1")
     assert down.status_code == 503 and down.json()["error"]["code"] == "INGESTION_DOWN"
     assert down.json()["error"]["broker"]["dlq_depth"] == 2  # the detail explains the 503
+
+async def test_listener_shares_a_timed_probe_and_never_substitutes_zero_on_failure(tmp_path, monkeypatch):
+    from factorix.application.health import system
+
+    monkeypatch.setenv("FACTORIX_PROBE_DIR", str(tmp_path))
+    assert system._broker(False)["measurement"] == "NOT_CONFIGURED"
+    assert system._broker()["measurement"] == "PENDING"
+
+    async def ok(_):
+        return _snap(legacy_ready_count=0, live_ready_count=0, live_unacked_count=None)
+
+    async def failure(_):
+        raise TimeoutError()
+
+    assert await BD.refresh(_settings(), probe=failure) is None
+    BD.reset_for_tests()
+    assert system._broker()["measurement"] == "FAILED"
+    await BD.refresh(_settings(), probe=ok)
+    stamp = BD.latest()["checked_at"]
+    BD.reset_for_tests()
+    view = system._broker()
+    assert view["measurement"] == "PARTIAL" and view["checked_at"] == stamp
+    assert view["ready"] == 0 and view["unacked"] is None and view["oldest_s"] is None
+    await BD.refresh(_settings(), probe=failure)
+    BD.reset_for_tests()
+    assert system._broker()["measurement"] == "FAILED" and BD.queue_totals() == (None, None)
+    (tmp_path / "broker.json").write_text("broken")
+    BD.reset_for_tests()
+    assert BD.latest() is None

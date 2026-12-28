@@ -130,7 +130,10 @@ def make_manifest(
             "mode": "drill_subset",
             "explicit": True,
             "included_components": sorted(k for k in COMPONENT_KEYS if normalized[k].get("status") == "BACKED_UP"),
-            "excluded_components": {k: excluded[k] for k in sorted(excluded)},
+            # Staged bytes are included but cannot confer complete restore eligibility.
+            "excluded_components": {
+                k: excluded[k] for k in sorted(excluded) if normalized[k]["status"] == "NOT_APPLICABLE"
+            },
         }
     else:
         completeness = "complete"
@@ -169,8 +172,13 @@ def require_complete_archive(
         excluded = ", ".join(
             f"{key}({reason})" for key, reason in sorted(manifest["scope"]["excluded_components"].items())
         )
+        staged = ", ".join(
+            key for key in COMPONENT_KEYS
+            if key in manifest["scope"]["included_components"]
+            and _is_staged_or_placeholder(manifest["components"][key])
+        )
         raise ManifestError(
-            f"archive completeness is partial (scope=drill_subset; excluded: {excluded}); "
+            f"archive completeness is partial (scope=drill_subset; excluded: {excluded or 'none'}, staged: {staged or 'none'}); "
             f"partial archives are rejected as a {purpose}. "
             "Explicit --allow-partial-drill is required only for drill validation."
         )

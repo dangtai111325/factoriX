@@ -77,7 +77,7 @@ export const WidgetCell: React.FC<{
     ];
     controls = (
       <div className="dash-widget-menu dash-no-drag">
-        <IconMenu label={`Actions for ${title}`} icon={<EllipsisVertical className="w-4 h-4" />} items={items} />
+        <IconMenu floating label={`Actions for ${title}`} icon={<EllipsisVertical className="w-4 h-4" />} items={items} />
       </div>
     );
   }

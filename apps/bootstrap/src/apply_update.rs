@@ -2442,7 +2442,7 @@ mod tests {
     fn apply_checks_exact_local_relay_and_published_loopback_ports() -> Result<()> {
         let site = SiteOverlay {
             bridge: crate::docker::SiteBridge {
-                name: "site-lan".into(), id: "a".repeat(64), alias: "edge-01".into(),
+                name: "site-lan".into(), id: "a".repeat(64), alias: "acq-north".into(),
                 ot_endpoints: Some("line-a:1102".into()),
             },
             local_relay: Some("10.90.1.1".parse()?),

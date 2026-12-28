@@ -32,6 +32,7 @@ import { Button } from '../../components/common/Button';
 import { api, ApiError } from '../../api/client';
 import { CommissionResult, runConnectionTest } from '../../lib/commissioning';
 import { timeAgo } from '../../lib/format';
+import { countLabel } from '../../lib/countLabel';
 import { PROTOCOL_LABEL } from '../../lib/protocols';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useSubmit } from '../../lib/useSubmit';
@@ -458,7 +459,8 @@ export const ConnectionsPage: React.FC = () => {
             title={
               testableConnections.length
                 ? 'Test reachability and authentication of every editable connection shown'
-                : 'Mirrored Edge connections are read-only and cannot be tested from Center'
+                : filteredConnections.length ? 'Mirrored Edge connections are read-only and cannot be tested from Center'
+                : 'No connections are shown to test'
             }
             className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
           >
@@ -525,6 +527,16 @@ export const ConnectionsPage: React.FC = () => {
             result={testResults[panelConn.id] || null}
             successLabel="The collector reached the endpoint"
           />
+          {access.canConfigure && !panelConn.readOnly && !testing[panelConn.id] && testResults[panelConn.id] && (
+            <div className="flex flex-wrap gap-3 text-xs font-semibold text-blue-700">
+              <button type="button" className="underline" onClick={() => openEdit(panelConn)}>Edit connection</button>
+              {testResults[panelConn.id].passed && (
+                <button type="button" className="underline" onClick={() => navigate(`/collector/add-data?connectionId=${encodeURIComponent(panelConn.id)}`)}>
+                  Add Data and verify a field
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -532,13 +544,16 @@ export const ConnectionsPage: React.FC = () => {
         {loadState !== 'ready' ? (
           <LoadStateNotice subject="the connections" />
         ) : filteredConnections.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
+          <div role="status" className="space-y-3 px-4 py-8 text-center sm:py-12">
             <div className="w-12 h-12 rounded-full bg-[#F1F5F9] flex items-center justify-center mx-auto text-[#64748B]">
               <Network className="w-6 h-6" />
             </div>
-            <h3 className="text-sm font-bold text-[#0B2545]">No connections found</h3>
-            <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, building system, OPC UA server, MQTT broker, REST API, WebSocket stream or SQL database.' : 'No connection matches the filters.'}
+            <h3 className="text-sm font-bold text-[#0B2545]">{connections.length ? 'No connections found' : 'No connections yet'}</h3>
+            <p className="mx-auto max-w-sm text-xs leading-relaxed text-fx-muted">
+              {connections.length ? 'Reset the filters to see all available connections.'
+                : access.canConfigure ? 'Choose New connection to connect a data source.'
+                : isCenterReadOnly ? 'Connections appear when an Edge installation shares its catalog.'
+                : 'No connections are available to this account.'}
             </p>
           </div>
         ) : (
@@ -774,7 +789,9 @@ export const ConnectionsPage: React.FC = () => {
       <ConfirmDialog
         isOpen={access.canConfigure && Boolean(archivingConn)}
         title={`Archive "${archivingConn?.name}"?`}
-        message={`The connection is paused first. Its ${archivingConn?.signalsCount ?? 0} signal(s) stop collecting.`}
+        message={archivingConn?.signalsCount
+          ? `Pausing this connection stops data collection for ${countLabel(archivingConn.signalsCount, 'signal')} before archiving.`
+          : 'This connection will be paused and archived.'}
         confirmText="Pause and archive"
         busyLabel="Archiving…"
         cancelText="Cancel"

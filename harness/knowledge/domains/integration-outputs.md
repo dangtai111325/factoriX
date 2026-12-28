@@ -41,3 +41,5 @@ For an MQTT Latest retry, a newer snapshot may replace the pending body while re
 An HTTP response or MQTT acknowledgement measures the transport boundary. Downstream application processing requires evidence from the recipient.
 
 [Edge–Center acceptance runbook](../../runbooks/edge-center-acceptance.md) · [Verification runbook](../../runbooks/verification.md)
+
+The [outbound wire contract](../../../docs/output-v1.md) covers offline fixtures, exact integer encoding, acknowledgement boundaries and redelivery. Re-check retry delay across MQTT snapshot replacement. Separate synthetic deliveries, replay and live evidence.

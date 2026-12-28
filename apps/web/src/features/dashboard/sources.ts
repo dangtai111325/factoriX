@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { getSourceCatalog } from './api';
-import type { ModelCatalogEntry, SourceCapabilities, SourceCatalog, SourceItem, SourceResource } from './types';
+import type { Binding, ModelCatalogEntry, SourceCapabilities, SourceCatalog, SourceItem, SourceResource } from './types';
 
 export interface CatalogState {
   catalog: SourceCatalog | null;
@@ -127,4 +127,30 @@ export function kindAccepted(kind: ValueKindName, kinds: string[]): boolean {
 export function preferredKind(kinds: string[] | undefined): ValueKindFilter {
   const first = kinds?.[0];
   return first === 'number' || first === 'boolean' || first === 'string' ? first : 'all';
+}
+
+/** The binding id is scoped to one widget. Distinguish identical aliases from different sites,
+ * and keep the slot number and field path visible while the catalog is unavailable. */
+export function issueSourceLabel(
+  bindings: Binding[], bindingId: string, catalog: Pick<CatalogState, 'byToken' | 'resourcesById'>,
+): string {
+  const index = bindings.findIndex((b) => b.id === bindingId);
+  if (index < 0) return 'Source ' + bindingId;
+  const { source, label } = bindings[index];
+  const token = source.kind === 'signal' ? source.signal_id
+    : source.kind === 'model_field' ? `mod:${source.model_id}:${source.field_path}` : '';
+  const item = catalog.byToken.get(token);
+  // A model can combine inputs from several sites. Its picker group is not field provenance.
+  const resource = source.kind === 'signal' && item?.resource_id
+    ? catalog.resourcesById.get(item.resource_id) : undefined;
+  const origin = item?.origin_label || item?.provenance?.origin_label || resource?.origin_label;
+  const field = source.kind === 'model_field' ? source.field_path
+    : source.kind === 'signal_key' ? source.variable + ' / ' + source.key
+    : source.kind === 'role' ? source.role
+    : item?.key || (label ? null : source.signal_id);
+  const composite = item?.model_name && field ? item.model_name + ' · ' + field : undefined;
+  const details = source.kind === 'model_field'
+    ? [origin, label === composite ? null : label, item?.model_name, field]
+    : [origin, ...resourcePath(resource, catalog.resourcesById), resource?.name, label, item?.label, field];
+  return ['Source ' + (index + 1), ...new Set(details.filter(Boolean))].join(' · ');
 }

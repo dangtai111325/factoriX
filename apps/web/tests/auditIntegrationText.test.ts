@@ -36,3 +36,18 @@ test('unknown event codes and bulk actions do not fabricate verbs', () => {
   }
   assert.equal(format('SIGNAL_BULK_DELETE').action, 'deleted several signals');
 });
+
+test('dashboard audit events distinguish archive, removal, draft restore, and template changes', () => {
+  for (const [event, verb] of [
+    ['UPDATE', 'updated'], ['IMPORT', 'imported'], ['DUPLICATE', 'duplicated'],
+    ['RESTORE', 'restored a draft revision of'], ['ARCHIVE', 'archived'],
+    ['UNARCHIVE', 'unarchived'], ['DELETE', 'permanently deleted'],
+  ]) {
+    assert.equal(format('DASHBOARD_' + event).action, verb + ' a dashboard');
+    assert.equal(format('DASHBOARD_' + event, 'Overview').action, verb + ' Overview');
+  }
+  assert.equal(format('DASHBOARD_DELETE').tone, 'warning');
+  for (const [event, verb] of [['CREATE', 'created'], ['UPDATE', 'updated'], ['DELETE', 'deleted']]) {
+    assert.equal(format('DASHBOARD_TEMPLATE_' + event).action, verb + ' a dashboard template');
+  }
+});

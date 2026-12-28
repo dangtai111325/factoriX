@@ -8,11 +8,31 @@ from uuid import UUID, uuid5
 from factorix.application.data_api.signal_reader import physical_modes
 from factorix.application.replication.read_access import replica_grants
 from factorix.modules.common import fetch_all, fetch_one
+from factorix.modules.model_field_units import LOCAL_FIELD_UNIT
 from factorix.modules.history_repository import get_model_snapshot_provider
 from factorix.platform.errors import AppError
 from factorix.platform.permissions import ADMIN_SYSTEM, CONFIG_WRITE, HISTORY_READ, permissions_for_role
 
 from .contracts import Header, Template, Scope
+
+
+# engine.read() currently maps neither batch identity nor confirmed reset markers
+# for any history source. Only advertise evidence that reaches each Reading.
+HISTORY_EVIDENCE: tuple[str, ...] = ()
+
+
+def require_draft_evidence(template: Template) -> None:
+    """Validate selections on new API drafts without invalidating saved snapshots and artifacts."""
+    for binding in template.bindings():
+        if binding.method == "batch_sum" and "batch_id" not in HISTORY_EVIDENCE:
+            raise AppError(
+                422, "BATCH_PROVENANCE_UNAVAILABLE", "Batch total requires batch IDs in history. Choose another method."
+            )
+        if binding.reset_policy == "declared_reset" and "reset_marker" not in HISTORY_EVIDENCE:
+            raise AppError(
+                422, "RESET_PROVENANCE_UNAVAILABLE",
+                "Declared reset requires confirmed reset markers in history. Choose another reset policy.",
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +100,7 @@ WITH RECURSIVE assets AS (
      WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND s.accessible AND NOT c.policy_excluded AND c.effective_mode IN ('FULL_HISTORY','LATEST')
     UNION ALL
     SELECT i.point_id,'model_field',CAST(:installation AS uuid),g.display_name||' / '||i.field_path,
-           i.data_type,i.unit,g.version,g.sample_ms,COALESCE(e.active_epoch,1),false,g.resource_id,
+           i.data_type,""" + LOCAL_FIELD_UNIT + """ AS unit,g.version,g.sample_ms,COALESCE(e.active_epoch,1),false,g.resource_id,
            '[]'::jsonb,g.id,i.field_id,i.field_path,i.valid_from
       FROM integration_model_fields i JOIN output_groups g ON g.tenant_id=i.tenant_id AND g.id=i.model_id
       LEFT JOIN telemetry_generations e ON e.tenant_id=g.tenant_id

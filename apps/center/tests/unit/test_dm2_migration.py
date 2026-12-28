@@ -20,19 +20,19 @@ _spec.loader.exec_module(mig)
 M1, LINE, ZONE = str(uuid4()), str(uuid4()), str(uuid4())
 STATUS, EMPLOYEE, QTY, LOT, SO = (str(uuid4()) for _ in range(5))
 SIGNALS = {
-    sid: {"key": key, "resource_name": "AA10-01", "type_key": "machine"}
+    sid: {"key": key, "resource_name": "EQ47-01", "type_key": "machine"}
     for sid, key in ((STATUS, "status"), (EMPLOYEE, "employee"), (QTY, "qty"), (LOT, "lot_serial"), (SO, "so"))
 }
 CHAIN = [
-    {"id": M1, "type_key": "machine", "name": "AA10-01", "code": "AA10-01"},
-    {"id": LINE, "type_key": "line", "name": "Assembly - AA10-01 (A1)", "code": "L1"},
-    {"id": ZONE, "type_key": "zone", "name": "ASSY", "code": "ASSY"},
+    {"id": M1, "type_key": "machine", "name": "EQ47-01", "code": "EQ47-01"},
+    {"id": LINE, "type_key": "line", "name": "Workcell - EQ47-01 (A1)", "code": "L1"},
+    {"id": ZONE, "type_key": "zone", "name": "WORK", "code": "WORK"},
 ]
 CAT = R.Catalog(
     [
-        {"id": ZONE, "type_key": "zone", "name": "ASSY", "code": "ASSY", "parent_id": None},
-        {"id": LINE, "type_key": "line", "name": "Assembly - AA10-01 (A1)", "code": "L1", "parent_id": ZONE},
-        {"id": M1, "type_key": "machine", "name": "AA10-01", "code": "AA10-01", "parent_id": LINE},
+        {"id": ZONE, "type_key": "zone", "name": "WORK", "code": "WORK", "parent_id": None},
+        {"id": LINE, "type_key": "line", "name": "Workcell - EQ47-01 (A1)", "code": "L1", "parent_id": ZONE},
+        {"id": M1, "type_key": "machine", "name": "EQ47-01", "code": "EQ47-01", "parent_id": LINE},
     ],
     [{"id": sid, "resource_id": M1, "key": info["key"]} for sid, info in SIGNALS.items()],
     types=["zone", "line", "machine"],
@@ -62,17 +62,17 @@ def test_state_model_converts_to_v2_spec_with_identical_output() -> None:
     stored, issues = B.resolve_spec(spec, CAT)
     assert not B.has_errors(issues), issues
     nodes = {n["key"]: n for _p, n in B.iter_fields(stored)}
-    assert nodes["zone_name"]["expr"] == '"ASSY"' and nodes["line_name"]["expr"] == '"Assembly - AA10-01 (A1)"'
+    assert nodes["zone_name"]["expr"] == '"WORK"' and nodes["line_name"]["expr"] == '"Workcell - EQ47-01 (A1)"'
     assert nodes["source_timestamp"]["expr"] == f"latest_ts({{{{sig:{STATUS}}}}}, {{{{sig:{EMPLOYEE}}}}})"
     assert nodes["publish_timestamp"]["expr"] == "now()"
     assert nodes["status"]["mode"] == "mapping" and nodes["status"]["ref"] == {"signal_id": STATUS}
-    assert spec["labels"][f"sig:{STATUS}"] == "$machine[AA10-01].status"
+    assert spec["labels"][f"sig:{STATUS}"] == "$machine[EQ47-01].status"
     now = datetime(2026, 11, 9, 1, 2, 3, 456000, tzinfo=timezone.utc)
     t1, t2 = datetime(2026, 11, 9, 1, 0, tzinfo=timezone.utc), datetime(2026, 11, 9, 1, 1, tzinfo=timezone.utc)
     text, errors = B.evaluate(stored, {STATUS: R.Sample(1, source_time=t1), EMPLOYEE: R.Sample("E7", source_time=t2)}, B.BodyContext(catalog=CAT), now)
     assert errors == []
     assert text == (
-        '{"zone_name":"ASSY","line_name":"Assembly - AA10-01 (A1)","machine_name":"AA10-01","source_timestamp":"2026-11-09T01:01:00.000Z",'
+        '{"zone_name":"WORK","line_name":"Workcell - EQ47-01 (A1)","machine_name":"EQ47-01","source_timestamp":"2026-11-09T01:01:00.000Z",'
         '"publish_timestamp":"2026-11-09T01:02:03.456Z","status":1,"employee":"E7","plant":"P1","meta":{"a":[1]}}'
     )
 
@@ -102,7 +102,7 @@ def test_downgrade_maps_v2_fields_back_to_members() -> None:
     kind, back = mig.members_from_spec(spec)
     assert kind == "STATE"
     by_alias = {m["output_alias"]: m for m in back}
-    assert by_alias["zone_name"]["member_kind"] == "CONSTANT" and json.loads(by_alias["zone_name"]["constant_json"]) == {"v": "ASSY"}
+    assert by_alias["zone_name"]["member_kind"] == "CONSTANT" and json.loads(by_alias["zone_name"]["constant_json"]) == {"v": "WORK"}
     assert by_alias["source_timestamp"]["system_field"] == "source_timestamp"
     assert by_alias["publish_timestamp"]["system_field"] == "publish_timestamp"
     assert by_alias["electrical_v1"]["member_kind"] == "SIGNAL"
@@ -110,7 +110,7 @@ def test_downgrade_maps_v2_fields_back_to_members() -> None:
 
 
 def test_helpers() -> None:
-    assert mig.resolve_context(CHAIN, "zone.name") == "ASSY" and mig.resolve_context(CHAIN, "self.code") == "AA10-01"
+    assert mig.resolve_context(CHAIN, "zone.name") == "WORK" and mig.resolve_context(CHAIN, "self.code") == "EQ47-01"
     assert mig.resolve_context(CHAIN, "site.name") is None and mig.resolve_context([], "zone.name") is None
     assert mig.literal(True) == ("true", "bool") and mig.literal(None) == ("null", "auto") and mig.literal(1.5) == ("1.5", "auto")
     assert mig.sample_ms_of({"republish_ms": 5000}) == 5000 and mig.sample_ms_of({"republish_ms": 50}) == 200

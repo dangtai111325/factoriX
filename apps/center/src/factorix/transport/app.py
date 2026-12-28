@@ -54,8 +54,7 @@ from factorix.transport.http.integration_metrics import IntegrationMetrics
 from factorix.transport.ws import stream as _stream_routes
 
 
-async def _stop(task: asyncio.Task[Any]) -> None:
-    task.cancel()
+async def _join_cancelled(task: asyncio.Task[Any]) -> None:
     try:
         await task
     except asyncio.CancelledError:
@@ -65,38 +64,8 @@ async def _stop(task: asyncio.Task[Any]) -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    from factorix.modules.history_repository import (
-        TDengineHistoryRepository,
-        TDengineModelSnapshotProvider,
-        configure_history_provider,
-        configure_model_snapshot_provider,
-    )
-    from factorix.platform.tdengine import TDEngineClient, TDEngineConfig
-
-    from factorix.transport.background.leader import BackgroundLeaderLock
-
-    cfg = _settings()
-    td_client: TDEngineClient | None = None
-    if cfg.tdengine_dsn:
-        td_client = TDEngineClient(TDEngineConfig(dsn=cfg.tdengine_dsn, db_prefix=cfg.tdengine_db_prefix))
-        live_provider = TDengineLiveStateProvider(td_client)
-        history_provider = TDengineHistoryRepository(td_client)
-        snapshot_provider = TDengineModelSnapshotProvider(td_client)
-        configure_live_state_provider(live_provider)
-        configure_history_provider(history_provider)
-        configure_model_snapshot_provider(snapshot_provider)
-        models_engine.ENGINE.live_provider = live_provider
-        app.state.td_client = td_client
-        app.state.live_state_provider = live_provider
-        app.state.history_provider = history_provider
-        app.state.model_snapshot_provider = snapshot_provider
-
-    leader_lock = BackgroundLeaderLock(cfg.database_url)
-    is_leader = bool(getattr(cfg, "run_background_workers", True)) and await leader_lock.acquire()
-    app.state.is_background_leader = is_leader
-
-    _wire_hub_freshness()
+async def _background_generation(app: FastAPI, td_client: Any, is_leader: bool) -> AsyncIterator[None]:
+    """Start one generation of the listener and, only under the lock, its writers."""
     stream_heartbeat_task = asyncio.create_task(hub.heartbeat_loop(lambda: iso_ms(utcnow())), name="stream-heartbeat")
     # HTTP and HTTPS have separate in-process hubs. Both need committed events,
     # but only the process holding the advisory lock may schedule writers.
@@ -137,18 +106,99 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if td_client is not None:
             storage_model_recorder.DISPATCHER.start(td_client)
     app.state.background_tasks = tuple(bg_tasks)
+    app.state.is_background_leader = is_leader
     try:
         yield
     finally:
+        app.state.is_background_leader = False
+        # Signal every writer before waiting on any single shutdown path.
         for task in bg_tasks:
-            await _stop(task)
+            task.cancel()
+        cleanup = []
         if is_leader:
             unlisten(note_models)
-            await models_engine.ENGINE.stop()
-            from factorix.modules import storage_model_recorder
+            cleanup = [models_engine.ENGINE.stop(), storage_model_recorder.DISPATCHER.stop()]
+        await asyncio.gather(*(_join_cancelled(task) for task in bg_tasks), *cleanup)
+        app.state.background_tasks = ()
 
-            await storage_model_recorder.DISPATCHER.stop()
-        await leader_lock.release()
+
+async def _supervise_background(app: FastAPI, td_client: Any, lock: Any, ready: asyncio.Event,
+                                retry_s: float = 3.0) -> None:
+    """Keep the local stream listener available while waiting for the writer lock."""
+    try:
+        while True:
+            if not lock.acquired:
+                async with _background_generation(app, td_client, False):
+                    ready.set()
+                    while not await lock.acquire():
+                        await asyncio.sleep(retry_s)
+            if not lock.acquired:
+                continue
+            async with _background_generation(app, td_client, True):
+                ready.set()
+                await lock.wait_lost()
+                logger.warning("Background lock lost. Stopping writer generation before reacquisition.")
+            await lock.release()
+    finally:
+        await lock.release()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    from factorix.modules.history_repository import (
+        TDengineHistoryRepository,
+        TDengineModelSnapshotProvider,
+        configure_history_provider,
+        configure_model_snapshot_provider,
+    )
+    from factorix.platform.tdengine import TDEngineClient, TDEngineConfig
+
+    from factorix.application.replication.ledger_batches import LedgerBatches
+    from factorix.transport.background.leader import BackgroundLeaderLock
+
+    cfg = _settings()
+    td_client: TDEngineClient | None = None
+    if cfg.tdengine_dsn:
+        td_client = TDEngineClient(TDEngineConfig(dsn=cfg.tdengine_dsn, db_prefix=cfg.tdengine_db_prefix))
+        live_provider = TDengineLiveStateProvider(td_client)
+        history_provider = TDengineHistoryRepository(td_client)
+        snapshot_provider = TDengineModelSnapshotProvider(td_client)
+        configure_live_state_provider(live_provider)
+        configure_history_provider(history_provider)
+        configure_model_snapshot_provider(snapshot_provider)
+        models_engine.ENGINE.live_provider = live_provider
+        app.state.td_client = td_client
+        app.state.live_state_provider = live_provider
+        app.state.history_provider = history_provider
+        app.state.model_snapshot_provider = snapshot_provider
+
+    _wire_hub_freshness()
+    app.state.is_background_leader = False
+    worker = None
+    app.state.ledger_batches = LedgerBatches()
+    try:
+        if not getattr(cfg, "run_background_workers", True):
+            async with _background_generation(app, td_client, False):
+                yield
+        else:
+            leader_lock = BackgroundLeaderLock(cfg.database_url)
+            await leader_lock.acquire()
+            ready = asyncio.Event()
+            worker = asyncio.create_task(
+                _supervise_background(app, td_client, leader_lock, ready), name="background-supervisor"
+            )
+            worker.add_done_callback(lambda _: ready.set())
+            await ready.wait()
+            if worker.done():
+                await worker
+                raise RuntimeError("Background scheduler stopped during startup")
+            yield
+    finally:
+        await app.state.ledger_batches.close()
+        if worker is not None:
+            worker.cancel()
+            await _join_cancelled(worker)
+            await leader_lock.release()
         configure_live_state_provider(None)
         configure_history_provider(None)
         configure_model_snapshot_provider(None)

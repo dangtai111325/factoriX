@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlparse, urlunparse
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from factorix_core import opcua_profile as opc
 from factorix_core.protocol_catalog import PROTOCOL_CATALOG, normalize_protocol
 
 from factorix.platform.errors import AppError
@@ -24,9 +25,9 @@ class ModbusConfig(BaseModel):
 
 class OpcUaConfig(BaseModel):
     endpoint: str = Field(min_length=8, max_length=500)
-    security_mode: Literal["None", "Sign", "SignAndEncrypt"] = "SignAndEncrypt"
+    security_mode: Literal["None", "SignAndEncrypt"] = "SignAndEncrypt"
     security_policy: str = "Basic256Sha256"
-    anonymous: bool = False
+    anonymous: bool = True
     username: str | None = None
     allow_insecure: bool = False
 
@@ -332,10 +333,7 @@ def accept_connection(protocol: str, payload: dict[str, Any]) -> tuple[str, dict
             data["endpoint"] = data.pop("endpoint_url")
         else:
             data.pop("endpoint_url", None)
-        if data.get("security_mode") == "None":
-            data["allow_insecure"] = True
-        if not data.get("username"):
-            data["anonymous"] = True
+        data.setdefault("anonymous", not data.get("username"))
     elif stored == "mqtt":
         if data.get("protocol_version") == "5.0":
             data["protocol_version"] = "5"
@@ -371,6 +369,14 @@ def parse_config(protocol: str, payload: dict[str, Any]) -> dict[str, Any]:
     model = _MODELS.get(protocol)
     if model is None:
         raise AppError(422, "PROTOCOL", "Unsupported protocol.")
+    if protocol == "opcua":
+        payload = dict(payload)
+        if payload.get("security_mode") == "None":
+            payload.setdefault("security_policy", "None")
+        try:
+            opc.secure_profile(payload.get("security_mode", opc.SECURE), payload.get("security_policy", opc.POLICY))
+        except opc.ProfileError as exc:
+            raise AppError(422, "SECURITY", str(exc)) from None
     try:
         parsed = model.model_validate(payload)
     except ValidationError as exc:
@@ -382,8 +388,12 @@ def parse_config(protocol: str, payload: dict[str, Any]) -> dict[str, Any]:
         ) from exc
     data = parsed.model_dump()
     if protocol == "opcua":
-        if not str(data["endpoint"]).startswith("opc.tcp://"):
-            raise AppError(422, "CONFIG", "The endpoint must start with opc.tcp://")
+        try:
+            opc.host(data["endpoint"])
+        except opc.ProfileError as exc:
+            raise AppError(422, "CONFIG", str(exc)) from None
+        if data["security_mode"] == opc.SECURE and (not data["anonymous"] or data["username"] or data["allow_insecure"]):
+            raise AppError(422, "SECURITY", "The encrypted OPC UA profile requires an application certificate and anonymous user.")
         if data["security_mode"] == "None" and not data["allow_insecure"]:
             raise AppError(422, "INSECURE_PROFILE", "Security None requires explicit allow_insecure.")
     if protocol == "mqtt":

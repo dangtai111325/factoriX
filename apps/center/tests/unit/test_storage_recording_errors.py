@@ -20,12 +20,12 @@ async def test_recording_error_subtables_query_is_failed_only_and_skips_purged_o
 
     async def fake_fetch_all(_session: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         seen.append((sql, params))
-        return [{"physical_db": DB, "physical_subtable": "cond_aa10_01"}]
+        return [{"physical_db": DB, "physical_subtable": "cond_unit_01"}]
 
     with patch("factorix.modules.common.fetch_all", fake_fetch_all):
         out = await ST.recording_error_subtables(object(), TENANT, limit=7)
 
-    assert out == [(DB, "cond_aa10_01")]
+    assert out == [(DB, "cond_unit_01")]
     sql, params = seen[0]
     assert "x.status = 'FAILED'" in sql
     assert "o.status <> 'PURGED'" in sql
@@ -33,7 +33,7 @@ async def test_recording_error_subtables_query_is_failed_only_and_skips_purged_o
 
 
 async def test_catalog_status_error_lists_subtables_with_failed_writes() -> None:
-    names = ["cond_aa10_01", "cond_aa10_02", "cond_aa10_03"]
+    names = ["cond_unit_01", "cond_unit_02", "cond_unit_03"]
     td_client = MagicMock(query_rows=AsyncMock(return_value=[{"table_name": n, "stable_name": "st_cond"} for n in names]))
     inspector = ST.StorageTopologyInspector(td_client)
     db = ST.DatabaseInfo(DB, "ms", 1, None, "30d", 1, 3, None, True)
@@ -41,7 +41,7 @@ async def test_catalog_status_error_lists_subtables_with_failed_writes() -> None
 
     async def fake_fetch_all(_session: Any, sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         if "storage_record_outbox" in sql:
-            return [{"physical_db": DB, "physical_subtable": "cond_aa10_02"}]
+            return [{"physical_db": DB, "physical_subtable": "cond_unit_02"}]
         return registry
 
     with (
@@ -57,7 +57,7 @@ async def test_catalog_status_error_lists_subtables_with_failed_writes() -> None
         )
 
     assert total == 1
-    assert rows[0]["id"] == f"subtable:{DB}.cond_aa10_02"
+    assert rows[0]["id"] == f"subtable:{DB}.cond_unit_02"
     assert rows[0]["recording_error"] is True
     # The object state itself is untouched (ACTIVE subtable that failed to write).
     assert rows[0]["status"] == "ACTIVE"

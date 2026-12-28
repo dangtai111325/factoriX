@@ -25,7 +25,7 @@ async def test_grouped_levels_and_counts_preserve_individual_incidents():
             await sql("""INSERT INTO installation_profile(singleton_id,installation_id,role,display_name)
                 VALUES(1,:node,'EDGE','Test') ON CONFLICT(singleton_id) DO UPDATE SET installation_id=excluded.installation_id,role='EDGE'""", node=node)
             await sql("INSERT INTO resource_types(id,tenant_id,key,name,category) VALUES(:id,:tenant,'machine','Machine','ASSET')", id=typ, tenant=tenant)
-            await sql("INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at) VALUES(:id,:tenant,:typ,'K','Kiln',now(),now())", id=asset, tenant=tenant, typ=typ)
+            await sql("INSERT INTO resources(id,tenant_id,type_id,code,name,created_at,updated_at) VALUES(:id,:tenant,:typ,'K','Equipment',now(),now())", id=asset, tenant=tenant, typ=typ)
             await sql("""INSERT INTO signal_definitions(id,tenant_id,resource_id,key,display_name,data_type,category,status,version,created_at,updated_at)
                 VALUES(:id,:tenant,:asset,'t','Temperature','float64','COLLECTED','ACTIVE',1,now(),now())""", id=signal, tenant=tenant, asset=asset)
             for name, condition, threshold, severity, group, shared in [

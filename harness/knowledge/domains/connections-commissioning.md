@@ -39,3 +39,5 @@ Bringing a connection from configuration to first good sample: probing the endpo
 - The Center never talks to a device itself; it asks the Edge, because only the Edge is allowed through the allowlist.
 - A probe that succeeds and a poll that fails usually differ in address, unit or block size, not in network reachability.
 - Commissioning does not create history. Nothing is recorded until a job runs.
+
+The [OPC UA operator guide](../../../wiki/opc-ua.md) describes the pinned application identity profile and its limits. Exercise both commissioning and runtime with isolated, generated credentials. Do not silently fall back to an unprotected endpoint.

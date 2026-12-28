@@ -12,7 +12,6 @@ from factorix.application.installation.service import (
     get_authenticated_profile,
     get_profile,
     get_public_status,
-    require_capability,
     setup_installation,
     update_settings,
 )
@@ -33,7 +32,6 @@ __all__ = [
     "get_profile",
     "get_public_status",
     "read_tls_fingerprint",
-    "require_capability",
     "setup_installation",
     "update_settings",
 ]

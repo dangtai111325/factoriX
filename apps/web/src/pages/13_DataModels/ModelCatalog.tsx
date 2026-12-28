@@ -1,3 +1,6 @@
+import { useApp } from '../../store/AppContext';
+import { useInstallation } from '../../features/installation';
+import { resourceChoices, type ResourceOption } from '../../utils/resourceIdentity';
 import { ModelResources } from './ModelResources';
 import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 // Catalog of Data Models: a grid of cards with a live mini preview, search and filters.
@@ -34,7 +37,7 @@ interface Props {
   selectedCache: React.MutableRefObject<Map<string, ModelListItem>>;
   query: ModelQuery;
   setQuery: React.Dispatch<React.SetStateAction<ModelQuery>>;
-  pageInfo: {offset:number;total:number;matched:number;running:number;machines:string[]};
+  pageInfo: {offset:number;total:number;matched:number;running:number;machines:string[];machineOptions?:ResourceOption[]};
   models: ModelListItem[];
   loading: boolean;
   loaded: boolean;
@@ -218,6 +221,21 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
 
 const selectCls = 'fx-input w-auto min-w-0 max-w-full';
 
+function ResourceFilter({ page, value, onChange }: { page: Props['pageInfo']; value: string; onChange: (value: string) => void }) {
+  const { resources } = useApp();
+  const { profile } = useInstallation();
+  const options = useMemo(() => page.machineOptions
+    ? resourceChoices(page.machineOptions, resources, profile?.display_name || 'Local')
+    : page.machines.map(name => ({ id: name, label: name })), [page, resources, profile?.display_name]);
+  const active = value && options.find(option => option.id === value);
+  return <select value={value} onChange={e => onChange(e.target.value)} className={selectCls + ' sm:!max-w-sm'}
+    aria-label="Filter by resource" title={active ? active.label : undefined}>
+    <option value="">All resources</option>
+    {value && !active && <option value={value}>Resource unavailable · {value}</option>}
+    {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+  </select>;
+}
+
 export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInfo, selectedCache, loading, loaded, error, onReload, onCreate, actions, bulk, busyIds, selection, onSelection }) => {
   const { q, machine, state } = query;
   const setQ = (q: string) => setQuery(prev => ({ ...prev, q, page: 0 }));
@@ -238,7 +256,6 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   }, [query]);
   const now = useNow(5000);
   const anchor = useRef<string | null>(null);
-  const machineOptions = pageInfo.machines;
   const filtered = models, visibleModels = models;
   const currentPage = Math.floor(pageInfo.offset / MODEL_PAGE_SIZE);
   const pageCount = Math.max(1, Math.ceil(pageInfo.matched / MODEL_PAGE_SIZE));
@@ -279,6 +296,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
     anchor.current = id;
     onSelection(next);
   };
+  const emptyCatalog = loaded && pageInfo.total === 0 && !filtersActive && !error;
   const canSelect = Boolean(bulk.pause || bulk.resume || bulk.duplicateToMachines || bulk.remove);
   const allShownSelected = selection.size >= pageInfo.matched && filtered.length > 0 && filtered.every((m) => selection.has(m.id));
 
@@ -288,7 +306,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Models</h1>
         </div>
-        {onCreate && <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
+        {onCreate && !emptyCatalog && <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
           Create model
         </Button>}
       </div>
@@ -301,18 +319,11 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
 
       {(pageInfo.total > 0 || filtersActive) && (
         <div className="flex flex-wrap items-center gap-2 bg-white border border-[#CBD5E1] rounded-xl p-2.5">
-          <div className="flex-1 min-w-[220px]">
-            <SearchField label="Search data models" placeholder="Search by name, description or resource"
+          <div className="min-w-0 basis-full sm:flex-1 sm:min-w-[180px]">
+            <SearchField label="Search data models" placeholder="Model, description or device code"
               value={q} onChange={value => { setQ(value); setPage(0); }} />
           </div>
-          <select value={machine} onChange={(e) => { setMachine(e.target.value); setPage(0); }} className={selectCls} aria-label="Filter by resource">
-            <option value="">All resources</option>
-            {machineOptions.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
+          <ResourceFilter page={pageInfo} value={machine} onChange={setMachine} />
           <select value={state} onChange={(e) => { setState(e.target.value); setPage(0); }} className={selectCls} aria-label="Filter by state">
             <option value="">All states</option>
             <option value="RUNNING">Running</option>
@@ -382,10 +393,12 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
             </div>
           ))}
         </div>
-      ) : loaded && pageInfo.total === 0 ? (
-        <EmptyState />
-      ) : filtered.length === 0 ? (
-        <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>
+      ) : emptyCatalog ? (
+        <EmptyState onCreate={onCreate} />
+      ) : error && !filtered.length ? null : filtered.length === 0 ? (
+        <div role="status" className="rounded-xl border border-dashed border-[#CBD5E1] bg-white p-5 text-[13px] text-slate-600">
+          No models match these filters. Change your search or clear the filters to see all models.
+        </div>
       ) : (
         <div className="rounded-xl border border-[#CBD5E1] bg-white">
           {view.layout === 'list' ? <ModelTable models={visibleModels} actions={actions} busyIds={busyIds}
@@ -401,15 +414,30 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   );
 };
 
-const EmptyState: React.FC = () => (
-  <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
-    <div className="max-w-3xl mx-auto">
-      <div>
-        <div className="w-11 h-11 rounded-xl bg-[#EEF5FF] text-[#134074] flex items-center justify-center mb-4">
-          <Boxes className="w-6 h-6" />
-        </div>
-        <h2 className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
+export const EmptyState: React.FC<Pick<Props, 'onCreate'>> = ({ onCreate }) => (
+  <section aria-labelledby="model-start" className="rounded-xl border border-[#CBD5E1] bg-white p-4 text-left sm:p-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#EEF5FF] text-[#134074]">
+          <Boxes aria-hidden="true" className="h-5 w-5" />
+        </span>
+        <h2 id="model-start" className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
       </div>
+      {onCreate && (
+        <Button variant="primary" onClick={onCreate} icon={<Plus className="h-4 w-4" />}>Create model</Button>
+      )}
     </div>
-  </div>
+    <p className="mt-3 max-w-prose text-sm text-[#334568]">
+      A model combines signals and calculations into a record you can reuse in dashboards, reports and integrations.
+    </p>
+    {onCreate ? (
+      <ol className="mt-4 grid gap-4 border-t border-slate-100 pt-4 text-[13px] leading-relaxed text-[#334568] lg:grid-cols-3 lg:gap-6">
+        <li><strong className="mb-1 block text-[#111B37]">1. Basics</strong>Name the model and choose how often to read its inputs.</li>
+        <li><strong className="mb-1 block text-[#111B37]">2. Body</strong>Choose signals from your resources. Add calculations if needed.</li>
+        <li><strong className="mb-1 block text-[#111B37]">3. Review</strong>Check the values and any missing inputs. Save paused to verify before you start.</li>
+      </ol>
+    ) : (
+      <p className="mt-3 text-sm text-[#334568]">Ask a model editor to create the first model.</p>
+    )}
+  </section>
 );

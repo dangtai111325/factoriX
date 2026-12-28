@@ -38,11 +38,19 @@ async def capture(conn, tenant, latest, prior, committed):
                     "event": str(row.get("event_uid") or row["observation_id"])[:256],
                     "source_at": row["event_time"].isoformat(),
                     "received_at": row["received_time"].isoformat(),
-                    "value": value,
+                    # This private queue used to contain only scalar JSON. Keep
+                    # scalar rows readable and carry the sequence durably for
+                    # sequenced observations without altering their event UID.
+                    "value": value if row.get("source_sequence") is None else {
+                        "version": 1, "sequence": row["source_sequence"], "value": value,
+                    },
                     "quality": row["quality"],
                 }
             )
     if payload:
+        # The latest-state transaction can use asynchronous WAL, including
+        # the fallback without an outbox. Alarm evidence must survive its ACK.
+        await conn.execute("SET LOCAL synchronous_commit = on")
         await conn.execute(
             """INSERT INTO alarm_pending_samples(tenant_id,rule_id,rule_revision,epoch,event_id,
                     source_at,received_at,value_json,quality)

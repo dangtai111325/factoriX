@@ -12,6 +12,7 @@ from typing import Any
 from factorix.domain.network import AllowedEndpoint, NetworkPolicyError, assert_allowed
 from factorix.domain.source_address import validate_address_patch
 from factorix.modules.protocols import EthernetIpConfig
+from factorix_acquisition.aio import locked_transport
 from factorix_acquisition.connectors._plc_codec import decode_scalar, scalar_size
 from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.driver_contract import (
@@ -25,6 +26,8 @@ from factorix_acquisition.mapping import field_address, field_key
 from factorix_acquisition.timeutil import now_iso
 
 __all__ = ["EthernetIpDriver"]
+
+_WAIT_TIMEOUT = "Timed out waiting for the shared EtherNet/IP connection. No request was sent."
 
 _ENCAP = struct.Struct("<HHII8sI")
 _REGISTER_SESSION = 0x0065
@@ -316,13 +319,16 @@ class EthernetIpDriver:
             raise
 
     async def connect(self) -> None:
+        acquired = False
         try:
             async with asyncio.timeout(self.config.timeout_ms / 1000.0):
-                async with self._lock:
+                async with locked_transport(self._lock, self._drop_transport_locked):
+                    acquired = True
                     await self._connect_locked()
         except TimeoutError:
+            if not acquired:
+                raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
             self._last_error = "TIMEOUT"
-            self._drop_transport_locked()
             raise ConnectorError("TIMEOUT", f"Timed out connecting to EtherNet/IP TCP {self.config.host}:{self.config.port}.") from None
         except ConnectorError as exc:
             self._last_error = exc.code
@@ -468,9 +474,11 @@ class EthernetIpDriver:
         phase = "REACH"
         phase_start = time.monotonic()
         started = phase_start
+        acquired = False
         try:
             async with asyncio.timeout(self.config.timeout_ms / 1000.0):
-                async with self._lock:
+                async with locked_transport(self._lock, self._drop_transport_locked):
+                    acquired = True
                     try:
                         await self._open_transport_locked()
                     except ConnectorError as exc:
@@ -504,9 +512,10 @@ class EthernetIpDriver:
                     self._last_error = None
                     return TestConnectionResult(tuple(stages))
         except TimeoutError:
-            self._last_error = "TIMEOUT"
-            self._drop_transport_locked()
-            stages.append(TestStageResult(phase, "FAILED", _elapsed_ms(phase_start), "EtherNet/IP test timed out."))
+            if acquired:
+                self._last_error = "TIMEOUT"
+            detail = "EtherNet/IP test timed out." if acquired else _WAIT_TIMEOUT
+            stages.append(TestStageResult(phase, "FAILED", _elapsed_ms(phase_start), detail))
             return TestConnectionResult(tuple(stages), error_code="TIMEOUT")
 
     def _identity_detail(self, identity: bytes) -> str:
@@ -707,9 +716,11 @@ class EthernetIpDriver:
         if requested_timeout_ms <= 0:
             requested_timeout_ms = self.config.timeout_ms
         timeout_s = max(0.2, min(requested_timeout_ms, 30000) / 1000.0)
+        acquired = False
         try:
             async with asyncio.timeout(timeout_s):
-                async with self._lock:
+                async with locked_transport(self._lock, self._drop_transport_locked):
+                    acquired = True
                     await self._connect_locked()
                     if self.config.target_profile == "generic_cip":
                         for item in valid:
@@ -719,8 +730,9 @@ class EthernetIpDriver:
                         for chunk in self._plan_chunks(valid):
                             await self._read_chunk_locked(chunk, results)
         except TimeoutError:
+            if not acquired:
+                raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
             self._last_error = "TIMEOUT"
-            self._drop_transport_locked()
             raise ConnectorError("TIMEOUT", "EtherNet/IP read timed out.") from None
         except ConnectorError as exc:
             self._last_error = exc.code
@@ -945,9 +957,11 @@ class EthernetIpDriver:
     async def _browse_generic(self, wanted: str, limit: int) -> BrowseResult:
         matches: list[dict[str, Any]] = []
         truncated = False
+        acquired = False
         try:
             async with asyncio.timeout(self.config.timeout_ms / 1000.0):
-                async with self._lock:
+                async with locked_transport(self._lock, self._drop_transport_locked):
+                    acquired = True
                     await self._connect_locked()
                     for attribute_id, name, label, native_type in _IDENTITY_BROWSE_ATTRIBUTES:
                         if wanted and not (
@@ -996,8 +1010,9 @@ class EthernetIpDriver:
                             },
                         })
         except TimeoutError:
+            if not acquired:
+                raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
             self._last_error = "TIMEOUT"
-            self._drop_transport_locked()
             raise ConnectorError("TIMEOUT", "Generic CIP identity browse timed out.") from None
         except ConnectorError as exc:
             self._last_error = exc.code
@@ -1015,9 +1030,11 @@ class EthernetIpDriver:
         scanned = 0
         start_instance = 0
         pages = 0
+        acquired = False
         try:
             async with asyncio.timeout(self.config.timeout_ms / 1000.0):
-                async with self._lock:
+                async with locked_transport(self._lock, self._drop_transport_locked):
+                    acquired = True
                     await self._connect_locked()
                     while True:
                         if pages >= _MAX_BROWSE_PAGES or scanned >= _MAX_BROWSE_SCAN:
@@ -1052,8 +1069,9 @@ class EthernetIpDriver:
                             break
                         start_instance = last_instance + 1
         except TimeoutError:
+            if not acquired:
+                raise ConnectorError("TIMEOUT", _WAIT_TIMEOUT) from None
             self._last_error = "TIMEOUT"
-            self._drop_transport_locked()
             raise ConnectorError("TIMEOUT", "EtherNet/IP symbol browse timed out.") from None
         except ConnectorError as exc:
             self._last_error = exc.code

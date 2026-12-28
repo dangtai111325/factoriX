@@ -20,8 +20,8 @@ def row(index, *, replica=False):
     return dict(id=uid(index), original_id=uid(index+1000) if replica else uid(index),
                 origin_id=uid(4 if replica else 2), otid=uid(5 if replica else 1),
                 replica=replica, epoch=2, ancestors=[uid(6)], labels=["Factory", "Line"],
-                resource_id=uid(6), key="temp", display_name="KF-301", data_type="float64",
-                unit="C", version=3, expected_interval_ms=1000, origin_name="E01", history_modes=[])
+                resource_id=uid(6), key="temp", display_name="EQ-7", data_type="float64",
+                unit="C", version=3, expected_interval_ms=1000, origin_name="Node Alpha", history_modes=[])
 
 
 def reader(monkeypatch, rows, grants=None, *, permissions=("values.read", "signals.read")):
@@ -47,7 +47,7 @@ def reader(monkeypatch, rows, grants=None, *, permissions=("values.read", "signa
 def test_canonical_public_uuid_excludes_aliases():
     assert sr._uuid(str(uid(17))) == uid(17)
     assert sr._uuid(uid(17).hex) is None
-    assert sr._uuid("KF-301") is None
+    assert sr._uuid("EQ-7") is None
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_metadata_original_and_serving_ids_differ(monkeypatch):
     points, after = await service.search(object(), after=after, limit=1)
     assert after is None and points[0].id == str(b["id"])
     assert points[0].source_id == str(b["original_id"]) and points[0].origin_id == str(b["origin_id"])
-    assert points[0].name == "KF-301" and not points[0].capabilities.history
+    assert points[0].name == "EQ-7" and not points[0].capabilities.history
 
 
 @pytest.mark.asyncio
@@ -170,7 +170,7 @@ async def test_grant_candidates_hide_unauthorized_mirrors(monkeypatch):
     sr.replica_grants.return_value = {}
     result = await service.grant_candidates()
     assert len(result) == 1 and result[0]["grant"]["source_id"] == str(a["original_id"])
-    assert result[0]["path"] == "Factory / Line / KF-301"
+    assert result[0]["path"] == "Factory / Line / EQ-7"
 
 
 def test_live_replica_uses_clock_bound_and_never_refreshes_a_replay():

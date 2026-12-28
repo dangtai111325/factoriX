@@ -336,15 +336,16 @@ def _field_value(raw: Any, native_type: str) -> Any:
             return bool(raw)
         raise _ValueReject("TYPE")
     if native_type in _INT_TYPES:
-        if isinstance(raw, bool):
+        if isinstance(raw, bool) or not isinstance(raw, (int, Decimal)):
             raise _ValueReject("TYPE")
-        if isinstance(raw, int):
-            return raw
-        if isinstance(raw, Decimal):
-            if raw.is_finite() and raw == raw.to_integral_value():
-                return int(raw)
+        if isinstance(raw, Decimal) and (not raw.is_finite() or raw != raw.to_integral_value()):
             raise _ValueReject("TYPE")
-        raise _ValueReject("TYPE")
+        unsigned = native_type.startswith("u")
+        bits = int(native_type[4 if unsigned else 3:])
+        minimum = 0 if unsigned else -(1 << (bits - 1))
+        if raw < minimum or raw >= minimum + (1 << bits):
+            raise _ValueReject("OUT_OF_RANGE")
+        return int(raw)
     if native_type in _FLOAT_TYPES:
         if isinstance(raw, bool):
             raise _ValueReject("TYPE")
@@ -353,11 +354,16 @@ def _field_value(raw: Any, native_type: str) -> Any:
                 raise _ValueReject("NON_FINITE")
             value = float(raw)
         elif isinstance(raw, (int, float)):
-            value = float(raw)
+            try:
+                value = float(raw)
+            except OverflowError:
+                raise _ValueReject("OUT_OF_RANGE") from None
         else:
             raise _ValueReject("TYPE")
         if not math.isfinite(value):
             raise _ValueReject("NON_FINITE")
+        if native_type == "float32" and abs(value) > 3.4028234663852886e38:
+            raise _ValueReject("OUT_OF_RANGE")
         return value
     if native_type == "string":
         if isinstance(raw, str):
@@ -1288,8 +1294,13 @@ class SqlDatabaseDriver:
             if timestamp_index < len(row):
                 try:
                     source_time = normalize_time(row[timestamp_index])
-                except (TypeError, ValueError, OverflowError):
+                except (TypeError, ValueError, OverflowError, OSError):
                     source_time = None
+            if source_time is None:
+                raise ConnectorError(
+                    "SQL_TIMESTAMP_INVALID",
+                    "The timestamp column is empty or invalid. Return a UTC timestamp or select Collector time.",
+                )
 
         mapped_values: dict[str, Any] = {}
         for index, field_id, address in plans:

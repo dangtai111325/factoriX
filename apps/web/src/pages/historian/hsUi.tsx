@@ -1,3 +1,4 @@
+import { displayLocale, displayTimestamp } from '../../lib/displayFormat';
 /**
  * Shared presentational pieces for the two "Historian & Storage" navs (Storage Management, Historian).
  *
@@ -406,7 +407,7 @@ export function errorText(error: unknown): string {
 // ------------------------------------------------------------------ small helpers
 
 export function fmtInt(n: number | null | undefined): string {
-  return n == null || !Number.isFinite(n) ? '—' : Math.round(n).toLocaleString();
+  return n == null || !Number.isFinite(n) ? '—' : Math.round(n).toLocaleString(displayLocale());
 }
 
 /** "9:08:12 AM" with the full ISO in a tooltip (one line in tables). */
@@ -414,10 +415,10 @@ export const TimeCell: React.FC<{ iso?: string | null; withDate?: boolean }> = (
   if (!iso) return <span className="text-[#94A3B8]">—</span>;
   const d = new Date(iso);
   if (!Number.isFinite(d.getTime())) return <span>{iso}</span>;
-  const sameDay = new Date().toDateString() === d.toDateString();
+  const sameDay = displayTimestamp(Date.now()).slice(0, 10) === displayTimestamp(d).slice(0, 10);
   return (
     <span className="whitespace-nowrap tabular-nums" title={d.toISOString()}>
-      {withDate || !sameDay ? d.toLocaleString() : d.toLocaleTimeString()}
+      {withDate || !sameDay ? displayTimestamp(d, false) : displayTimestamp(d, false).slice(11)}
     </span>
   );
 };

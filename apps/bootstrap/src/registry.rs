@@ -63,12 +63,20 @@ impl Registry {
         Ok(i)
     }
     pub fn list(&self) -> Result<Vec<Installation>> {
+        let (known, unavailable) = self.inventory()?;
+        ensure!(unavailable.is_empty(), "Incomplete installation metadata. Review the affected UUIDs in Manager.");
+        Ok(known)
+    }
+    /// Discovery remains usable even when another installation is incomplete.
+    /// Never expose raw parse errors or follow links into an unrecognized directory.
+    pub fn inventory(&self) -> Result<(Vec<Installation>, Vec<Uuid>)> {
         let p = self.root.join("installations");
         if !p.exists() {
-            return Ok(vec![]);
+            return Ok((vec![], vec![]));
         }
         no_links(&p)?;
         let mut found = vec![];
+        let mut unavailable = vec![];
         for item in fs::read_dir(p)? {
             let item = item?;
             if let Some(id) = item
@@ -76,11 +84,19 @@ impl Registry {
                 .to_str()
                 .and_then(|s| Uuid::parse_str(s).ok())
             {
-                found.push(self.read(id)?);
+                if item.path() != self.instance(id) {
+                    unavailable.push(id);
+                    continue;
+                }
+                match self.read(id) {
+                    Ok(i) => found.push(i),
+                    Err(_) => unavailable.push(id),
+                }
             }
         }
         found.sort_by_key(|i| i.plan.id);
-        Ok(found)
+        unavailable.sort_unstable();
+        Ok((found, unavailable))
     }
     pub fn install_manager(&self) -> Result<PathBuf> {
         let path = self.root.join("bin").join(if cfg!(windows) {

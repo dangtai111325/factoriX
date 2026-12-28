@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { coverageFields, bindSource, displayedRange, displayUtc, emptyScope, mappingAdvice, makeBlock, moveItem, scopeIsNarrower, templateSkeleton, utcRange, validateTemplate } from '../src/features/reports/reportModel';
+import { missingWindow, timeCoverage, coverageFields, bindSource, displayedRange, displayUtc, emptyScope, mappingAdvice, makeBlock, missingEvidence, moveItem, scopeIsNarrower, templateSkeleton, utcRange, validateTemplate } from '../src/features/reports/reportModel';
 import { blockLabels, methodLabels, metricLabel, qualityPolicyLabels, sourceLabels } from '../src/features/reports/reportLabels';
 import type { ReportSource } from '../src/features/reports/reportTypes';
 
@@ -25,6 +25,31 @@ test('report skeletons have unique block identities and require real mappings', 
   kpi.bindings = kpi.bindings.map(b => ({ ...b, interpolation: 'linear' }));
   assert.equal(validateTemplate(draft), null);
 });
+test('report evidence defaults to unavailable and never turns a missing reset into a rollover', () => {
+  const draft = templateSkeleton('blank');
+  draft.name = 'Production';
+  const block = makeBlock('kpi', 'Quantity');
+  if (block.kind !== 'kpi') throw new Error('Missing KPI');
+  draft.blocks.push(block);
+  const binding = bindSource(source);
+  block.bindings = [binding];
+  binding.method = 'batch_sum';
+  assert.match(validateTemplate(draft) || '', /Quantity.*batch IDs/);
+  assert.equal(missingEvidence(binding, ['batch_id']), null);
+  binding.method = 'counter_delta';
+  binding.reset_policy = 'declared_reset';
+  assert.match(validateTemplate(draft, 50, 100, ['batch_id']) || '', /reset markers/);
+  assert.equal(validateTemplate(draft, 50, 100, ['reset_marker']), null);
+  assert.equal(binding.reset_policy, 'declared_reset');
+  binding.reset_policy = 'none';
+  assert.equal(validateTemplate(draft), null);
+  binding.reset_policy = 'declared_rollover';
+  assert.match(validateTemplate(draft) || '', /rollover value/);
+  binding.rollover_value = 1000;
+  assert.equal(validateTemplate(draft), null);
+  assert.doesNotMatch(mappingAdvice({ ...source, unit: 'kg' }, 'Production quantity')?.note || '', /Batch total/);
+});
+
 test('source binding preserves identity, history mode and unit', () => {
   const binding = bindSource(source);
   assert.equal(binding.source_id, source.id);
@@ -139,4 +164,18 @@ test('combined energy ratios accept complete pairs and reject duplicate sources'
   assert.match(validateTemplate(draft) || '', /only once/);
   block.bindings.pop();
   assert.match(validateTemplate(draft) || '', /pair/);
+});
+
+test('rounding never upgrades partial report evidence to complete or no coverage', () => {
+  assert.equal(timeCoverage(1), '100.0%');
+  assert.equal(timeCoverage(0.99), '99.0%');
+  assert.equal(timeCoverage(0.999999), '>99.9% and below 100%');
+  assert.equal(timeCoverage(0.000001), '<0.1%');
+  assert.equal(timeCoverage(0), '0.0%');
+  assert.equal(timeCoverage(null), 'Unknown');
+  assert.equal(timeCoverage(1.1), 'Unknown');
+  assert.equal(missingWindow('2026-12-28T05:00:00+07:00', '2026-12-28T05:00:01+07:00'),
+    '2026-12-27T22:00:00.000Z to 2026-12-27T22:00:01.000Z');
+  assert.equal(missingWindow('invalid', 'invalid'), null);
+  assert.equal(missingWindow(), null);
 });

@@ -144,13 +144,24 @@ async def _historian(tenant: UUID) -> dict:
         return {"state": "UNKNOWN", "bytes": None}
 
 
-def _broker() -> dict:
-    evidence = broker_depth.latest()
-    if not evidence or evidence["age_s"] > 2 * broker_depth.PROBE_EVERY_S:
-        return {"state": "UNKNOWN", "ready": None, "unacked": None, "dead_letters": None, "oldest_s": None}
-    ready, unacked = broker_depth.queue_totals()
-    return {"state": "HEALTHY" if evidence["broker_ok"] else "DEGRADED", "ready": ready, "unacked": unacked,
-            "dead_letters": evidence["dlq_depth"], "oldest_s": evidence["oldest_age_s"]}
+def _broker(configured: bool = True) -> dict:
+    evidence = broker_depth.latest() if configured else None
+    info = {"state": "UNKNOWN", "ready": None, "unacked": None, "dead_letters": None, "oldest_s": None,
+            "checked_at": None, "age_s": None, "measurement": "PENDING" if configured else "NOT_CONFIGURED"}
+    if not evidence:
+        return info
+    info.update(checked_at=evidence.get("checked_at"), age_s=evidence["age_s"])
+    if evidence["age_s"] > 2 * broker_depth.PROBE_EVERY_S:
+        return {**info, "measurement": "STALE"}
+    if not evidence["broker_ok"] or evidence.get("refresh_failed"):
+        return {**info, "state": "DEGRADED", "measurement": "FAILED"}
+    ready, unacked = broker_depth.queue_totals(evidence)
+    missing = any(v is None for v in (ready, unacked, evidence["dlq_depth"]))
+    if ready and evidence["oldest_age_s"] is None:
+        missing = True
+    return {**info, "state": "HEALTHY", "ready": ready, "unacked": unacked,
+            "dead_letters": evidence["dlq_depth"], "oldest_s": evidence["oldest_age_s"] if ready else None,
+            "measurement": "PARTIAL" if missing else "MEASURED"}
 
 
 async def _collector(session: AsyncSession, tenant: UUID, now: datetime) -> dict:
@@ -186,14 +197,17 @@ async def _collector(session: AsyncSession, tenant: UUID, now: datetime) -> dict
 
 async def _connections(session: AsyncSession, tenant: UUID, collector: dict, now: datetime) -> dict:
     rows = await fetch_all(session, """
-        SELECT c.id,c.protocol,c.status,c.health,c.last_success_at,count(DISTINCT s.id) AS active_bindings
-          FROM connections c LEFT JOIN acquisition_jobs j ON j.connection_id=c.id AND j.enabled
+        WITH selected AS (
+            SELECT id,tenant_id,protocol,status,health,last_success_at,count(*) OVER () AS total
+              FROM connections WHERE tenant_id=:tenant AND archived_at IS NULL ORDER BY id LIMIT :limit
+        )
+        SELECT c.*,count(DISTINCT s.id) AS active_bindings
+          FROM selected c LEFT JOIN acquisition_jobs j ON j.connection_id=c.id AND j.enabled
           LEFT JOIN source_fields f ON f.acquisition_job_id=j.id
           LEFT JOIN signal_bindings b ON b.source_field_id=f.id AND b.enabled AND b.valid_to IS NULL
           LEFT JOIN signal_definitions s ON s.id=b.signal_id AND s.tenant_id=c.tenant_id AND s.status='ACTIVE'
-         WHERE c.tenant_id=:tenant AND c.archived_at IS NULL
-         GROUP BY c.id ORDER BY c.id LIMIT :limit
-    """, {"tenant": tenant, "limit": _MAX_CONNECTIONS + 1})
+         GROUP BY c.id,c.tenant_id,c.protocol,c.status,c.health,c.last_success_at,c.total ORDER BY c.id
+    """, {"tenant": tenant, "limit": _MAX_CONNECTIONS})
     evidence = get_pipeline_evidence().pipeline_summary(now)
     acquisition = collector["processes"].get("acquisition", {})
     online = acquisition.get("report") == "REPORTING" and acquisition.get("state") in {"HEALTHY", "ONLINE", "DEGRADED"}
@@ -206,7 +220,8 @@ async def _connections(session: AsyncSession, tenant: UUID, collector: dict, now
         items.append({"id": row["id"], "protocol": row["protocol"], "state": status,
                       "last_success_at": row["last_success_at"], "live_lag_ms": lag,
                       "active_bindings": row["active_bindings"]})
-    return {"items": items, "truncated": len(rows) > _MAX_CONNECTIONS}
+    total = rows[0]["total"] if rows else 0
+    return {"items": items, "total": total, "truncated": total > len(items)}
 
 
 def _count_freshness(states: Counter, rows: list[dict]) -> None:
@@ -252,14 +267,14 @@ async def _freshness(session: AsyncSession, tenant: UUID) -> dict:
     return {"sampled": len(ids), "truncated": len(active) > _MAX_SIGNALS, "states": dict(states)}
 
 
-async def _peers(session: AsyncSession, tenant: UUID, role: str) -> list:
+async def _peers(session: AsyncSession, tenant: UUID, role: str) -> tuple[list, int]:
     if role == "EDGE":
         rows = await fetch_all(session, """
-            SELECT peer_installation_id AS origin_id,last_heartbeat_at AS heartbeat, sync_paused,
+            SELECT count(*) OVER () AS total,peer_installation_id AS origin_id,last_heartbeat_at AS heartbeat,sync_paused,
                    security_suspended,pending_outbox_bytes AS pending_bytes
               FROM peer_trust WHERE tenant_id=:tenant AND direction='EDGE_TO_CENTER'
                 AND state IN ('ACTIVE','ROTATING') AND revoked_at IS NULL
-                AND (expires_at IS NULL OR expires_at>now()) LIMIT :limit
+                AND (expires_at IS NULL OR expires_at>now()) ORDER BY peer_installation_id LIMIT :limit
         """, {"tenant": tenant, "limit": _MAX_PEERS})
         quota = sync_quota_bytes()
         return [{
@@ -268,9 +283,9 @@ async def _peers(session: AsyncSession, tenant: UUID, role: str) -> list:
                 _heartbeat_status(row["heartbeat"], missing="UNKNOWN", active="ONLINE"),
             "pending_bytes": row["pending_bytes"], "quota": quota,
             "pressure": _pressure(row["pending_bytes"], quota),
-        } for row in rows]
+        } for row in rows], (rows[0]["total"] if rows else 0)
     rows = await fetch_all(session, """
-        SELECT f.origin_installation_id AS origin_id, f.last_seen_at AS heartbeat, f.link_status,
+        SELECT count(*) OVER () AS total,f.origin_installation_id AS origin_id, f.last_seen_at AS heartbeat, f.link_status,
                f.last_successful_sync_at, f.desired_paused, f.desired_policy_revision, f.applied_policy_revision,
                f.health_summary_json->'axes'->'sync_health' AS backlog,
                c.applied_revision AS catalog_revision,
@@ -300,7 +315,7 @@ async def _peers(session: AsyncSession, tenant: UUID, role: str) -> list:
                       "catalog_revision": row["catalog_revision"], "desired_revision": row["desired_policy_revision"],
                       "applied_revision": row["applied_policy_revision"], "latest_at": row["latest_at"],
                       "history_at": row["history_at"], "last_sync_at": row["last_successful_sync_at"]})
-    return peers
+    return peers, (rows[0]["total"] if rows else 0)
 
 
 async def _storage(session: AsyncSession) -> dict:
@@ -327,7 +342,7 @@ async def system_health(session: AsyncSession, tenant: UUID, minutes: int) -> di
     connections = await _connections(session, tenant, collector, now)
     freshness = await _freshness(session, tenant)
     replicas = await _replica_freshness(session, tenant) if identity["role"] == "CENTER" else None
-    peers = await _peers(session, tenant, identity["role"])
+    peers, peer_total = await _peers(session, tenant, identity["role"])
     groups = await _storage(session)
     integration = await snapshot(session, tenant, identity["installation_id"], minutes)
     alarm = await fetch_one(session, """
@@ -341,8 +356,8 @@ async def system_health(session: AsyncSession, tenant: UUID, minutes: int) -> di
         "build": release_label("FACTORIX_RELEASE_COMMIT", os.getenv("FACTORIX_RELEASE_COMMIT")),
         "protocol": [PROTOCOL_MIN, PROTOCOL_MAX], "host": host,
         "postgres": {"state": "HEALTHY", "bytes": identity["database_bytes"]},
-        "historian": historian, "broker": _broker(), "collector": collector, "connections": connections,
-        "freshness": freshness, "replica_freshness": replicas, "peers": peers, "alarm": alarm,
+        "historian": historian, "broker": _broker(bool(getattr(settings, "rabbitmq_url", ""))), "collector": collector, "connections": connections,
+        "freshness": freshness, "replica_freshness": replicas, "peers": peers, "peer_total": peer_total, "alarm": alarm,
         "storage": {"postgres_groups": groups, "retention_days": {"delivery": 7, "metrics": 7}},
         "integration": integration,
     }

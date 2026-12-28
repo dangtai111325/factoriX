@@ -191,7 +191,7 @@ async def test_corrupt_and_backpressure_rows_handled_cleanly(spool: AcquisitionS
     # Backpressure makes the replay controller back off instead of hammering the full queue.
     assert await pub.flush_once(budget_s=0) == (0, False)
     assert pub.replay.controller.reason == "broker backpressure"
-    pub.ingest_backpressure = False
+    # After the replay cooldown, no live publish is required to re-open the lane.
     pub.replay.controller.paused_until = 0.0
     pub.replay.controller.tokens = 1000.0
     acked2, failed2 = await pub.flush_once(budget_s=5)
@@ -253,3 +253,280 @@ async def test_history_slice_is_one_batch_after_the_latest_lane(spool: Acquisiti
     assert broker.batches[0] == ["a2", "b1"]
     assert len(broker.batches) == 2 and broker.batches[1][:2] == ["h0", "h1"] and len(broker.batches[1]) == 500
     assert spool.pending_count() == 100
+
+
+@pytest.mark.asyncio
+async def test_concurrent_spills_respect_remaining_budget_and_preserve_rejected_batch(spool: AcquisitionSpool) -> None:
+    import asyncio
+
+    spool.add_many([_row(f"base-{i}", "original") for i in range(90)])
+    pub = ObservationPublisher(None, spool, max_pending=100)
+    batches = [[_obs(f"{producer}-{i}", producer) for i in range(8)] for producer in ("A", "B")]
+    results = await asyncio.gather(*(pub._spill(batch, requeue_on_failure=True) for batch in batches))
+    assert sorted(results, key=lambda r: r is None) == [8, None]
+    assert spool.pending_count() == 98 and spool.count_by_state() == {"PENDING": 98}
+    held = [o.event_uid for o in pub._fast_queue]
+    assert held == [o.event_uid for o in batches[results.index(None)]]
+    persisted = {r["event_uid"] for r in spool.pending(100)}
+    assert persisted.isdisjoint(held)
+    assert {o.event_uid for batch in batches for o in batch} <= persisted.union(held)
+
+
+def test_budget_rolls_back_without_mutating_latest_index_or_double_charging(spool: AcquisitionSpool) -> None:
+    from factorix_acquisition.spool import SpoolCapacityExceeded
+
+    rows = [_row(f"old-{i}", "original") for i in range(99)]
+    assert spool.add_many(rows, max_pending=100) == 99
+    before = spool.refresh_occupancy()
+    with pytest.raises(SpoolCapacityExceeded):
+        spool.add_many([_row(f"excess-{i}", "new") for i in range(10)], max_pending=100)
+    assert spool.pending_count() == 99 and spool.count_by_state() == {"PENDING": 99}
+    assert [r["event_uid"] for r in spool.latest_pending(2)] == ["old-98"]
+    assert spool.refresh_occupancy() == before
+    with pytest.raises(SpoolCapacityExceeded):
+        spool.add_many([_row("wide", "original", raw=b"x" * 32_768)], max_bytes=before + 4096)
+    assert spool.refresh_occupancy() == before and spool.pending_count() == 99
+    assert [r["event_uid"] for r in spool.latest_pending(2)] == ["old-98"]
+    new = _row("new", "new")
+    assert spool.add_many([rows[0], new, new], max_pending=100, max_bytes=before + 64_000) == 1
+    assert spool.pending_count() == 100
+    assert spool.occupied_bytes() == spool.refresh_occupancy()
+    assert [r["event_uid"] for r in spool.latest_pending(2)] == ["old-98", "new"]
+
+
+def test_latest_pending_reads_only_requested_payloads_and_keeps_unseen_tail(spool: AcquisitionSpool) -> None:
+    spool.add_many([_row(f"r{i}", f"s{i}", raw=b"x" * 1024) for i in range(2000)])
+    spool.add_many([_row("r0-new", "s0"), _row("r1-new", "s1"), _row("r0-last", "s0")])
+    queries: list[str] = []
+    spool.connection.set_trace_callback(queries.append)
+    try:
+        assert spool.latest_pending(0) == []
+        assert [r["event_uid"] for r in spool.latest_pending(50)] == [f"r{i}" for i in range(2, 52)]
+        reads = [q for q in queries if "SELECT" in q and "payload" in q]
+        assert len(reads) == 1 and "LIMIT 50" in reads[0]
+    finally:
+        spool.connection.set_trace_callback(None)
+
+    spool.mark_sent([f"r{i}" for i in range(2, 505)])
+    assert [r["event_uid"] for r in spool.latest_pending(1)] == ["r505"]
+    assert [r["event_uid"] for r in spool.latest_pending(3)] == ["r505", "r506", "r507"]
+    remaining = [r["event_uid"] for r in spool.latest_pending(3000)]
+    assert remaining == [f"r{i}" for i in range(505, 2000)] + ["r1-new", "r0-last"]
+
+
+def test_terminal_commits_retire_only_matching_latest_entries(spool: AcquisitionSpool) -> None:
+    spool.add_many([_row("a", "A"), _row("b", "B"), _row("c", "C"), _row("a2", "A")])
+    latest_a = spool._newest[str(_sig_uuid("A"))]
+    spool.mark_sent(["a", "a", "b", "unknown"])
+    assert spool._newest == {str(_sig_uuid("A")): latest_a, str(_sig_uuid("C")): 3}
+    spool.mark_state(["a2"], "QUARANTINED")
+    assert spool.note_attempt(["c"], max_attempts=1) == 1
+    assert spool._newest == {} and spool.pending_count() == 0
+
+
+def test_multi_chunk_ack_rollback_keeps_latest_index(spool: AcquisitionSpool) -> None:
+    ids = [f"u-{i}" for i in range(501)]
+    spool.add_many([_row(uid, uid, raw=b"x") for uid in ids])
+    expected = spool._newest.copy()
+    head = spool._oldest_pending_created
+    # Deny the second UPDATE on this temporary SQLite connection.
+    attempts = 0
+
+    def authorize(action: int, *_args: Any) -> int:
+        nonlocal attempts
+        if action == sqlite3.SQLITE_UPDATE:
+            attempts += 1
+            if attempts == 2:
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    spool.connection.set_authorizer(authorize)
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            spool.mark_sent(ids)
+    finally:
+        spool.connection.set_authorizer(None)
+    assert spool._newest == expected
+    assert head and spool._oldest_pending_created == head
+    assert spool.pending_count() == 501 and spool.count_by_state() == {"PENDING": 501}
+
+
+@pytest.mark.parametrize("skip", [0, 50, 1001])
+def test_replay_fetches_only_selected_payloads_for_ten_thousand_sources(
+    spool: AcquisitionSpool, skip: int,
+) -> None:
+    payload = b"p" * 1024
+    spool.add_many([_row(f"r{i}", f"s{i}", raw=payload) for i in range(10_000)])
+    fetched_bytes = 0
+
+    def measure(cursor: sqlite3.Cursor, values: tuple) -> sqlite3.Row:
+        nonlocal fetched_bytes
+        row = sqlite3.Row(cursor, values)
+        if "payload" in row.keys():
+            fetched_bytes += len(row["payload"])
+        return row
+
+    spool.connection.row_factory = measure
+    assert [r["event_uid"] for r in spool.latest_pending(50)] == [f"r{i}" for i in range(50)]
+    assert fetched_bytes == 50 * len(payload)
+    excluded = set(range(1, skip + 1))
+    assert [r["event_uid"] for r in spool.pending(50, excluded)] == [f"r{i}" for i in range(skip, skip + 50)]
+    assert fetched_bytes == 100 * len(payload)
+
+
+def test_byte_budget_charges_pinned_wal_and_retries_without_waiting(spool: AcquisitionSpool) -> None:
+    from factorix_acquisition.spool import SpoolCapacityExceeded
+
+    spool.add_many([_row("baseline", "A")])
+    assert spool._checkpoint()
+    reader = sqlite3.connect(spool.path)
+    timeout = spool.connection.execute("PRAGMA busy_timeout").fetchone()[0]
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM spool").fetchone()
+        spool.add_many([_row("blob", "B", raw=b"x" * 131_072)])
+        live = spool.refresh_occupancy()
+        limit = live + 96_000
+        assert spool._wal_bytes() > limit - live
+        queries: list[str] = []
+        spool.connection.set_trace_callback(queries.append)
+        with pytest.raises(SpoolCapacityExceeded, match="WAL"):
+            spool.add_durable([_row("retry", "C")], max_bytes=limit)
+        spool.connection.set_trace_callback(None)
+        assert "PRAGMA busy_timeout=0" in queries
+        assert spool.connection.execute("PRAGMA busy_timeout").fetchone()[0] == timeout
+        assert spool.connection.execute("PRAGMA synchronous").fetchone()[0] == 1
+        assert spool.is_full(10, limit)
+        assert spool.pending_count() == 2
+        assert spool.add_durable([_row("baseline", "A")], max_bytes=limit) == 0
+        assert spool.count_by_state() == {"PENDING": 2}
+    finally:
+        reader.close()
+    assert spool.add_durable([_row("retry", "C")], max_bytes=limit) == 1
+    assert not spool.is_full(10, limit)
+    assert spool.refresh_occupancy() + spool._wal_bytes() <= limit
+    assert [r["event_uid"] for r in spool.pending(3)] == ["baseline", "blob", "retry"]
+
+
+def test_preserves_maintenance_space_and_can_still_ack_when_disk_tight(
+    spool: AcquisitionSpool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from factorix_acquisition import spool as module
+
+    spool.add_many([_row("existing", "A")])
+    low = SimpleNamespace(free=module.MAINTENANCE_FREE_BYTES)
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda _: low)
+    with pytest.raises(module.SpoolCapacityExceeded, match="maintenance"):
+        spool.add_durable([_row("existing", "A"), _row("new", "A")], max_bytes=1_000_000)
+    assert spool.add_durable([_row("existing", "A")]) == 0
+    assert [r["event_uid"] for r in spool.latest_pending(2)] == ["existing"]
+    spool.mark_sent(["existing"])
+    assert spool.count_by_state() == {"ACKED": 1}
+
+
+def test_writer_refreshes_after_another_connection_commits(spool: AcquisitionSpool) -> None:
+    from factorix_acquisition.spool import SpoolCapacityExceeded
+
+    other = AcquisitionSpool(spool.path)
+    try:
+        spool.add_many([_row("u1", "A"), _row("u2", "B")], max_pending=3)
+        with pytest.raises(SpoolCapacityExceeded, match="pending"):
+            other.add_many([_row("u3", "C"), _row("u4", "D")], max_pending=3)
+        assert other.pending_count() == 2
+        assert other.add_many([_row("u2", "B"), _row("u3", "C")], max_pending=3) == 1
+        assert spool.add_many([_row("u1", "A")], max_pending=3) == 0
+        assert spool.pending_count() == 3
+        assert [r["event_uid"] for r in spool.latest_pending(3)] == ["u1", "u2", "u3"]
+    finally:
+        other.close()
+
+
+@pytest.mark.asyncio
+async def test_spill_full_acknowledges_known_uid_and_rejects_mixed_packet(spool: AcquisitionSpool) -> None:
+    pub = ObservationPublisher(None, spool, max_pending=100)
+    spool.add_many([_row(f"occupied-{i}", "A") for i in range(99)])
+    earlier = _obs("known", "A")
+    assert await pub._spill([earlier], durable=True) == 1
+    assert pub._spool_is_full()
+    wal = spool._wal_bytes()
+    assert await pub._spill([earlier, earlier], durable=True) == 0
+    assert spool._wal_bytes() == wal
+    assert await pub._spill([earlier, _obs("new", "B")], durable=True) is None
+    assert spool.pending_count() == 100
+    assert [r["event_uid"] for r in spool.pending(100)][-1] == "known"
+
+
+def test_pending_age_cached_for_heartbeat_and_uses_partial_index(spool: AcquisitionSpool) -> None:
+    clock = datetime.now(timezone.utc)
+    early = (clock - timedelta(seconds=90)).isoformat()
+    late = (clock - timedelta(seconds=15)).isoformat()
+    pub = ObservationPublisher(None, spool)
+    key = "spool_oldest_pending_age_s"
+    assert pub.publish_metrics()[key] is None
+    queries: list[str] = []
+    spool.connection.set_trace_callback(queries.append)
+    spool.add_many([_row("newer", "b", late), _row("older", "a", early)])
+    assert not any("spool_pending_created_idx" in q for q in queries)
+    queries.clear()
+    assert 90 <= pub.publish_metrics()[key] < 100
+    assert pub.publish_metrics()["fast_head_age_s"] is None and not queries
+    spool.mark_sent(["older"])
+    assert 15 <= pub.publish_metrics()[key] < 25
+    (head,) = [q for q in queries if "spool_pending_created_idx" in q]
+    spool.connection.set_trace_callback(None)
+    plan = " ".join(row[3] for row in spool.connection.execute("EXPLAIN QUERY PLAN " + head))
+    assert "spool_pending_created_idx" in plan and "TEMP B-TREE" not in plan and "LIMIT 1" in head
+    with pytest.raises(ValueError):
+        spool.mark_state(["newer"], "invalid")
+    assert 15 <= spool.oldest_pending_age_s() < 25
+    spool.mark_sent(["newer"])
+    assert pub.publish_metrics()[key] is None
+
+
+def test_pending_age_restart_bad_time_and_diagnostic_read_failure(spool: AcquisitionSpool) -> None:
+    now = datetime.now(timezone.utc)
+    early = (now - timedelta(seconds=90)).isoformat()
+    spool.add_many([_row("legacy", "a", ""), _row("valid", "b", early)])
+    assert spool.oldest_pending_age_s() is None
+
+    def deny_head(op: int, table: str, column: str, *_: Any) -> int:
+        if op == sqlite3.SQLITE_READ and table == "spool" and column == "created_at":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    spool.connection.set_authorizer(deny_head)
+    try:
+        spool.mark_sent(["legacy"])
+    finally:
+        spool.connection.set_authorizer(None)
+    assert spool.pending_count() == 1 and spool.oldest_pending_age_s() is None
+    reopened = AcquisitionSpool(spool.path)
+    try:
+        assert 90 <= reopened.oldest_pending_age_s() < 100
+        reopened.purge_tenant()
+        assert reopened.oldest_pending_age_s() is None
+    finally:
+        reopened.close()
+
+
+def test_pending_age_survives_sqlite_writer_contention_and_ignores_old_duplicate(spool: AcquisitionSpool) -> None:
+    pub = ObservationPublisher(None, spool)
+    key = "spool_oldest_pending_age_s"
+    now = datetime.now(timezone.utc)
+    spool.add_many([_row("kept", "a", (now - timedelta(seconds=30)).isoformat())])
+    spool.add_many([_row("kept", "a", (now - timedelta(days=1)).isoformat())])
+    busy = sqlite3.connect(spool.path)
+    spool.connection.execute("PRAGMA busy_timeout = 0")
+    try:
+        busy.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            spool.mark_sent(["kept"])
+        assert spool.pending_count() == 1
+        assert 30 <= pub.publish_metrics()[key] < 40
+    finally:
+        busy.close()
+    spool.mark_sent(["kept"])
+    assert pub.publish_metrics()[key] is None
+    spool.add_many([_row("future", "clock", (now + timedelta(hours=1)).isoformat())])
+    assert pub.publish_metrics()[key] is None

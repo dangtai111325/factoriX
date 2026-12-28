@@ -247,3 +247,44 @@ def test_compile_spec_never_raises_on_broken_fields() -> None:
     text, errors = B.evaluate(compiled, {}, None, NOW)
     assert json.loads(text) == {"bad": None, "nosig": None, "good": 2}
     assert [e["code"] for e in errors] == ["SYNTAX", "BAD_REF"]
+
+
+@pytest.mark.parametrize("payload", [
+    '{"nested":[1,NaN]}', '{"v":-Infinity}', '[1e400]', r'{"value":"\ud800"}',
+])
+def test_unrepresentable_json_isolated_to_field_not_the_whole_evaluation(payload: str) -> None:
+    stored, issues = B.resolve_spec(spec(m("count", S_INT), m("doc", S_TEXT, "json"), f("ok", "false")), CAT)
+    assert not B.has_errors(issues)
+    result = B.evaluate_detailed(
+        stored, {S_INT: R.Sample(9_007_199_254_740_993), S_TEXT: R.Sample(payload)}, B.BodyContext(catalog=CAT), NOW,
+    )
+    assert result.text == '{"count":9007199254740993,"doc":null,"ok":false}'
+    assert result.body == json.loads(result.text)
+    assert [(e["path"], e["code"]) for e in result.errors] == [("/doc", "CAST")]
+    assert result.fields[1]["value"] is None and result.fields[1]["error"] == result.errors[0]["message"]
+    json.dumps(result.fields, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def test_nested_invalid_auto_and_bad_json_do_not_discard_valid_siblings() -> None:
+    raw = spec({"key": "rack", "type": "array", "children": [
+        m(None, S_JSON, "auto"), m(None, S_TEXT, "json"), m(None, S_INT), f(None, "'ổn'"),
+    ]})
+    body, errors, _ = run(raw, {S_JSON: {"v": [float("nan")]}, S_TEXT: "1e999", S_INT: 0})
+    assert body == {"rack": [None, None, 0, "ổn"]}
+    assert [(e["path"], e["code"]) for e in errors] == [("/rack/0", "CAST"), ("/rack/1", "CAST")]
+
+
+def test_json_cast_reports_decoder_depth_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def exhausted(_value: str) -> None:
+        raise RecursionError("decoder depth exceeded")
+
+    monkeypatch.setattr(B.json, "loads", exhausted)
+    with pytest.raises(R.RuleRuntimeError) as caught:
+        B.cast_value("[]", "json")
+    assert caught.value.code == "CAST"
+
+
+def test_out_of_range_cast_does_not_abort_sibling_fields() -> None:
+    body, errors, _ = run(spec(m("overflow", S_JSON, "float"), f("ok", "0")), {S_JSON: 10 ** 400})
+    assert body == {"overflow": None, "ok": 0}
+    assert [(e["path"], e["code"]) for e in errors] == [("/overflow", "CAST")]

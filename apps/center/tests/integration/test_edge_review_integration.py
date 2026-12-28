@@ -1066,6 +1066,25 @@ async def test_real_pg_td_calculated_and_model_streams_r09_r10(monkeypatch) -> N
             assert {r['stream_kind']: r['value'] for r in models} == {
                 'model_snapshot': {'temp': 12.25, 'state': 'Đang chạy'}, 'model_recorded': {'temp': 13.75}}
 
+            from types import SimpleNamespace
+            from factorix.application.replication import adapters
+            from factorix.application.replication.read_access import ReadGrant
+            from factorix.modules import history_repository
+
+            monkeypatch.setattr(history_repository, "get_history_provider", lambda: hp)
+            grant = ReadGrant(origin, "model", frozenset({"temp", "state"}))
+            for mode, field, expected in (("recorded", "temp", [13.75]), ("operational", "temp", [12.25]),
+                                          ("recorded", "state", [])):
+                meta = dict(kind="model_field", mapped_source_id=mapped_model, origin_installation_id=origin,
+                            field_path=field, provenance={})
+                history = await adapters.query_replica_history(
+                    center, tid, SimpleNamespace(), meta, now, now + timedelta(seconds=2), 5, mode=mode,
+                    _request_grants={mapped_model: grant},
+                )
+                assert [p["value"] for p in history["points"]] == expected
+                assert any(f"{len(expected)} across {len(expected)} stream" in n for n in history["notes"])
+                assert any("UNKNOWN" in n for n in history["notes"])
+
 
 @pytest.mark.asyncio
 async def test_real_pg_td_offline_epoch_transition_and_post_reset_model_r11_r12(monkeypatch) -> None:
@@ -2883,13 +2902,13 @@ async def test_real_pg_nested_mount_scope_two_origins():
         tid, parent, typ = uuid4(), uuid4(), uuid4()
         await _seed_tenant(session, tid)
         await _sql(session, "INSERT INTO resource_types (id,tenant_id,key,name,category) VALUES (:id,:tid,'site','Site','ASSET')", id=typ,tid=tid)
-        await _sql(session, "INSERT INTO resources (id,tenant_id,type_id,code,name,created_at,updated_at) VALUES (:id,:tid,:typ,'BD','Binh Duong',now(),now())", id=parent,tid=tid,typ=typ)
+        await _sql(session, "INSERT INTO resources (id,tenant_id,type_id,code,name,created_at,updated_at) VALUES (:id,:tid,:typ,'SEG','Operations',now(),now())", id=parent,tid=tid,typ=typ)
         peers=[]
         for _ in range(2):
             origin,otid=uuid4(),uuid4()
             fleet=await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
             nodes=[]
-            for code,parent_id in [('origin',None),('FACTORY',0),('KF-301',1),('sibling',0)]:
+            for code,parent_id in [('origin',None),('FACTORY',0),('EQ-7',1),('sibling',0)]:
                 oid,cid=uuid4(),uuid4(); mapped_parent=nodes[parent_id][1] if parent_id is not None else None
                 await _sql(session,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:oi,:ot,'resource',:oid,:cid)",id=uuid4(),tid=tid,oi=origin,ot=otid,oid=oid,cid=cid)
                 await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,mapped_parent_id,type_key,code,name) VALUES (:cid,:tid,:oi,:oid,:pid,'machine',:code,:code)",cid=cid,tid=tid,oi=origin,oid=oid,pid=mapped_parent,code=code)
@@ -2937,7 +2956,7 @@ async def test_real_pg_storage_picker_1029_mirror_signals():
         tid,origin,otid,rid,oid = (uuid4() for _ in range(5))
         await _seed_tenant(session,tid)
         await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
-        await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES (:id,:tid,:oi,:oid,'machine','KF-301','KF-301')",id=rid,tid=tid,oi=origin,oid=oid)
+        await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES (:id,:tid,:oi,:oid,'machine','EQ-7','EQ-7')",id=rid,tid=tid,oi=origin,oid=oid)
         await _sql(session,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:oi,:ot,'resource',:oid,:cid)",id=uuid4(),tid=tid,oi=origin,ot=otid,oid=oid,cid=rid)
         await _sql(session,"""INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type)
             SELECT gen_random_uuid(),:tid,:oi,gen_random_uuid(),:rid,'S'||lpad(n::text,4,'0'),'Signal '||n,'float64' FROM generate_series(1,1029) n""",tid=tid,oi=origin,rid=rid)
@@ -2967,7 +2986,8 @@ async def test_real_pg_storage_picker_1029_mirror_signals():
 
 
 @pytest.mark.asyncio
-async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
+@pytest.mark.parametrize('origin_count', [2, 3, 5])
+async def test_real_pg_strict_model_origins_runtime_and_revocation(origin_count):
     from factorix.application.replication.live_apply import persist_live_latest
     from factorix.domain import body as B, strict_model as SM
     from factorix.modules import models_engine as E
@@ -2978,13 +2998,14 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
     async with _pg() as center:
         await _seed_tenant(center, tid, materializer=True)
         configs, children, peers, inputs = [], [], [], []
-        for index, (production, power) in enumerate(((125., 4500.), (150., 5200.)), 1):
+        pairs = ((125., 4500.), (150., 5200.)) + ((50., 100.),) * (origin_count - 2)
+        for index, (production, power) in enumerate(pairs, 1):
             origin, otid = uuid4(), uuid4()
             fleet = await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=otid, live_transport='WSS_V1')
             await _sql(center,"UPDATE fleet_installations SET link_status='ONLINE',last_seen_at=:now WHERE id=:id",now=now,id=fleet)
-            config = {'key':f'factory_{index:02}', 'origin_installation_id':str(origin)}
+            config = {'key':f'source_{index}', 'origin_installation_id':str(origin)}
             samples=[]
-            for key,value,unit in (('production_rate',production,'t/h'),('power',power,'kW')):
+            for key,value,unit in (('production_rate',production,'units/h'),('power',power,'kW')):
                 source,mapped=uuid4(),uuid4()
                 await _map_signal(center,tid,origin,otid,source,mapped)
                 await _sql(center,'UPDATE replica_signals SET unit=:unit WHERE center_id=:id',unit=unit,id=mapped)
@@ -2995,12 +3016,12 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
                 children.append({'type':'field','key':f'{config["key"]}_{key}','mode':'mapping','value_type':'float','ref':{'signal_id':str(mapped)}})
             assert len(await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=samples,received_at=now))==2
             configs.append(config);peers.append(fleet);inputs.append((origin,otid,samples))
-        spec,issues=B.normalize_spec({'version':2,'root':{'type':'object','children':children},'strict':{'mode':'multi_edge_summary','production_unit':'t/h','power_unit':'kW','specific_energy_unit':'kWh/t','factories':configs}})
+        spec,issues=B.normalize_spec({'version':2,'root':{'type':'object','children':children},'strict':{'mode':'multi_edge_summary','production_unit':'units/h','power_unit':'kW','specific_energy_unit':'kWh/unit','factories':configs}})
         assert not issues,issues
         compiled=B.compile_spec(spec)
         await _sql(center,"""INSERT INTO output_groups (id,tenant_id,key,display_name,topic_template,projection_policy_json,version,status,kind,emit_policy_json,spec_json,sample_ms,state,created_at,updated_at)
-            VALUES (:id,:tid,'strict_two','Strict two','', '{}'::jsonb,1,'ACTIVE','STATE','{}'::jsonb,CAST(:spec AS jsonb),1000,'RUNNING',:now,:now)""",id=model_id,tid=tid,spec=canonical_json(spec),now=now)
-        model=E.ModelDef(id=str(model_id),tenant_id=str(tid),name='Strict two',version=1,sample_ms=1000,state='RUNNING',compiled=compiled)
+            VALUES (:id,:tid,'strict_summary','Strict summary','', '{}'::jsonb,1,'ACTIVE','STATE','{}'::jsonb,CAST(:spec AS jsonb),1000,'RUNNING',:now,:now)""",id=model_id,tid=tid,spec=canonical_json(spec),now=now)
+        model=E.ModelDef(id=str(model_id),tenant_id=str(tid),name='Strict summary',version=1,sample_ms=1000,state='RUNNING',compiled=compiled)
         engine=E.ModelEngine()
         async def body(at):
             assert await engine.process(center,[model],at)==1
@@ -3008,9 +3029,22 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         good=await body(now)
         preview=await E.evaluate_once(center,tid,compiled,await E.load_catalog(center,tid),now,__import__('factorix.domain.rules',fromlist=['FilterState']).FilterState())
         assert preview.body==good
-        assert good['total_production_rate']==275 and good['total_power']==9700
-        assert good['specific_energy_rate']==pytest.approx(9700/275)
-        assert good['coverage']=='2/2' and good['status']==SM.STRICT_STATUS_VALID
+        total_rate, total_power = (sum(items) for items in zip(*pairs, strict=True))
+        assert good['total_production_rate']==total_rate and good['total_power']==total_power
+        assert good['specific_energy_rate']==pytest.approx(total_power / total_rate)
+        assert good['coverage']==f'{origin_count}/{origin_count}' and good['status']==SM.STRICT_STATUS_VALID
+        if origin_count > 2:
+            # Revoking the last origin must invalidate the sum, including at Preview.
+            await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[-1])
+            at=now+timedelta(seconds=1)
+            lost=await body(at)
+            assert lost['coverage']==f'{origin_count-1}/{origin_count}'
+            assert lost[f'source_{origin_count}_power'] is None
+            assert lost['total_power'] is None and lost['total_production_rate'] is None
+            assert lost['specific_energy_rate'] is None
+            preview=await E.evaluate_once(center,tid,compiled,await E.load_catalog(center,tid),at,__import__('factorix.domain.rules',fromlist=['FilterState']).FilterState())
+            assert preview.body==lost
+            return
         before_boundary=await body(now+timedelta(milliseconds=4499))
         assert before_boundary['coverage']=='2/2' and before_boundary['total_production_rate']==275
         at_boundary=await body(now+timedelta(milliseconds=4500))
@@ -3089,7 +3123,7 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         at+=timedelta(seconds=1)
         await refresh(0,at,(130.,4600.),12)
         lost=await body(at)
-        assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
+        assert lost['total_power'] is None and lost['source_2_power'] is None and lost['coverage']=='1/2'
 
 
 @pytest.mark.asyncio
@@ -3246,7 +3280,7 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
         for _ in range(2):
             origin,otid,rid,roid,source,mapped,empty,eoid=(uuid4() for _ in range(8))
             await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
-            for resource,oid,name in ((rid,roid,'KF-301'),(empty,eoid,'Empty fixture')):
+            for resource,oid,name in ((rid,roid,'EQ-7'),(empty,eoid,'Empty fixture')):
                 await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES (:id,:tid,:oi,:oid,'machine',:name,:name)",id=resource,tid=tid,oi=origin,oid=oid,name=name)
                 await _sql(session,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:oi,:ot,'resource',:oid,:cid)",id=uuid4(),tid=tid,oi=origin,ot=otid,oid=oid,cid=resource)
             await _map_signal(session,tid,origin,otid,source,mapped,with_catalog=False)

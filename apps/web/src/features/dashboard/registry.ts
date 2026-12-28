@@ -119,12 +119,15 @@ const registryCache = cached(async () => normalizeRegistry(await getWidgetTypes(
 const themesCache = cached(async () => (await getThemes()).items || []);
 const symbolsCache = cached(async () => await getSymbolTypes());
 
-export function useSymbolTypes(): { catalog: SymbolCatalogResponse | null; loading: boolean; error: unknown } {
+export function useSymbolTypes(): { catalog: SymbolCatalogResponse | null; loading: boolean; error: unknown; retry: () => void } {
   const [catalog, setCatalog] = useState<SymbolCatalogResponse | null>(() => symbolsCache.peek());
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(!symbolsCache.peek());
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
+    setLoading(!symbolsCache.peek());
+    setError(null);
     symbolsCache
       .get()
       .then((c) => alive && setCatalog(c))
@@ -133,8 +136,8 @@ export function useSymbolTypes(): { catalog: SymbolCatalogResponse | null; loadi
     return () => {
       alive = false;
     };
-  }, []);
-  return { catalog, error, loading };
+  }, [attempt]);
+  return { catalog, error, loading, retry: () => setAttempt(n => n + 1) };
 }
 
 export interface RegistryState {
@@ -235,7 +238,8 @@ export function optionVisible(spec: OptionSpec, merged: Record<string, unknown>)
 export function widgetNeedsHistory(def: WidgetTypeDef | undefined, merged: Record<string, unknown>): boolean {
   if (!def || def.data.max_bindings === 0 || def.data.history === 'none') return false;
   if (def.data.history === 'required') return true;
-  const mode = merged.value_mode;
+  if (def.type === 'pivot_table' || (def.type === 'radar' && merged.normalization === 'range')) return true;
+  const mode = merged.value_mode ?? merged.weight_mode;
   if (typeof mode === 'string' && mode !== 'latest') return true;
   if (merged.sparkline === true || merged.show_sparkline === true || merged.show_delta === true) return true;
   if (typeof merged.baseline_mode === 'string' && merged.baseline_mode !== 'fixed' && merged.baseline_mode !== 'target') return true;

@@ -28,9 +28,9 @@ import {
 } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { CatalogIndex, missingLabel, signalRef, signalTooltip } from '../rules';
-import { FlatRow, flatten } from '../spec';
+import { FlatRow, fieldMessages, flatten } from '../spec';
 import { BodyNode, ContainerNode, FieldError, FieldNode, FieldQuality, ROUND_DIGITS_MAX, VALUE_TYPES, ValueType, isContainer } from '../types';
-import { Dialog, IconMenu, QualityDot } from '../ui';
+import { Dialog, IconMenu, QualityDot, countLabel } from '../ui';
 import { RuleText } from './RuleEditor';
 import { SIGNAL_DRAG_TYPE } from './DataTree';
 
@@ -364,35 +364,29 @@ export const BodyTable: React.FC<Props> = ({
         </div>
       )}
 
-      {rows.length === 0 && (
-        // Outside the scrolling table so it is never clipped on narrow screens (R4-UI-03).
-        <div className="mb-2 px-4 py-6 text-center text-[12px] text-[#657794] border border-dashed border-slate-200 rounded-xl">
-          <p className="font-semibold text-[#334568] mb-1">The body is empty.</p>
-          <p>Click a signal in the data tree, use “Map all” on a resource, or paste a sample JSON body.</p>
-        </div>
-      )}
-
       {/* The table keeps a minimum width and scrolls horizontally inside its own box (R4-UI-03). */}
-      <div className="flex-1 min-h-[240px] min-w-0 max-w-full border border-slate-200 rounded-xl bg-white overflow-auto overscroll-x-contain">
-        <div className="min-w-[660px]">
-          <div
-            role="row"
-            className={`sticky top-0 z-10 ${GRID} items-center gap-2 px-2 h-8 bg-[#F8FAFC] border-b border-slate-200 text-[10px] font-bold uppercase tracking-wide text-[#657794]`}
-          >
-            <input
-              type="checkbox"
-              aria-label="Select all rows"
-              checked={allChecked}
-              onChange={() => onChecked(allChecked ? new Set() : new Set(rows.map((r) => r.node.uid)))}
-            />
-            <span role="columnheader">Key</span>
-            <span role="columnheader">Type</span>
-            <span role="columnheader">Mapping / Rule</span>
-            <span role="columnheader">Value (live)</span>
-            <span className="sr-only" role="columnheader">
-              Actions
-            </span>
-          </div>
+      <div className={`flex-1 min-w-0 max-w-full border border-slate-200 rounded-xl bg-white overflow-auto overscroll-x-contain ${rows.length ? 'min-h-[240px] max-lg:max-h-[60vh]' : ''}`}>
+        <div className={rows.length ? 'min-w-[660px]' : undefined}>
+          {rows.length > 0 && (
+            <div
+              role="row"
+              className={`sticky top-0 z-10 ${GRID} items-center gap-2 px-2 h-8 bg-[#F8FAFC] border-b border-slate-200 text-[10px] font-bold uppercase tracking-wide text-[#657794]`}
+            >
+              <input
+                type="checkbox"
+                aria-label="Select all rows"
+                checked={allChecked}
+                onChange={() => onChecked(allChecked ? new Set() : new Set(rows.map((r) => r.node.uid)))}
+              />
+              <span role="columnheader">Key</span>
+              <span role="columnheader">Type</span>
+              <span role="columnheader">Mapping / Rule</span>
+              <span role="columnheader">Value (live)</span>
+              <span className="sr-only" role="columnheader">
+                Actions
+              </span>
+            </div>
+          )}
           <div
             ref={bodyRef}
             role="treegrid"
@@ -413,8 +407,17 @@ export const BodyTable: React.FC<Props> = ({
               // A click on the empty area below the rows targets the body root again (R4-DM-05).
               if (e.target === e.currentTarget) onSelect(null);
             }}
-            className={`min-h-[180px] pb-10 ${drop?.uid === null ? 'bg-blue-50/40' : ''}`}
+            className={`${rows.length ? 'min-h-[180px] pb-10' : 'h-full'} ${drop?.uid === null ? 'bg-blue-50/40' : ''}`}
           >
+            {rows.length === 0 && (
+              <div role="row" className="pointer-events-none p-4 text-left text-[13px] leading-relaxed text-slate-600">
+                <div role="gridcell">
+                  <p className="mb-1 font-semibold text-[#111B37]">Add your first field</p>
+                  <p>Select or drag a signal from the data tree. To add a whole resource, choose Map all.</p>
+                  <p className="mt-2">Already have the expected structure? Choose Paste JSON to create the fields, then connect them to signals.</p>
+                </div>
+              </div>
+            )}
             {rows.map((row, i) => {
               const n = row.node;
               const uid = n.uid;
@@ -422,6 +425,7 @@ export const BodyTable: React.FC<Props> = ({
               const hasError = rowErrors.some((e) => e.severity !== 'warning');
               const isSel = selected === uid;
               const val = values.get(uid);
+              const messages = fieldMessages(rowErrors, val?.error);
               const dropHere = drop?.uid === uid ? drop.place : null;
               const container = isContainer(n);
               const field = !container ? (n as FieldNode) : null;
@@ -562,7 +566,7 @@ export const BodyTable: React.FC<Props> = ({
                         type="button"
                         tabIndex={-1}
                         onClick={() => setRoundFor(field)}
-                        title={`Rounded to ${field.roundDigits} digit(s). Click to change.`}
+                        title={`Rounded to ${countLabel(field.roundDigits, 'decimal place')}. Click to change.`}
                         className="absolute -top-1.5 right-0 z-[1] text-[9px] font-bold px-1 rounded bg-[#EEF5FF] text-[#1D4ED8] border border-[#D2E3FA]"
                       >
                         ≈{field.roundDigits}
@@ -619,12 +623,12 @@ export const BodyTable: React.FC<Props> = ({
                   </div>
                   <div className="min-w-0 flex items-center gap-1">
                     {hasError || val?.error ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-red-700 min-w-0" title={[...rowErrors.map((e) => e.message), val?.error].filter(Boolean).join('\n')}>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-red-700 min-w-0" title={messages.join('\n')}>
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{val?.error || rowErrors[0]?.message}</span>
+                        <span className="truncate">{messages[0]}</span>
                       </span>
                     ) : rowErrors.length ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 min-w-0" title={rowErrors.map((e) => e.message).join('\n')}>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 min-w-0" title={messages.join('\n')}>
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate font-mono">{val?.text ?? rowErrors[0].message}</span>
                       </span>
@@ -658,10 +662,13 @@ export const BodyTable: React.FC<Props> = ({
           </div>
         </div>
       </div>
-      <p className="mt-1.5 text-[10px] text-[#94A3B8]">
-        Keyboard: ↑/↓ rows · Alt+↑/↓ move · Alt+←/→ outdent / indent · F2 rename · Enter edit · Space select (Shift: range) · Del delete · Ctrl+D duplicate · Ctrl+Z undo · Esc
-        root
-      </p>
+      {rows.length > 0 && (
+        <details className="mt-2 text-xs leading-relaxed text-slate-600">
+          <summary className="w-fit cursor-pointer rounded text-[#134074]">Keyboard shortcuts</summary>
+          <p>↑ / ↓ Navigate · Enter Edit · F2 Rename · Space Select · Shift Select a range · Esc Clear selection</p>
+          <p>Alt + ↑ / ↓ Move · Alt + ← / → Change nesting · Ctrl + D Duplicate · Delete Remove · Ctrl + Z Undo</p>
+        </details>
+      )}
       <RoundDialog field={roundFor} onClose={() => setRoundFor(null)} onApply={(digits) => roundFor && actions.setRound(roundFor.uid, digits)} />
     </div>
   );

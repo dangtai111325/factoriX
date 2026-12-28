@@ -4,14 +4,14 @@ import type { ExportScope } from '../src/features/edge/types';
 import { buildSharingCatalog, loadSharingCatalog, sharingPage, SHARING_PAGE_SIZE, toggleDeny } from '../src/pages/16_Edge/sharingScopeCatalog';
 
 const resources = [
-  { id: 'plant', name: 'Factory', code: 'F01', path_code: 'F01' },
-  { id: 'a', name: 'Raw mill', code: 'RM-200', parent_id: 'plant', path_code: 'F01/RM-200' },
-  { id: 'b', name: 'Raw mill', code: 'RM-201', parent_id: 'plant', path_code: 'F01/RM-201' },
+  { id: 'plant', name: 'Factory', code: 'ORG', path_code: 'ORG' },
+  { id: 'a', name: 'Process unit', code: 'UNIT-PRIMARY', parent_id: 'plant', path_code: 'ORG/UNIT-PRIMARY' },
+  { id: 'b', name: 'Process unit', code: 'UNIT-BACKUP', parent_id: 'plant', path_code: 'ORG/UNIT-BACKUP' },
 ];
 const signals = Array.from({ length: 450 }, (_, i) => ({
   id: `signal-${i}`, resource_id: i === 0 ? 'a' : 'b',
-  key: i < 2 ? 'run_feedback' : i === 449 ? 'fresh_inlet' : `measurement_${i}`,
-  display_name: i < 2 ? 'run_feedback' : i === 449 ? 'Fresh inlet' : `Measurement ${i}`,
+  key: i < 2 ? 'run_feedback' : i === 449 ? 'net_rate' : `measurement_${i}`,
+  display_name: i < 2 ? 'run_feedback' : i === 449 ? 'Net rate' : `Measurement ${i}`,
 }));
 
 test('follows both authenticated catalog cursors and finds a signal beyond the first page', async (t) => {
@@ -36,9 +36,9 @@ test('follows both authenticated catalog cursors and finds a signal beyond the f
   assert.equal(requests.length, 4);
   assert.equal(catalog.resources.length, 3);
   assert.equal(catalog.signals.length, 450);
-  const result = sharingPage(catalog.signals, 'rm-201 FRESH_inlet', new Set(), false, 0);
+  const result = sharingPage(catalog.signals, 'unit-backup NET_rate', new Set(), false, 0);
   assert.deepEqual(result.rows.map((row) => row.id), ['signal-449']);
-  assert.match(result.rows[0].label, /Factory.*RM-201.*Fresh inlet/);
+  assert.match(result.rows[0].label, /Factory.*UNIT-BACKUP.*Net rate/);
 });
 
 test('identical signal labels have distinct local paths; read-only and archived rows are excluded', () => {
@@ -57,10 +57,10 @@ test('identical signal labels have distinct local paths; read-only and archived 
   assert.equal(catalog.signals.length, 450);
   assert.equal(duplicates.length, 2);
   assert.notEqual(duplicates[0].label, duplicates[1].label);
-  assert.ok(duplicates.some((row) => row.label.includes('RM-200')));
-  assert.ok(duplicates.some((row) => row.label.includes('RM-201')));
+  assert.ok(duplicates.some((row) => row.label.includes('UNIT-PRIMARY')));
+  assert.ok(duplicates.some((row) => row.label.includes('UNIT-BACKUP')));
   assert.ok(duplicates.every((row) => !row.label.includes('run_feedback (run_feedback)')));
-  assert.equal(sharingPage(catalog.resources, 'F01/RM-201', new Set(), false, 0).rows[0].id, 'b');
+  assert.equal(sharingPage(catalog.resources, 'ORG/UNIT-BACKUP', new Set(), false, 0).rows[0].id, 'b');
 });
 
 test('bounded pages enumerate all local rows and denied-only filtering retains selections across pages', () => {
@@ -78,7 +78,7 @@ test('bounded pages enumerate all local rows and denied-only filtering retains s
   assert.deepEqual(new Set(denied.rows.map((row) => row.id)), new Set(['signal-0', 'signal-449']));
   assert.equal(denied.matched, 2);
   assert.equal(denied.pageIndex, 0);
-  const filtered = sharingPage(catalog.signals, 'fresh inlet', selected, true, 0);
+  const filtered = sharingPage(catalog.signals, 'net rate', selected, true, 0);
   assert.equal(filtered.rows[0].id, 'signal-449');
   assert.equal(selected.size, 3);
 });

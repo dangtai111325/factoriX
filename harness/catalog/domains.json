@@ -239,6 +239,7 @@
     "paths": [
       "apps/center/src/factorix/modules/historian_*.py",
       "apps/center/src/factorix/modules/history_repository.py",
+      "apps/center/src/factorix/modules/history_budget.py",
       "apps/center/src/factorix/application/history/*.py",
       "apps/center/src/factorix/transport/http/routers/storage/historian.py",
       "apps/center/src/factorix/modules/telemetry.py",
@@ -254,6 +255,8 @@
     "tests": [
       "apps/center/tests/unit/test_history_query_service.py",
       "apps/center/tests/unit/history/test_history_repository.py",
+      "apps/center/tests/unit/history/test_aggregate_budget.py",
+      "apps/center/tests/unit/history/test_historian_budget.py",
       "apps/center/tests/unit/history/test_historian_legacy_modes.py",
       "apps/center/tests/unit/storage_api/test_storage_designs_and_historian_service.py",
       "apps/center/tests/integration/query_contracts/test_history_and_value_at_e2e.py"
@@ -344,6 +347,9 @@
       "apps/center/src/factorix/domain/formula.py",
       "apps/center/src/factorix/modules/data_models.py",
       "apps/center/src/factorix/modules/data_model_impact.py",
+      "apps/center/src/factorix/modules/model_copy.py",
+      "apps/center/src/factorix/modules/model_field_units.py",
+      "apps/center/src/factorix/application/model_evidence.py",
       "apps/center/src/factorix/modules/models_engine.py",
       "apps/center/src/factorix/transport/data_models_api.py",
       "apps/center/migrations/versions/0007_data_model_v2.py",
@@ -366,6 +372,9 @@
       "apps/center/tests/unit/test_dm2_rules.py",
       "apps/center/tests/unit/test_dm2_engine.py",
       "apps/center/tests/unit/test_dm2_api.py",
+      "apps/center/tests/unit/test_coalesce_evidence.py",
+      "apps/center/tests/unit/test_strict_field_units.py",
+      "apps/center/tests/integration/test_strict_model_units.py",
       "apps/center/tests/unit/test_dm2_rule_budget_and_field_quality.py",
       "apps/center/tests/unit/test_dm2_data_clean.py",
       "apps/center/tests/unit/test_dm2_migration.py",
@@ -572,6 +581,7 @@
     "paths": [
       "apps/center/src/factorix/application/installation/*.py",
       "apps/center/src/factorix/application/fleet/*.py",
+      "apps/center/src/factorix/transport/http/guards.py",
       "apps/center/src/factorix/transport/http/routers/installation.py",
       "apps/center/src/factorix/transport/http/routers/fleet.py",
       "apps/center/migrations/versions/0016_installation_profile.py",
@@ -605,6 +615,7 @@
       "apps/center/src/factorix/application/replication/*.py",
       "apps/center/src/factorix/transport/http/routers/replication.py",
       "apps/center/src/factorix/transport/http/routers/sync.py",
+      "apps/center/src/factorix/transport/http/routers/sync_responses.py",
       "apps/center/src/factorix/transport/http/routers/edge_legacy.py",
       "apps/center/migrations/versions/0018_replica_catalog.py",
       "apps/center/migrations/versions/0019_replication_engine.py",
@@ -622,6 +633,8 @@
     ],
     "tests": [
       "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
+      "apps/center/tests/unit/replication/test_progress_views.py",
+      "apps/center/tests/integration/test_sync_views.py",
       "apps/center/tests/unit/replication/test_catalog_and_mounts.py",
       "apps/center/tests/unit/replication/test_catalog_import_batches.py",
       "apps/center/tests/unit/replication/test_backfill_recorded_fidelity.py",

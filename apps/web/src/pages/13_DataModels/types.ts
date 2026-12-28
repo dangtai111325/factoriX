@@ -106,7 +106,12 @@ export interface ApiContainerNode {
 
 export type ApiNode = ApiFieldNode | ApiContainerNode;
 
-/** Optional per-model strict two-Edge summary config (absent for legacy models). */
+/** 32 signal references in the generated status rule at the upper bound.
+ * Keep in sync with domain/strict_model.py and the rule depth budget. */
+export const STRICT_MIN_ORIGINS = 2;
+export const STRICT_MAX_ORIGINS = 16;
+
+/** The original factories wire key remains stable for multi-Edge summaries. */
 export interface StrictFactorySpec {
   key: string;
   origin_installation_id: string;
@@ -233,6 +238,15 @@ export interface FieldError {
 
 export interface PreviewField {
   path: string;
+  /** Display annotations derived locally from the draft and original JSON text. */
+  literal?: string;
+  declared?: ValueType;
+  observed?: string;
+  signalId?: string;
+  computed?: boolean;
+  roundDigits?: number | null;
+  wideInteger?: boolean;
+  typeIssue?: string | null;
   nodeId?: string;
   value: unknown;
   error: string | null;
@@ -288,6 +302,7 @@ export interface UnmatchedRef {
 }
 
 export interface DuplicateOutcome {
+  fingerprint?: string;
   targetId: string | null;
   createdId: string | null;
   createdName: string;

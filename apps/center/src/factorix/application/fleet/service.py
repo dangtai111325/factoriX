@@ -13,7 +13,6 @@ from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,12 +24,15 @@ from factorix.application.fleet.endpoint_policy import (
     resolve_and_check_target,
     validate_peer_https_url,
 )
+from factorix.application.fleet.history import attach_history, public_summary
 from factorix.application.fleet.progress import (
+    FLEET_HAS_PENDING_SQL,
+    counts_as_catching_up,
     fleet_sync_progress as _fleet_sync_progress,
     fleet_sync_state as _fleet_sync_state,
     optional_nonneg_int as _optional_nonneg_int,
 )
-from factorix.application.installation import get_profile, require_capability
+from factorix.application.installation import get_profile
 from factorix.application.installation.service import validate_display_name
 from factorix.application.installation.tls_identity import ensure_tls_identity, read_tls_fingerprint
 from factorix.application.replication.peer_lock import lock_replica_peer, lock_replica_peer_for_fleet
@@ -779,6 +781,7 @@ async def handle_pair_register(session: AsyncSession, body: dict[str, Any]) -> d
             SET label = :label, peer_endpoint = :edge_endpoint, tls_fingerprint = :edge_fp,
                 software_version = :sw, protocol_min = :pmin, protocol_max = :pmax,
                 enrollment_state = 'REGISTERED', link_status = 'PAIRING',
+                health_summary_json = health_summary_json - '_center_history',
                 revoked_at = NULL, version = version + 1, updated_at = :now
             WHERE id = :fleet_id
             """,
@@ -1156,6 +1159,7 @@ def _effective_link_status(row: dict[str, Any]) -> str:
 def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
     from factorix.application.replication.mounts import effective_mount_status
 
+    row = {**row, "link_status": _effective_link_status(row)}
     return {
         "id": str(row["id"]),
         "origin_installation_id": str(row["origin_installation_id"]),
@@ -1167,7 +1171,7 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "protocol_min": int(row["protocol_min"]),
         "protocol_max": int(row["protocol_max"]),
         "enrollment_state": str(row["enrollment_state"]),
-        "link_status": _effective_link_status(row),
+        "link_status": row["link_status"],
         "runtime_health": str(row["runtime_health"]),
         "sync_state": _fleet_sync_state(row),
         "sync_progress": _fleet_sync_progress(row),
@@ -1176,7 +1180,8 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "applied_policy_revision": int(row["applied_policy_revision"]),
         "last_seen_at": row.get("last_seen_at"),
         "last_successful_sync_at": row.get("last_successful_sync_at"),
-        "health_summary": dict(row.get("health_summary_json") or {}),
+        "last_history_applied_at": None,
+        "health_summary": public_summary(row.get("health_summary_json") or {}),
         "version": int(row["version"]),
         "mount_status": effective_mount_status(row.get("mount_status") or "UNBOUND", root_id=row.get("origin_root_id"),
             root_exists=row.get("origin_root_center_id"), parent_id=row.get("center_parent_id"),
@@ -1205,8 +1210,8 @@ async def list_fleet_edges(
     page_offset = max(0, int(offset))
     rows = await fetch_all(
         session,
-        """
-        SELECT fi.*,
+        f"""
+        SELECT fi.*, {FLEET_HAS_PENDING_SQL},
                em.status AS mount_status, em.alias AS mount_alias,
                em.center_parent_id, em.origin_root_id,
                cp.id AS center_parent_exists,
@@ -1235,7 +1240,7 @@ async def list_fleet_edges(
         "total": len(items),
         "online": sum(1 for x in items if x["link_status"] == "ONLINE"),
         "offline": sum(1 for x in items if x["link_status"] == "OFFLINE"),
-        "catching_up": sum(1 for x in items if x["sync_state"] in {"INITIAL_SYNC", "CATCHING_UP"}),
+        "catching_up": sum(counts_as_catching_up(x) for x in items),
         "unknown_progress": sum(1 for x in items if x["sync_progress"] == "UNKNOWN"),
         "transmitting": sum(1 for x in items if x["sync_progress"] == "TRANSMITTING"),
         "revoked": sum(1 for x in items if x["enrollment_state"] == "REVOKED"),
@@ -1260,14 +1265,15 @@ async def list_fleet_edges(
 
     total_filtered = len(items)
     sliced = items[page_offset : page_offset + page_limit]
+    await attach_history(session, tenant_id, sliced, rows)
     return {"items": sliced, "total": total_filtered, "limit": page_limit, "offset": page_offset, "summary": summary}
 
 
 async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID) -> dict[str, Any]:
     row = await fetch_one(
         session,
-        """
-        SELECT fi.*,
+        f"""
+        SELECT fi.*, {FLEET_HAS_PENDING_SQL},
                em.status AS mount_status, em.alias AS mount_alias,
                em.center_parent_id, em.origin_root_id,
                cp.id AS center_parent_exists,
@@ -1292,7 +1298,9 @@ async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UU
     )
     if row is None:
         raise AppError(404, "NOT_FOUND", "Edge installation not found.")
-    return _serialize_fleet_row(row)
+    item = _serialize_fleet_row(row)
+    await attach_history(session, tenant_id, [item], [row])
+    return item
 
 
 async def patch_fleet_edge(
@@ -1679,7 +1687,8 @@ async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id:
         session,
         """
         UPDATE fleet_installations
-        SET enrollment_state = 'REVOKED', link_status = 'REVOKED', revoked_at = :now, version = version + 1, updated_at = :now
+        SET enrollment_state = 'REVOKED', link_status = 'REVOKED', revoked_at = :now, version = version + 1, updated_at = :now,
+            health_summary_json = health_summary_json - '_center_history'
         WHERE id = :fid AND tenant_id = :tid
         """,
         {"fid": fleet_id, "tid": tenant_id, "now": now},
@@ -1893,7 +1902,12 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
             link_status = 'ONLINE',
             runtime_health = :rh,
             software_version = COALESCE(CAST(:version AS text), software_version),
-            health_summary_json = CAST(:summary AS jsonb),
+            -- Preserve the Center-owned pointer in the same row update, even if a
+            -- history batch committed after the heartbeat started.
+            health_summary_json = CAST(:summary AS jsonb) ||
+                CASE WHEN health_summary_json ? '_center_history'
+                     THEN jsonb_build_object('_center_history', health_summary_json->'_center_history')
+                     ELSE '{}'::jsonb END,
             updated_at = :now
         WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
         RETURNING desired_paused, desired_policy_revision, applied_policy_revision,
@@ -2025,6 +2039,51 @@ async def _sync_heartbeat_policy(
                           json_body={"applied_revision": revision, "rejected_rules": [], "policy_hash": digest}, **peer)
 
 
+async def _shared_gap_counts(
+    session: AsyncSession, *, tenant_id: UUID, origin: UUID, trust: dict[str, Any],
+    policy: dict[str, Any] | None, signals: list[dict], ancestors: dict,
+) -> dict[str, int] | None:
+    """Report only permitted, active signal history. Never export sample estimates or identities."""
+    from factorix.application.replication.policy import is_record_authorized
+
+    revision = (policy or {}).get("revision")
+    if type(revision) is not int or revision < 1 or not signals:
+        return None
+    # Avoid an unbounded grouping or sort on the heartbeat path. The ledger
+    # has no policy index. Above this budget omit the count, never send a
+    # partial total or a false zero. Do not expose excluded row counts.
+    rows = await fetch_all(session, """
+        SELECT mapped_source_id, stream_kind, resolution
+        FROM replication_gap_ranges
+        WHERE tenant_id = :tid AND origin_installation_id = :origin
+          AND (peer_trust_id IS NULL OR peer_trust_id = :peer)
+          AND mapped_source_id IS NOT NULL
+          AND stream_kind IN ('signal_operational', 'signal_recorded')
+        LIMIT 1001
+    """, {"tid": tenant_id, "origin": origin, "peer": trust["id"]})
+    if len(rows) > 1000:
+        return None
+    resources = {str(s["id"]): str(s["resource_id"]) if s.get("resource_id") else None for s in signals}
+
+    def shared(sid: str, kind: str) -> bool:
+        rid = resources[sid]
+        return is_record_authorized(
+            stream_kind=kind, source_kind="signal", source_id=sid, resource_id=rid,
+            ancestor_resource_ids=ancestors.get(rid, []), policy=policy,
+            export_scope=trust.get("export_scope_json") or {"mode": "ALL"},
+        )
+
+    candidates = {(str(row["mapped_source_id"]), row["stream_kind"]) for row in rows}
+    eligible = {(sid, kind) for sid, kind in candidates if sid in resources and shared(sid, kind)}
+    # A zero only has meaning if some signal history is currently shared.
+    if not eligible and not any(shared(sid, kind) for sid in resources
+                                for kind in ("signal_operational", "signal_recorded")):
+        return None
+    visible = [row for row in rows if (str(row["mapped_source_id"]), row["stream_kind"]) in eligible]
+    return {"revision": revision, "total": len(visible),
+            "unresolved": sum(row["resolution"] == "UNRESOLVED" for row in visible)}
+
+
 _heartbeat_clock = HeartbeatClock()
 
 
@@ -2151,6 +2210,13 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             "delayed_signals": int((fresh_stats or {}).get("delayed_cnt") or 0),
         },
     }
+    if not eff_p:
+        gaps = await _shared_gap_counts(
+            session, tenant_id=local_tenant, origin=as_uuid(profile["installation_id"]),
+            trust=trust, policy=effective_policy, signals=signals, ancestors=ancestors,
+        )
+        if gaps is not None:
+            axes["sync_health"]["signal_history_gaps"] = gaps
     body = {
         "runtime_health": "HEALTHY" if (acq_ok and ing_ok and degraded_conns == 0) else "DEGRADED",
         "local_connections": total_conns,
@@ -2271,7 +2337,3 @@ async def mark_stale_edges_offline(session: AsyncSession) -> int:
         {"now": utcnow(), "cutoff": cutoff},
     )
     return len(rows)
-
-
-def _fleet_guard() -> Any:
-    return Depends(require_capability("can_manage_fleet"))

@@ -1,3 +1,4 @@
+import { countLabel } from './countLabel'
 import type { SqlSourceConfig } from '../types'
 /**
  * Client for the Center commissioning API (real tests run by the Edge collector):
@@ -47,14 +48,27 @@ function isCollectorStarting(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'EDGE_NOT_ENROLLED'
 }
 
+interface QueuedJob {
+  job_id?: string
+  deadline_at?: string
+  timeout_seconds?: number
+}
+
+/** Use the server's relative budget to avoid depending on the browser clock.
+ * Five seconds allow the reaper and final status poll to complete. */
+export function commissioningPollBudget(queued: QueuedJob, legacyTimeoutMs: number): number {
+  const seconds = queued.timeout_seconds
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 + 5000 : legacyTimeoutMs
+}
+
 /** POST a test / capture request, retrying while the collector is still enrolling. */
-async function queueJob(path: string, body: unknown): Promise<{ job_id?: string }> {
+async function queueJob(path: string, body: unknown): Promise<QueuedJob> {
   const deadline = Date.now() + COLLECTOR_START_WAIT_MS
   let waiting = false
   try {
     for (;;) {
       try {
-        return await api<{ job_id?: string }>(path, { method: 'POST', body: JSON.stringify(body) })
+        return await api<QueuedJob>(path, { method: 'POST', body: JSON.stringify(body) })
       } catch (error) {
         if (!isCollectorStarting(error) || Date.now() > deadline) throw error
         if (!waiting) {
@@ -74,6 +88,8 @@ export interface CommissionStage {
   status: string
   duration_ms?: number | null
   detail?: string
+  http_paths?: { request: string; status: string }[]
+  http_path_count?: number
 }
 
 export interface CommissionResult {
@@ -119,11 +135,11 @@ function notPickedUp(row: JobRow): boolean {
   return stages.every((stage) => String(stage.status || '').toUpperCase() === 'PENDING')
 }
 
-async function pollJob(jobId: string, timeoutMs: number): Promise<CommissionResult> {
+async function pollJob(jobId: string, timeoutMs: number, serverDeadline: boolean): Promise<CommissionResult> {
   const started = Date.now()
   let waiting = false
   try {
-    return await pollJobInner(jobId, timeoutMs, started, (next) => {
+    return await pollJobInner(jobId, timeoutMs, started, serverDeadline, (next) => {
       if (next === waiting) return
       waiting = next
       setWaiting(next ? 1 : -1)
@@ -133,7 +149,7 @@ async function pollJob(jobId: string, timeoutMs: number): Promise<CommissionResu
   }
 }
 
-async function pollJobInner(jobId: string, timeoutMs: number, started: number, markWaiting: (waiting: boolean) => void): Promise<CommissionResult> {
+async function pollJobInner(jobId: string, timeoutMs: number, started: number, serverDeadline: boolean, markWaiting: (waiting: boolean) => void): Promise<CommissionResult> {
   let deadline = started + timeoutMs
   let waiting = false
   let last: JobRow = {}
@@ -152,13 +168,13 @@ async function pollJobInner(jobId: string, timeoutMs: number, started: number, m
       if (!waiting) {
         waiting = true
         markWaiting(true)
-        deadline = Math.max(deadline, started + COLLECTOR_START_WAIT_MS)
+        if (!serverDeadline) deadline = Math.max(deadline, started + COLLECTOR_START_WAIT_MS)
       }
     } else if (waiting) {
       waiting = false
       markWaiting(false)
       // The collector picked the job up: give the test its normal time from now.
-      deadline = Math.max(deadline, Date.now() + timeoutMs)
+      if (!serverDeadline) deadline = Math.max(deadline, Date.now() + timeoutMs)
     }
     const status = String(last.status || '').toUpperCase()
     if (TERMINAL.has(status)) {
@@ -185,7 +201,7 @@ async function pollJobInner(jobId: string, timeoutMs: number, started: number, m
     stages,
     errorCode: 'TIMEOUT',
     message: notPickedUp(last)
-      ? 'The collector did not start within 2 minutes. Check that the collector is running and enrolled.'
+      ? 'The collector did not start before the deadline. Check that the collector is running and enrolled.'
       : 'The collector did not finish the test in time. Check that the collector is online.',
     samples: last.samples_json ?? null,
   }
@@ -206,6 +222,10 @@ function describeRequestError(error: unknown): CommissionResult {
   return errorResult('NETWORK', error instanceof Error ? error.message : 'Network error.')
 }
 
+export function httpReadMethod(method: unknown): 'GET' | 'POST' {
+  return String(method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET'
+}
+
 export interface TestFieldInput {
   key: string
   name?: string
@@ -223,6 +243,8 @@ export async function runConnectionTest(
     config?: Record<string, unknown>
     /** HTTP only: relative data path used by the AUTH stage to prove the credentials (`test_path`). */
     testPath?: string
+    approvedPostVersion?: number
+    sourceConfig?: SqlSourceConfig
     timeoutMs?: number
   },
 ): Promise<CommissionResult> {
@@ -230,6 +252,8 @@ export async function runConnectionTest(
     `/api/v1/connections/${encodeURIComponent(connectionId)}/tests`,
     {
       mode: options.mode,
+      approved_post_version: options.approvedPostVersion,
+      source_config: options.sourceConfig,
       // Both `address` and `address_json` carry the same object so every Edge version can read it.
       fields: (options.fields || []).map((field) => ({ ...field, address_json: field.address })),
       ...(options.config ? { config: options.config } : {}),
@@ -250,14 +274,14 @@ async function runJob(path: string, body: unknown, timeoutMs: number, noun: 'tes
   let waiting = false
   try {
     for (;;) {
-      let queued: { job_id?: string }
+      let queued: QueuedJob
       try {
         queued = await queueJob(path, body)
       } catch (error) {
         return describeRequestError(error)
       }
       if (!queued.job_id) return errorResult('NO_JOB', `The Center did not create a ${noun} job.`)
-      const result = await pollJob(queued.job_id, timeoutMs)
+      const result = await pollJob(queued.job_id, commissioningPollBudget(queued, timeoutMs), Boolean(queued.timeout_seconds))
       if (result.errorCode !== 'EDGE_NOT_STARTED' || Date.now() > deadline) return result
       if (!waiting) {
         waiting = true
@@ -270,6 +294,7 @@ async function runJob(path: string, body: unknown, timeoutMs: number, noun: 'tes
 }
 
 export interface CaptureRequest {
+  approved_post_version?: number
   topics?: string[]
   topic_filter?: string
   duration_seconds?: number
@@ -285,6 +310,8 @@ export interface CapturedSample {
   payload: unknown
   /** Original payload text when the Edge provides it (keeps source key order and number formatting). */
   raw?: string
+  /** Preview and summary rows are topic evidence, never mappable JSON. */
+  truncated?: boolean
   receivedAt?: string
 }
 
@@ -299,13 +326,14 @@ export interface BrowseNode {
 export interface CaptureResult extends CommissionResult {
   captured: CapturedSample[]
   browse: BrowseNode[]
+  captureWarning?: string
 }
 
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
 }
 
-function extractCapture(samplesJson: unknown): { samples: CapturedSample[]; browse: BrowseNode[] } {
+export function extractCapture(samplesJson: unknown): { samples: CapturedSample[]; browse: BrowseNode[]; captureWarning?: string } {
   const container = samplesJson && typeof samplesJson === 'object' && !Array.isArray(samplesJson) ? (samplesJson as Record<string, unknown>) : null
   const sampleRows = Array.isArray(samplesJson) ? samplesJson : asArray(container?.samples)
   const browseRows = asArray(container?.browse)
@@ -317,6 +345,7 @@ function extractCapture(samplesJson: unknown): { samples: CapturedSample[]; brow
         topic: String(row.topic ?? row.path ?? row.url ?? ''),
         count: Number(row.count) || 1,
         payload: row.payload,
+        truncated: row.truncated === true,
         raw,
         receivedAt: typeof row.received_at === 'string' ? row.received_at : undefined,
       }
@@ -331,14 +360,32 @@ function extractCapture(samplesJson: unknown): { samples: CapturedSample[]; brow
       has_children: Boolean(row.has_children),
     }))
     .filter((row) => row.node_id)
-  return { samples, browse }
+  const summaries = samples.filter((sample) => sample.truncated)
+  if (!container?.truncated && !summaries.length) return { samples, browse }
+  const omitted = Number(container?.omitted_groups) || 0
+  const rawOmitted = Number(container?.raw_omitted_groups) || 0
+  const warnings: string[] = ['Capture size limit reached.']
+  if (summaries.length) {
+    const topics = summaries.slice(0, 4).map((sample) => sample.topic.slice(0, 80)).join(', ')
+    warnings.push(`Summary only for ${countLabel(summaries.length, 'group')} (${topics}${summaries.length > 4 ? ', …' : ''}).`)
+  }
+  if (omitted) warnings.push(`Omitted ${countLabel(omitted, 'group')} containing ${countLabel(Number(container?.omitted_messages) || 0, 'message')}.`)
+  if (rawOmitted) warnings.push(`Original text omitted for ${countLabel(rawOmitted, 'group')}. Parsed values are available.`)
+  if (omitted || summaries.length || !samples.length) warnings.push('Narrow the filter or paste a smaller sample to map missing values.')
+  return { samples, browse, captureWarning: warnings.join(' ') }
 }
 
 /** Ask the Edge to capture live payloads (MQTT/HTTP/WebSocket) or browse an OPC UA node. Never throws. */
 export async function runCapture(connectionId: string, request: CaptureRequest, timeoutMs = 45000): Promise<CaptureResult> {
   const result = await runJob(`/api/v1/connections/${encodeURIComponent(connectionId)}/capture`, request, timeoutMs, 'capture')
-  const { samples, browse } = result.passed ? extractCapture(result.samples) : { samples: [], browse: [] }
-  return { ...result, captured: samples, browse }
+  const { samples, browse, captureWarning } = extractCapture(result.passed ? result.samples : undefined)
+  return { ...result, captured: samples, browse, captureWarning }
+}
+
+/** A query preview proves column names only. Mapping needs its own current driver result. */
+export function sqlMappingVerified(result: CommissionResult | null, testedKey: string | null, currentKey: string): boolean {
+  return Boolean(result?.passed && testedKey === currentKey &&
+    result.stages.some((stage) => stage.stage === 'MAP' && stage.status === 'PASSED'))
 }
 
 export interface SqlPreview {

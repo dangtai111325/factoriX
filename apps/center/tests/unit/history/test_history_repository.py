@@ -67,14 +67,14 @@ def test_cursor_round_trip_preserves_microseconds_and_rejects_bad_input() -> Non
     assert err.value.code == "INVALID_CURSOR"
 
 
-async def test_snapshot_provider_clamps_oversized_body_and_errors_safely() -> None:
+async def test_snapshot_provider_marks_oversized_body_and_bounds_errors_safely() -> None:
     client = _fake_client()
     from factorix.platform.tdengine import BatchWriteResult
 
     client.write_batch.return_value = BatchWriteResult(succeeded_ids=("ok",), failures=())
     provider = TDengineModelSnapshotProvider(client)
 
-    big_body = "x" * 60_000
+    big_body = json.dumps({"label": "x" * 60_000})
     big_errors = [{"path": f"/f{i}", "code": "ERR", "message": "m" * 300} for i in range(40)]
     rec = ModelSnapshotRecord(
         group_id=GROUP_1,
@@ -91,9 +91,12 @@ async def test_snapshot_provider_clamps_oversized_body_and_errors_safely() -> No
     assert len(items) == 1
     body_val = items[0].values[1]
     errors_val = items[0].values[2]
-    assert len(body_val.encode("utf-8")) <= 47_000
+    assert body_val == "{}"
+    assert items[0].values[3] == len(big_errors) + 1
+    assert big_errors[0]["code"] == "ERR"  # do not mutate live diagnostics
     assert len(errors_val.encode("utf-8")) <= 7_800
     decoded = json.loads(errors_val)
+    assert decoded[0]["code"] == "SNAPSHOT_BODY_TOO_LARGE"
     assert decoded[-1]["code"] == "TRUNCATED"
 
 
@@ -276,7 +279,7 @@ async def test_aggregate_excludes_non_numeric_and_uses_good_filter() -> None:
         }
     )
     client.query_rows.return_value = [
-        {"bucket": T0, "value": 25.5, "sample_count": 4},
+        {"bucket": T0, "value": 25.5, "sample_count": 4, "observed_count": 6, "good_quality_count": 5},
     ]
     buckets = await repo.aggregate(
         TENANT,
@@ -290,8 +293,10 @@ async def test_aggregate_excludes_non_numeric_and_uses_good_filter() -> None:
     assert len(buckets) == 1
     assert buckets[0].signal_id == SIG_F
     assert buckets[0].value == 25.5
-    assert buckets[0].good_count == 4
+    assert buckets[0].good_count == buckets[0].sample_count == 4
+    assert buckets[0].observed_count == 6 and buckets[0].good_quality_count == 5
     sql = client.query_rows.call_args.args[0]
+    assert "COUNT(*) AS `observed_count`" in sql and "AVG(CASE WHEN" in sql
     assert "`raw_quality` = 'GOOD' AND `val` IS NOT NULL" in sql
     assert "INTERVAL(60000a) FILL(NONE)" in sql
 
@@ -380,7 +385,7 @@ async def test_history_repository_recorded_reads_model_field_physical_table() ->
     repo._model_field_binding = AsyncMock(  # type: ignore[method-assign]
         return_value={
             "td_database": f"fx_t_{TENANT.hex}",
-            "td_subtable": "condition_aa10_01_ambient_temp",
+            "td_subtable": "condition_unit_01_ambient_temp",
             "field_key": "value_f64",
             "model_field_path": "ambient_temp",
             "value_type": "float64",
@@ -430,10 +435,10 @@ async def test_history_repository_recorded_reads_model_field_physical_table() ->
     assert page.items[0].quality == "GOOD"
     assert page.items[0].record_kind == "MANAGED_RECORDED"
     sql = client.query_rows.call_args.args[0]
-    assert "`condition_aa10_01_ambient_temp`" in sql
+    assert "`condition_unit_01_ambient_temp`" in sql
     assert "`value_f64` AS `val`" in sql
     assert "`is_null`" in sql
-    assert page.coverage_notes and "condition_aa10_01_ambient_temp" in page.coverage_notes[0]
+    assert page.coverage_notes and "condition_unit_01_ambient_temp" in page.coverage_notes[0]
 
 
 async def test_history_repository_recorded_newest_reads_from_window_end() -> None:
@@ -445,7 +450,7 @@ async def test_history_repository_recorded_newest_reads_from_window_end() -> Non
     repo._model_field_binding = AsyncMock(  # type: ignore[method-assign]
         return_value={
             "td_database": f"fx_t_{TENANT.hex}",
-            "td_subtable": "condition_aa10_01_ambient_temp",
+            "td_subtable": "condition_unit_01_ambient_temp",
             "field_key": "value_f64",
             "model_field_path": "ambient_temp",
             "value_type": "float64",
@@ -507,3 +512,88 @@ async def test_history_repository_recorded_newest_reads_from_window_end() -> Non
     assert [p.value for p in page.items] == [30.0, 31.0]  # newest two, returned ascending
     assert page.next_cursor is None
     assert any("most recent" in note for note in page.coverage_notes)
+
+
+@pytest.mark.parametrize("budget", [46_999, 47_000, 47_001, 47_002, 47_003, 47_004, 47_005])
+async def test_snapshot_preserves_order_and_utf8_or_rejects_entire_document(budget: int) -> None:
+    client = _fake_client()
+    client.write_batch.return_value.failures = ()
+    provider = TDengineModelSnapshotProvider(client)
+    prefix = '{ "z":0, "a":"Độ '
+    suffix = '🧪"}'
+    body = prefix + "x" * (budget - len((prefix + suffix).encode())) + suffix
+    rec = ModelSnapshotRecord(GROUP_1, T0, body, [], 0)
+    await provider.append_snapshot(TENANT, rec)
+    _, stored, errors, count, _ = client.write_batch.call_args.args[1][0].values
+    if budget <= 47_000:
+        assert (stored, errors, count) == (body, "[]", 0)
+    else:
+        assert (stored, count) == ("{}", 1)
+        assert json.loads(errors)[0]["code"] == "SNAPSHOT_BODY_TOO_LARGE"
+
+
+@pytest.mark.parametrize("body", [
+    "", "{", '{"v":1,', '{"v":0} bad', '{"v":NaN}', '{"v":Infinity}', '{"v":1e309}',
+    '{"v":"\ud800"}', r'{"v":"\ud800"}', 'null', '[]', '[' * 3000,
+])
+async def test_malformed_snapshot_never_becomes_valid_history_or_exposes_raw_text(body: str) -> None:
+    client = _fake_client()
+    client.write_batch.return_value.failures = ()
+    provider = TDengineModelSnapshotProvider(client)
+    await provider.append_snapshot(TENANT, ModelSnapshotRecord(GROUP_1, T0, body, [], 0))
+    _, stored, errors, count, _ = client.write_batch.call_args.args[1][0].values
+    assert stored == "{}" and count == 1
+    assert json.loads(errors)[0]["code"] == "SNAPSHOT_BODY_INVALID"
+    client.query_rows.return_value = [dict(ts=T0, body_text=body, errors_json="[]", error_count=0)]
+    (legacy,) = await provider.list_snapshots(TENANT, GROUP_1)
+    assert legacy.body == "{}" and legacy.error_count == 1
+    assert legacy.errors == json.loads(errors)
+
+
+async def test_legacy_read_does_not_reapply_write_limit_or_accept_malformed_errors() -> None:
+    client = _fake_client()
+    provider = TDengineModelSnapshotProvider(client)
+    original = json.dumps({"old": "z" * 47_100})
+    client.query_rows.return_value = [
+        dict(ts=T0, body_text=original, errors_json="[]", error_count=0),
+        dict(ts=T0, body_text='{"v":0}', errors_json='[{"path":', error_count=0),
+        dict(ts=T0, body_text="{}", errors_json='[{"code":"ERR"}]', error_count=0),
+        dict(ts=T0, body_text="{}", errors_json="[]", error_count=7),
+    ]
+    old, invalid, missing_count, reported = await provider.list_snapshots(TENANT, GROUP_1)
+    assert old.body == original and old.error_count == 0
+    assert invalid.error_count == 1 and invalid.errors[0]["code"] == "SNAPSHOT_ERRORS_INVALID"
+    assert missing_count.error_count == 1
+    assert reported.error_count == 7
+
+
+@pytest.mark.parametrize("budget", [7799, 7800, 7801])
+async def test_snapshot_error_boundary_uses_bytes_and_keeps_count(budget: int) -> None:
+    client = _fake_client()
+    client.write_batch.return_value.failures = ()
+    provider = TDengineModelSnapshotProvider(client)
+    errors = [{"code": "ERR", "path": "/v", "message": "🌡️"}]
+    size = len(json.dumps(errors, ensure_ascii=False, separators=(",", ":")).encode())
+    errors[0]["message"] += "x" * (budget - size)
+    await provider.append_snapshot(TENANT, ModelSnapshotRecord(GROUP_1, T0, '{"v":0}', errors, 7))
+    _, stored, diagnostic, count, _ = client.write_batch.call_args.args[1][0].values
+    assert stored == '{"v":0}' and count == 7 and len(diagnostic.encode()) <= 7800
+    if budget <= 7800:
+        assert json.loads(diagnostic) == errors
+    else:
+        assert json.loads(diagnostic)[0]["code"] == "TRUNCATED"
+
+
+async def test_malformed_diagnostic_cannot_hide_body_failure_or_stop_healthy_sibling() -> None:
+    client = _fake_client()
+    client.write_batch.return_value.failures = ()
+    provider = TDengineModelSnapshotProvider(client)
+    bad = ModelSnapshotRecord(GROUP_1, T0, '{"v":1}'.ljust(47000) + '0', [{"value": float("nan")}], 0)
+    good = ModelSnapshotRecord(uuid4(), T0, '{"v":0}', [], 0)
+    await provider.append_snapshots_batch(TENANT, [bad, good])
+    failed, healthy = client.write_batch.call_args.args[1]
+    assert failed.values[1] == "{}" and failed.values[3] == 2
+    assert [e["code"] for e in json.loads(failed.values[2])] == [
+        "SNAPSHOT_BODY_TOO_LARGE", "SNAPSHOT_ERRORS_INVALID",
+    ]
+    assert healthy.values[1:4] == ('{"v":0}', "[]", 0)

@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.collector.config_notify import notify_config_changed
+from factorix.transport.http.guards import require_machine_peer
 from factorix.application.fleet import (
     confirm_credential_rotation,
     get_machine_identity,
@@ -18,7 +19,6 @@ from factorix.application.fleet import (
     handle_pair_complete,
     handle_pair_register,
     handle_pair_request,
-    require_machine_peer,
 )
 from factorix.application.replication import (
     apply_policy_ack_from_edge,

@@ -134,7 +134,7 @@ export function descendantIds(all: ResourceNode[], rootId: string): Set<string> 
 
 const NATURAL = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
-/** Natural order by name ("Line 2" before "Line 10"), then by code. */
+/** Natural order by name ("Item 2" before "Item 10"), then by code. */
 export function compareResourcesByName(a: ResourceNode, b: ResourceNode): number {
   return NATURAL.compare(a.name || '', b.name || '') || NATURAL.compare(a.code || '', b.code || '')
 }
@@ -546,4 +546,46 @@ export function buildAttributesPayload(
     })
   }
   return { ok: true, attributes }
+}
+
+/** Undo must present the version this move committed, even if a later reload shows a newer edit. */
+export function confirmedMove(
+  resource: ResourceNode,
+  parentId: string,
+  receipt?: { id: string; parent_id: string; version: number } | null,
+): ResourceNode | undefined {
+  if (receipt?.id !== resource.id || receipt.parent_id !== parentId) return undefined
+  if (!Number.isSafeInteger(receipt.version) || receipt.version !== Number(resource.attributes?.version || 1) + 1) return undefined
+  return { ...resource, parentId, attributes: { ...resource.attributes, version: String(receipt.version) } }
+}
+
+/** An undo is conditional on the original move, never a fresh move using someone else's revision. */
+export async function undoResourceMove(
+  moved: ResourceNode,
+  previousParent: string,
+  read: (id: string) => Promise<{ id: string; parent_id: string | null; version: number }>,
+  move: (node: ResourceNode, parentId: string) => Promise<{ success: boolean; error?: string }>,
+): Promise<{ success: boolean; error?: string }> {
+  const current = await read(moved.id)
+  if (!current || current.id !== moved.id || current.parent_id !== moved.parentId
+    || current.version !== Number(moved.attributes?.version)) {
+    return { success: false, error: 'The resource changed after the move. Review its current location before moving it again.' }
+  }
+  // The server checks this same receipt version under the hierarchy lock if an edit races the read.
+  return move(moved, previousParent)
+}
+
+/** Only an unconfirmed POST belongs in the creation dialog's error state. Reload is a read. */
+export async function confirmResourceCreation(
+  receipt: { id: string } | null,
+  reloadScope?: () => Promise<void>,
+): Promise<{ id: string; reloadFailed: boolean }> {
+  const id = receipt?.id?.trim()
+  if (!id) throw new Error('Creation could not be confirmed. Reload the model before trying again.')
+  try {
+    await reloadScope?.()
+    return { id, reloadFailed: false }
+  } catch {
+    return { id, reloadFailed: true }
+  }
 }

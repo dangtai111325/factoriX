@@ -14,11 +14,11 @@ class OpenFeature(unittest.TestCase):
         self.base = Path(temp.name)
         self.root = self.base / 'repo'
         self.root.mkdir()
-        self.git('init', '-q', '-b', 'main')
+        self.git('init', '-q', '-b', 'iiot-platform')
         self.git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base', '--allow-empty')
         self.git('init', '-q', '--bare', str(self.base / 'remote'))
         self.git('remote', 'add', 'origin', str(self.base / 'remote'))
-        self.git('push', '-qu', 'origin', 'main')
+        self.git('push', '-qu', 'origin', 'iiot-platform')
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.root, capture_output=True, check=True)
@@ -32,7 +32,7 @@ class OpenFeature(unittest.TestCase):
             result = self.open('sample')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), str(path))
-        self.assertEqual(self.git('branch', '--show-current').stdout.strip(), b'main')
+        self.assertEqual(self.git('branch', '--show-current').stdout.strip(), b'iiot-platform')
         self.assertEqual(self.git('-C', str(path), 'branch', '--show-current').stdout.strip(), b'feature/sample')
 
     def test_delivery_context_in_small_budget(self):
@@ -47,7 +47,7 @@ class OpenFeature(unittest.TestCase):
         self.git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'local-only', '--allow-empty')
         result = self.open('stale')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Sync the clean main checkout', result.stderr)
+        self.assertIn('Sync the clean iiot-platform checkout', result.stderr)
         self.assertFalse((self.base / 'worktrees' / 'stale').exists())
 
     def test_dirty_unrelated_path_remote_collision_and_invalid_id(self):

@@ -2,7 +2,7 @@
  * R3 Specialized / Analytical / Capability-Gated widgets:
  * - sankey
  * - wind_rose
- * - geomap (offline-safe projection with local SVG graticule & markers — zero external network calls)
+ * - geomap (local XY plane with user-positioned markers, zero network calls)
  * - gantt
  * - deviation_chart
  * - operating_envelope
@@ -11,11 +11,18 @@
  * - capability_distribution
  */
 import React, { useMemo } from 'react';
-import type { Mapping, SeriesData, WidgetRendererProps } from '../../types';
-import { formatValue, isNumber, mapValue, thresholdColor } from '../../format';
-import { formatDuration, isNumericSeries, modeValue, numericPoints, pairByTime, timeFull, timeTick } from '../data';
-import { binHistogram, computeFFT, computeSPC, normalPDF } from '../transforms';
-import { EChart, categoryAxisStyle, timeAxis, tooltipBase, valueAxisStyle, type ChartOption } from '../EChart';
+import type { SeriesData, WidgetRendererProps } from '../../types';
+import { displayNumber } from '../../../../lib/displayFormat';
+import { polarDistribution, polarStart } from '../polarDistribution';
+import { deviationTrace, deviationReadings } from '../deviation';
+import { StateTimelineWidget } from '../StateTimelineWidget';
+import { formatNumber, formatValue, isNumber } from '../../format';
+import { isNumericSeries, modeValue, numericPoints, timeFull, timeTick } from '../data';
+import { PositionedMarkers } from '../PositionedMarkers';
+import { contributions, contributionGraph } from '../contributions';
+import { envelope } from '../envelope';
+import { binHistogram, computeSPC, normalPDF, spcHistoryIssue, spectrumForHistory } from '../transforms';
+import { EChart, categoryAxisStyle, esc, timeAxis, tooltipBase, valueAxisStyle, type ChartOption } from '../EChart';
 import {
   BodyMessage,
   decimalsOf,
@@ -26,7 +33,6 @@ import {
   optBool,
   optEnum,
   optInt,
-  optMappings,
   optNum,
   optNumOrNull,
   optThresholds,
@@ -48,48 +54,18 @@ export function SankeyWidget({ options: o, data, theme, size, timeRange, mode }:
   const nodeWidth = optInt(o, 'node_width', 16, 8, 40);
   const nodeGap = optInt(o, 'node_gap', 12, 4, 40);
   const edgeOpacity = optNum(o, 'edge_opacity', 0.45, 0.1, 1.0);
-  const showLabels = optEnum(o, 'node_label', ['name', 'total', 'both'] as const, 'both') !== 'total';
+  const labelMode = optEnum(o, 'node_label', ['name', 'total', 'both'] as const, 'both');
+  const showTotal = optBool(o, 'show_balance', true);
   const fs = fontScale(size, theme);
+  const weights = useMemo(() => contributions(data.series, weightMode, timeRange), [data.series, weightMode, timeRange]);
 
-  const built = useMemo(() => {
-    const nums = data.series.filter(isNumericSeries);
-    if (nums.length < 2) return null;
-    const nodes: Array<{ name: string; itemStyle: { color: string } }> = [];
-    const links: Array<{ source: string; target: string; value: number }> = [];
-    const seen = new Set<string>();
-    const addNode = (name: string, col: string) => {
-      if (!seen.has(name)) {
-        seen.add(name);
-        nodes.push({ name, itemStyle: { color: col } });
-      }
-    };
-    const rootName = 'Total Supply';
-    addNode(rootName, theme.accent);
-    nums.forEach((s, idx) => {
-      const mv = modeValue(s, weightMode, timeRange);
-      const val = isNumber(mv.value) ? Math.max(0.01, Math.abs(mv.value)) : 1;
-      const groupName = s.resolved?.resource?.name || `Stage ${(idx % 2) + 1}`;
-      addNode(groupName, theme.palette[(idx + 1) % theme.palette.length]);
-      addNode(s.label, seriesColor(s, idx, theme));
-      if (!links.some((l) => l.source === rootName && l.target === groupName)) {
-        const grpSum = nums
-          .filter((x) => (x.resolved?.resource?.name || `Stage ${(nums.indexOf(x) % 2) + 1}`) === groupName)
-          .reduce((acc, x) => {
-            const xmv = modeValue(x, weightMode, timeRange);
-            return acc + (isNumber(xmv.value) ? Math.max(0.01, Math.abs(xmv.value)) : 1);
-          }, 0);
-        links.push({ source: rootName, target: groupName, value: Number(grpSum.toFixed(2)) });
-      }
-      if (s.label !== groupName) {
-        links.push({ source: groupName, target: s.label, value: Number(val.toFixed(2)) });
-      }
-    });
-    return { nodes, links };
-  }, [data.series, weightMode, timeRange, theme]);
+  if (data.series.length < 2) return <BodyMessage theme={theme} text="At least 2 numeric sources required" hint={mode === 'edit' ? 'Bind sources with the same unit' : null} />;
+  if (weights.error) return <BodyMessage theme={theme} text={weights.error} hint={weights.notes.join(' · ')} />;
 
-  if (data.series.length < 2) return <BodyMessage theme={theme} text="At least 2 numeric flows required" hint={mode === 'edit' ? 'Bind 2+ numeric sources for directed balance' : null} />;
-  if (!built?.links.length) return <BodyMessage theme={theme} text="No positive flow weights" />;
-
+  const { entries, total, unit, notes } = weights;
+  const { nodes, links } = contributionGraph(entries);
+  const height = Math.max(40, size.height - FOOTNOTE_H);
+  const crossSize = orientation === 'horizontal' ? height : size.width;
   const option: ChartOption = {
     tooltip: { trigger: 'item', ...tooltipBase(theme, fs) },
     series: [
@@ -97,17 +73,32 @@ export function SankeyWidget({ options: o, data, theme, size, timeRange, mode }:
         type: 'sankey',
         orient: orientation,
         nodeWidth,
-        nodeGap,
+        nodeGap: Math.min(nodeGap, Math.max(0, Math.floor(crossSize * 0.6 / entries.length))),
         emphasis: { focus: 'adjacency' },
-        label: { show: showLabels, color: theme.text, fontSize: 11 },
+        label: {
+          color: theme.text, fontSize: 11, overflow: 'truncate', width: Math.max(45, size.width * 0.28),
+          formatter: ({ name, value }: { name: string; value: number }) => {
+            const text = formatValue(value, { unit });
+            return labelMode === 'name' ? name : labelMode === 'total' ? text : `${name} · ${text}`;
+          },
+        },
+        labelLayout: { hideOverlap: true },
         lineStyle: { color: 'gradient', curveness: 0.45, opacity: edgeOpacity },
-        data: built.nodes,
-        links: built.links,
+        data: nodes.map(({ sourceIndex: i, ...n }) => ({
+          ...n, itemStyle: { color: i < 0 ? theme.accent : seriesColor(data.series[i], i, theme) },
+        })),
+        links,
       },
     ],
   };
 
-  return <EChart option={option} width={size.width} height={size.height} theme={theme} ariaLabel="Sankey flow diagram" />;
+  return <>
+    <EChart option={option} width={size.width} height={height} theme={theme} ariaLabel="Positive contributions grouped by resource" />
+    <Footnote theme={theme} height={FOOTNOTE_H} items={[
+      'By resource · no pipe paths', ...notes, showTotal ? `Included ${formatValue(total, { unit })}` : '',
+      `${entries.length} of ${data.series.length} signals · ${weightMode}`,
+    ]} />
+  </>;
 }
 
 // ------------------------------------------------------------------------------------------ 25. Polar distribution (wind rose)
@@ -122,338 +113,259 @@ export function WindRoseWidget({ options: o, data, theme, size, mode }: WidgetRe
   const angS = byRole(data.series, 'angle', 0);
   const magS = byRole(data.series, 'magnitude', 1);
 
-  const built = useMemo(() => {
-    if (!angS || !magS || !isNumericSeries(angS) || !isNumericSeries(magS)) return null;
-    const r = pairByTime(numericPoints(angS.history?.points), numericPoints(magS.history?.points), tol);
-    const counts = new Array<number>(sectors).fill(0);
-    const sums = new Array<number>(sectors).fill(0);
-    const sectorDeg = 360 / sectors;
-    for (const pr of r.pairs) {
-      let deg = angleUnit === 'radian' ? (pr.x * 180) / Math.PI : pr.x;
-      deg = ((deg % 360) + 360) % 360;
-      const idx = Math.min(sectors - 1, Math.floor(deg / sectorDeg));
-      counts[idx]++;
-      sums[idx] += pr.y;
-    }
-    const labels = Array.from({ length: sectors }, (_, i) => `${Math.round(i * sectorDeg)}°`);
-    const total = Math.max(1, r.pairs.length);
-    const seriesVals = counts.map((c) => (norm === 'percent' ? Number(((c / total) * 100).toFixed(1)) : c));
-    return { labels, seriesVals, pairs: r.pairs.length };
-  }, [angS, magS, tol, sectors, angleUnit, norm]);
+  const north = optEnum(o, 'angle_origin', ['north', 'east'] as const, 'north') === 'north';
+  const clockwise = optEnum(o, 'angle_direction', ['clockwise', 'counterclockwise'] as const, 'clockwise') === 'clockwise';
+  const built = useMemo(() => polarDistribution(angS?.history ?? null, magS?.history ?? null, {
+    sectors, radians: angleUnit === 'radian', tolerance: tol, edges: o.magnitude_edges ?? [], percent: norm === 'percent',
+  }), [angS, magS, tol, sectors, angleUnit, norm, o.magnitude_edges]);
 
   if (!angS || !magS) return <BodyMessage theme={theme} text="Angle and Magnitude roles required" hint={mode === 'edit' ? 'Bind angle + magnitude numeric series' : null} />;
-  if (!built || built.pairs === 0) return <BodyMessage theme={theme} text="No paired angle/magnitude samples in window" />;
+  if (!isNumericSeries(angS) || !isNumericSeries(magS)) return <BodyMessage theme={theme} text="Use two numeric sources" />;
+  if (built.error !== null) return <BodyMessage theme={theme} text="No polar distribution" hint={built.error} />;
 
+  const unit = magS.unit ? ' ' + magS.unit : '';
+  const multiband = built.bands.length > 1;
+  const fmt = (n: number) => displayNumber(n, { maximumFractionDigits: 2 });
+  const labels = Array.from({ length: sectors }, (_, i) => fmt(i * 360 / sectors) + '°');
+  const notes = [
+    `${built.used} GOOD pairs · ${sectors} sectors · ${norm === 'percent' ? '% of pairs' : 'count'}`,
+    '0° ' + (north ? 'north' : 'east') + (clockwise ? ' · clockwise' : ' · counterclockwise'),
+  ];
+  if (built.negative) notes.push(`${built.negative} negative magnitudes omitted`);
+  if (built.rejected) notes.push(`${built.rejected} pairs excluded by quality`);
+  if (built.unmatched) notes.push(`${built.unmatched} unpaired readings`);
+  if (!multiband) notes.push('Set magnitude edges to split the bars into bands');
   const option: ChartOption = {
-    tooltip: { ...tooltipBase(theme, fs) },
-    polar: { radius: '72%' },
-    angleAxis: { type: 'category', data: built.labels, axisLine: { lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: 10 } },
-    radiusAxis: { axisLabel: { color: theme.text_muted, fontSize: 9.5 }, splitLine: { lineStyle: { color: theme.chart_grid } } },
-    series: [{ type: 'bar', data: built.seriesVals, coordinateSystem: 'polar', itemStyle: { color: hexAlpha(theme.accent, 0.78), borderColor: theme.accent, borderWidth: 1 } }],
+    tooltip: {
+      ...tooltipBase(theme, fs), trigger: 'item',
+      formatter: (item: any) => {
+        const i = item.dataIndex, band = built.bands[item.seriesIndex];
+        if (!band || !built.total[i]) return '';
+        const count = band.counts[i];
+        return [
+          '<b>' + esc(labels[i]) + ' · ' + esc(item.seriesName) + '</b>',
+          count + ' pairs · ' + fmt(count * 100 / built.used) + '% of all pairs',
+          'Sector total ' + built.total[i] + ' · mean ' + fmt(built.means[i]) + esc(unit) + ' · peak ' + fmt(built.peak[i]) + esc(unit),
+        ].join('<br/>');
+      },
+    },
+    legend: {
+      show: multiband, selectedMode: false, type: 'scroll', bottom: 0,
+      textStyle: { color: theme.text, fontSize: 10 }, pageTextStyle: { color: theme.text_muted },
+    },
+    polar: { radius: multiband ? '64%' : '73%', center: ['50%', multiband ? '45%' : '50%'] },
+    angleAxis: {
+      type: 'category', boundaryGap: true, clockwise, startAngle: polarStart(sectors, north, clockwise), data: labels,
+      axisLine: { lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: 10, hideOverlap: true },
+    },
+    radiusAxis: {
+      min: 0, minInterval: norm === 'count' ? 1 : undefined,
+      axisLabel: { color: theme.text_muted, fontSize: 9.5, formatter: (v: number) => fmt(v) + (norm === 'percent' ? '%' : '') },
+      splitLine: { lineStyle: { color: theme.chart_grid } },
+    },
+    series: built.bands.map((band, i) => ({
+      id: 'magnitude-' + i,
+      name: multiband ? (band.high === null ? '≥ ' + band.low : band.low + ' – <' + band.high) + unit : 'All magnitudes',
+      type: 'bar', data: band.values, coordinateSystem: 'polar', stack: 'magnitude',
+      itemStyle: { color: theme.palette[i % theme.palette.length] || theme.accent, borderColor: theme.surface, borderWidth: 0.5 },
+    })),
   };
-
   return (
     <div style={{ width: size.width, height: size.height, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme} ariaLabel="Polar distribution wind rose" />
-      <Footnote theme={theme} items={[`${built.pairs} paired samples`, `${sectors} sectors`]} height={FOOTNOTE_H} />
+      <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme} replaceMerge={['series']} ariaLabel="Polar distribution by bearing and magnitude" />
+      <Footnote theme={theme} items={notes} height={FOOTNOTE_H} />
     </div>
   );
 }
 
 // ------------------------------------------------------------------------------------------ 26. Offline geomap
 
-export function GeomapWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
-  const baseMap = optEnum(o, 'base_map', ['offline', 'blank'] as const, 'offline');
-  const markerSize = optInt(o, 'marker_size', 12, 4, 40);
-  const showLabels = optBool(o, 'show_labels', false);
-  const thresholds = useMemo(() => optThresholds(o), [o.thresholds]);
-  const mappings = useMemo(() => optMappings(o), [o.mappings]);
-  const decimals = decimalsOf(o);
-
-  const markers = useMemo(() => {
-    const n = Math.max(1, data.series.length);
-    return data.series.map((s, idx) => {
-      // Deterministic offline schematic coordinates in local grid [15..85] x [20..80]
-      const col = idx % Math.ceil(Math.sqrt(n));
-      const row = Math.floor(idx / Math.ceil(Math.sqrt(n)));
-      const cols = Math.ceil(Math.sqrt(n));
-      const rows = Math.ceil(n / cols);
-      const x = 16 + ((col + 0.5) / cols) * 68;
-      const y = 18 + ((row + 0.5) / rows) * 64;
-      const val = s.latest?.value;
-      const map = mapValue(val, mappings as Mapping[]);
-      const color = map?.color || (isNumber(val) ? thresholdColor(val, thresholds, seriesColor(s, idx, theme)) : seriesColor(s, idx, theme));
-      return { id: s.binding.id || idx, label: s.label, x, y, val, unit: s.unit, color, resource: s.resolved?.resource?.name };
-    });
-  }, [data.series, mappings, thresholds, theme]);
-
-  if (!data.series.length) return <BodyMessage theme={theme} text="No markers bound" hint={mode === 'edit' ? 'Bind site/zone sources for offline schematic map' : null} />;
-
-  return (
-    <div style={{ width: size.width, height: size.height, position: 'relative', overflow: 'hidden', borderRadius: 8, background: theme.surface_alt, border: `1px solid ${theme.border}` }}>
-      <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Offline schematic map">
-        {baseMap === 'offline' && (
-          <g stroke={theme.chart_grid} strokeWidth="0.35" opacity={0.9}>
-            {[20, 40, 60, 80].map((g) => (
-              <React.Fragment key={g}>
-                <line x1={g} y1={0} x2={g} y2={100} />
-                <line x1={0} y1={g} x2={100} y2={g} />
-              </React.Fragment>
-            ))}
-            <path d="M10,22 Q35,12 62,25 T90,20 L92,76 Q64,86 35,74 T12,78 Z" fill={hexAlpha(theme.accent, 0.05)} stroke={theme.border} strokeWidth="0.5" />
-          </g>
-        )}
-        {markers.map((m) => (
-          <g key={m.id}>
-            <circle cx={m.x} cy={m.y} r={Math.max(1.8, markerSize * 0.22)} fill={m.color} stroke={theme.surface} strokeWidth="0.7" />
-            <circle cx={m.x} cy={m.y} r={Math.max(3, markerSize * 0.36)} fill={hexAlpha(m.color, 0.22)} />
-            {(showLabels || markers.length <= 8) && (
-              <text x={m.x} y={m.y - Math.max(2.5, markerSize * 0.26)} textAnchor="middle" fontSize="3.4" fill={theme.text} fontWeight="600">
-                {m.label}: {formatValue(m.val, { decimals, unit: m.unit, showUnit: true })}
-              </text>
-            )}
-          </g>
-        ))}
-      </svg>
-      <div style={{ position: 'absolute', bottom: 4, left: 6, fontSize: 10, color: theme.text_muted }}>Offline coordinate plane · {markers.length} marker(s)</div>
-    </div>
-  );
+export function GeomapWidget(props: WidgetRendererProps) {
+  return <PositionedMarkers {...props} kind="geomap" />;
 }
 
 // ------------------------------------------------------------------------------------------ 27. Interval Gantt
 
-export function GanttWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
-  const showDuration = optBool(o, 'show_duration', true);
-  const mappings = useMemo(() => optMappings(o), [o.mappings]);
-  const fs = fontScale(size, theme);
-
-  const built = useMemo(() => {
-    const categories = data.series.map((s) => s.label);
-    const segments: Array<{ value: [number, number, number, string]; itemStyle: { color: string } }> = [];
-    data.series.forEach((s, laneIdx) => {
-      const pts = s.history?.points || [];
-      if (!pts.length) return;
-      let start = pts[0].t;
-      let curVal = pts[0].v;
-      for (let i = 1; i < pts.length; i++) {
-        const p = pts[i];
-        if (String(p.v) !== String(curVal) || p.t - pts[i - 1].t > 120_000) {
-          const map = mapValue(curVal, mappings as Mapping[]);
-          const col = map?.color || (typeof curVal === 'boolean' ? (curVal ? theme.good : theme.stale) : isNumber(curVal) ? (curVal > 0 ? theme.accent : theme.stale) : seriesColor(s, laneIdx, theme));
-          segments.push({ value: [laneIdx, start, pts[i - 1].t, map?.label || String(curVal ?? '—')], itemStyle: { color: col } });
-          start = p.t;
-          curVal = p.v;
-        }
-      }
-      const lastT = pts[pts.length - 1].t;
-      const map = mapValue(curVal, mappings as Mapping[]);
-      const col = map?.color || (typeof curVal === 'boolean' ? (curVal ? theme.good : theme.stale) : isNumber(curVal) ? (curVal > 0 ? theme.accent : theme.stale) : seriesColor(s, laneIdx, theme));
-      segments.push({ value: [laneIdx, start, Math.max(start + 1000, lastT), map?.label || String(curVal ?? '—')], itemStyle: { color: col } });
-    });
-    return { categories, segments };
-  }, [data.series, mappings, theme]);
-
-  if (!data.series.length) return <BodyMessage theme={theme} text="No activity sources" hint={mode === 'edit' ? 'Bind state or boolean series to derive intervals' : null} />;
-  if (!built.segments.length) return <BodyMessage theme={theme} text="No state intervals in selected window" />;
-
-  const option: ChartOption = {
-    grid: { left: 10, right: 12, top: 14, bottom: 20, containLabel: true },
-    tooltip: {
-      ...tooltipBase(theme, fs),
-      formatter: (p: any) => {
-        const [, s, e, lbl] = p.value as [number, number, number, string];
-        return `<b>${lbl}</b><br/>${timeFull(s)} → ${timeFull(e)}${showDuration ? `<br/>Duration: ${formatDuration(e - s)}` : ''}`;
-      },
-    },
-    xAxis: timeAxis(theme, fs, timeRange, size.width),
-    yAxis: { type: 'category', data: built.categories, ...categoryAxisStyle(theme, fs) },
-    series: [
-      {
-        type: 'custom',
-        renderItem: (_params: any, api: any) => {
-          const catIdx = api.value(0);
-          const startCoord = api.coord([api.value(1), catIdx]);
-          const endCoord = api.coord([api.value(2), catIdx]);
-          const h = api.size([0, 1])[1] * 0.58;
-          return {
-            type: 'rect',
-            shape: { x: startCoord[0], y: startCoord[1] - h / 2, width: Math.max(3, endCoord[0] - startCoord[0]), height: h, r: 3 },
-            style: api.style(),
-          };
-        },
-        encode: { x: [1, 2], y: 0 },
-        data: built.segments,
-      },
-    ],
-  };
-
-  return <EChart option={option} width={size.width} height={size.height} theme={theme} ariaLabel="Interval Gantt chart" />;
+export function GanttWidget(props: WidgetRendererProps) {
+  return <StateTimelineWidget {...props} gantt />;
 }
 
 // ------------------------------------------------------------------------------------------ 28. Deviation chart
 
-export function DeviationChartWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
+export function DeviationChartWidget({ widget, options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
   const devMode = optEnum(o, 'mode', ['absolute', 'percent', 'ratio'] as const, 'absolute');
-  const refConst = optNum(o, 'reference_value', 0);
-  const tol = optInt(o, 'pair_tolerance_ms', 1000, 0, 600000);
+  const constant = o.reference_value === undefined ? 0 : optNumOrNull(o, 'reference_value');
+  const tolerance = optInt(o, 'pair_tolerance_ms', 1000, 0, 600000);
   const yMin = optNumOrNull(o, 'y_min');
   const yMax = optNumOrNull(o, 'y_max');
+  const showRaw = optBool(o, 'show_raw', true);
+  const thresholds = optThresholds(o);
   const fs = fontScale(size, theme);
+  const actual = byRole(data.series, 'actual', 0);
+  const reference = byRole(data.series, 'reference', 1);
+  const expectsReference = data.series.length > 1 || (widget.bindings?.length ?? 0) > 1 || widget.bindings?.some(b => b.role === 'reference');
 
-  const actS = byRole(data.series, 'actual', 0);
-  const refS = byRole(data.series, 'reference', 1);
+  const built = useMemo(() => actual && deviationTrace(actual, reference, {
+    mode: devMode, constant, tolerance, start: timeRange.start, end: timeRange.end,
+  }), [actual, reference, devMode, constant, tolerance, timeRange.start, timeRange.end]);
 
-  const built = useMemo(() => {
-    if (!actS || !isNumericSeries(actS)) return null;
-    const actPts = numericPoints(actS.history?.points);
-    const out: Array<[number, number | null]> = [];
-    if (refS && isNumericSeries(refS)) {
-      const r = pairByTime(actPts, numericPoints(refS.history?.points), tol);
-      for (const pr of r.pairs) {
-        const diff = pr.x - pr.y;
-        const v = devMode === 'percent' ? (Math.abs(pr.y) > 1e-9 ? (diff / Math.abs(pr.y)) * 100 : null) : devMode === 'ratio' ? (Math.abs(pr.y) > 1e-9 ? pr.x / pr.y : null) : diff;
-        out.push([pr.tx, v]);
-      }
-    } else {
-      for (const p of actPts) {
-        if (p.v === null) {
-          out.push([p.t, null]);
-          continue;
-        }
-        const diff = p.v - refConst;
-        const v = devMode === 'percent' ? (Math.abs(refConst) > 1e-9 ? (diff / Math.abs(refConst)) * 100 : null) : devMode === 'ratio' ? (Math.abs(refConst) > 1e-9 ? p.v / refConst : null) : diff;
-        out.push([p.t, v]);
-      }
-    }
-    return out.sort((a, b) => a[0] - b[0]);
-  }, [actS, refS, devMode, refConst, tol]);
-
-  if (!actS) return <BodyMessage theme={theme} text="Actual source required" hint={mode === 'edit' ? 'Bind actual series (and optional reference)' : null} />;
-  if (!built?.length) return <BodyMessage theme={theme} text="No comparable samples in window" />;
+  if (!built) return <BodyMessage theme={theme} text="Actual source required" hint={mode === 'edit' ? 'Bind a measurement and choose a reference source or constant' : null} />;
+  if (!reference && expectsReference) return <BodyMessage theme={theme} text="Reference source missing" hint="Check the reference binding or remove it to use a constant." />;
+  if (built.error !== null) return <BodyMessage theme={theme} text="No comparable readings" hint={built.error} />;
+  if (yMin !== null && yMax !== null && yMin >= yMax) return <BodyMessage theme={theme} text="Set Y min below Y max" />;
 
   const baseline = devMode === 'ratio' ? 1 : 0;
+  const inputUnit = built.unit ? ' ' + built.unit : '';
+  const outputUnit = devMode === 'percent' ? '%' : devMode === 'ratio' ? '' : inputUnit;
+  const fmt = (v: number) => displayNumber(v, { maximumSignificantDigits: 12 });
+  const title = devMode === 'ratio' ? 'Ratio' : 'Deviation';
+  const formula = devMode === 'ratio' ? 'Actual ÷ reference' : devMode === 'percent' ? '100 × (actual − reference) ÷ |reference|' : 'Actual − reference';
+  const notes = [
+    ...built.notes, formula,
+    reference ? 'GOOD pairs · ' + built.valid : 'Constant reference · ' + fmt(constant!) + inputUnit,
+  ];
+  const visible = (v: number) => (yMin === null || v >= yMin) && (yMax === null || v <= yMax);
+  const levels = thresholds.filter(t => visible(t.value));
+  if (levels.length < thresholds.length) notes.unshift('Some thresholds are outside the specified Y range');
+  if (thresholds.length) notes.push(...thresholds.map(t => (t.label || 'Threshold') + ' ' + fmt(t.value) + outputUnit));
+  const guides: ChartOption[] = levels.map(t => ({
+    yAxis: t.value,
+    lineStyle: { color: t.color, type: 'dashed', width: 1.3 },
+    label: {
+      show: size.width >= 240, position: 'insideEndTop', color: t.color, fontSize: 10,
+      formatter: () => (t.label ? t.label + ' ' : '') + fmt(t.value) + outputUnit,
+    },
+  }));
+  if (visible(baseline) && !levels.some(t => t.value === baseline)) {
+    guides.push({ yAxis: baseline, lineStyle: { color: theme.text_muted, type: 'dotted' }, label: { show: false } });
+  }
+  // A markLine alone cannot expand the axis. Include guides in auto bounds
+  // while leaving explicit operator limits in control.
+  const values = built.data.map(point => point[1]).filter(isNumber);
+  const bounds = [...values, ...guides.map(g => g.yAxis as number)];
+  const low = yMin ?? Math.min(...bounds);
+  const high = yMax ?? Math.max(...bounds);
+  if (low > high || !values.some(visible)) return <BodyMessage theme={theme} text="All readings outside the Y range" hint="Check the bounds or switch to automatic Y limits." />;
+
   const option: ChartOption = {
-    grid: { left: 10, right: 12, top: 18, bottom: 20, containLabel: true },
-    tooltip: { trigger: 'axis', ...tooltipBase(theme, fs) },
+    animation: false,
+    grid: { left: 10, right: 12, top: 24, bottom: 16, containLabel: true },
+    tooltip: {
+      trigger: 'axis', ...tooltipBase(theme, fs),
+      formatter: (items: any) => {
+        const i = (Array.isArray(items) ? items[0] : items)?.dataIndex;
+        const pt = built.data[i], detail = built.details[i];
+        if (!pt || !detail || pt[1] === null) return 'No verified comparison';
+        const rows = [esc(timeFull(pt[0])), title + ' <b>' + esc(fmt(pt[1]) + outputUnit) + '</b>'];
+        rows.push(...deviationReadings(detail, showRaw, value => fmt(value) + inputUnit, timeFull).map(esc));
+        return rows.join('<br/>');
+      },
+    },
     xAxis: timeAxis(theme, fs, timeRange, size.width),
-    yAxis: { type: 'value', min: yMin ?? undefined, max: yMax ?? undefined, scale: true, ...valueAxisStyle(theme, fs) },
-    series: [
-      {
-        name: devMode === 'percent' ? 'Deviation (%)' : devMode === 'ratio' ? 'Ratio' : 'Deviation',
-        type: 'line',
-        showSymbol: false,
-        lineStyle: { color: theme.accent, width: 1.8 },
-        areaStyle: { color: hexAlpha(theme.accent, 0.14), origin: 'start' },
-        data: built,
-        markLine: { silent: true, symbol: 'none', data: [{ yAxis: baseline, lineStyle: { color: theme.text_muted, type: 'dashed' } }] },
+    yAxis: {
+      type: 'value', scale: true, ...valueAxisStyle(theme, fs),
+      min: yMin ?? (low < high ? low : undefined), max: yMax ?? (low < high ? high : undefined),
+      axisLabel: { color: theme.text_muted, fontSize: 10, formatter: (v: number) => fmt(v) + (devMode === 'percent' ? '%' : '') },
+    },
+    series: [{
+      name: title + (outputUnit ? ' (' + outputUnit.trim() + ')' : ''), type: 'line',
+      connectNulls: false, data: built.data, color: theme.accent,
+      // A lone valid pair between two gaps must remain visible.
+      showSymbol: true, symbol: 'circle', symbolSize: (_v: unknown, params: any) => {
+        const i = params.dataIndex;
+        return !built.details[i - 1] && !built.details[i + 1] ? 6 : 3;
       },
-    ],
-  };
-
-  return <EChart option={option} width={size.width} height={size.height} theme={theme} ariaLabel="Deviation chart" />;
-}
-
-// ------------------------------------------------------------------------------------------ 29. Operating envelope
-
-interface EnvRegion {
-  label?: string;
-  color?: string;
-  x1?: number;
-  x2?: number;
-  y1?: number;
-  y2?: number;
-}
-
-export function OperatingEnvelopeWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
-  const showPoints = optBool(o, 'show_points', true);
-  const showTraj = optBool(o, 'show_trajectory', false);
-  const xScale = optEnum(o, 'x_scale', ['linear', 'log'] as const, 'linear');
-  const yScale = optEnum(o, 'y_scale', ['linear', 'log'] as const, 'linear');
-  const tol = optInt(o, 'pair_tolerance_ms', 1000, 0, 600000);
-  const refOpacity = optNum(o, 'reference_opacity', 0.15, 0, 0.5);
-  const fs = fontScale(size, theme);
-
-  const sx = byRole(data.series, 'x', 0);
-  const sy = byRole(data.series, 'y', 1);
-
-  const built = useMemo(() => {
-    if (!sx || !sy || !isNumericSeries(sx) || !isNumericSeries(sy)) return null;
-    const r = pairByTime(numericPoints(sx.history?.points), numericPoints(sy.history?.points), tol);
-    const pts = r.pairs.filter((pr) => (xScale === 'log' ? pr.x > 0 : true) && (yScale === 'log' ? pr.y > 0 : true));
-    const xs = pts.map((p) => p.x);
-    const ys = pts.map((p) => p.y);
-    const minX = xs.length ? Math.min(...xs) : 0;
-    const maxX = xs.length ? Math.max(...xs) : 100;
-    const minY = ys.length ? Math.min(...ys) : 0;
-    const maxY = ys.length ? Math.max(...ys) : 100;
-    const customRegions = Array.isArray(o.regions) && o.regions.length ? (o.regions as EnvRegion[]) : [];
-    const safeBox: EnvRegion = customRegions[0] || {
-      label: 'Nominal Envelope (IQR)',
-      color: theme.good,
-      x1: minX + (maxX - minX) * 0.15,
-      x2: maxX - (maxX - minX) * 0.15,
-      y1: minY + (maxY - minY) * 0.15,
-      y2: maxY - (maxY - minY) * 0.15,
-    };
-    return { pts, safeBox, customRegions: customRegions.length ? customRegions : [safeBox] };
-  }, [sx, sy, tol, xScale, yScale, o.regions, theme.good]);
-
-  if (!sx || !sy) return <BodyMessage theme={theme} text="X and Y sources required" hint={mode === 'edit' ? 'Bind X and Y numeric roles' : null} />;
-  if (!built?.pts.length) return <BodyMessage theme={theme} text="No paired XY points in window" />;
-
-  const r0 = built.customRegions[0];
-  const inBox = built.pts.filter(
-    (p) =>
-      (r0.x1 === undefined || p.x >= r0.x1) &&
-      (r0.x2 === undefined || p.x <= r0.x2) &&
-      (r0.y1 === undefined || p.y >= r0.y1) &&
-      (r0.y2 === undefined || p.y <= r0.y2),
-  ).length;
-
-  const option: ChartOption = {
-    grid: { left: 10, right: 16, top: 20, bottom: 22, containLabel: true },
-    tooltip: { trigger: 'item', ...tooltipBase(theme, fs) },
-    xAxis: { type: xScale === 'log' ? 'log' : 'value', scale: true, name: sx.label, nameLocation: 'middle', nameGap: 20, ...valueAxisStyle(theme, fs) },
-    yAxis: { type: yScale === 'log' ? 'log' : 'value', scale: true, name: sy.label, ...valueAxisStyle(theme, fs) },
-    series: [
-      {
-        type: showTraj ? 'line' : 'scatter',
-        showSymbol: showPoints,
-        symbolSize: 6,
-        data: built.pts.map((p) => {
-          const inside =
-            (r0.x1 === undefined || p.x >= r0.x1) &&
-            (r0.x2 === undefined || p.x <= r0.x2) &&
-            (r0.y1 === undefined || p.y >= r0.y1) &&
-            (r0.y2 === undefined || p.y <= r0.y2);
-          return { value: [p.x, p.y], itemStyle: { color: inside ? theme.good : theme.warning } };
-        }),
-        markArea: {
-          silent: true,
-          data: built.customRegions
-            .filter((rg) => rg.x1 !== undefined && rg.x2 !== undefined && rg.y1 !== undefined && rg.y2 !== undefined)
-            .map((rg) => [
-              { coord: [rg.x1, rg.y1], name: rg.label || 'Safe Zone', itemStyle: { color: hexAlpha(rg.color || theme.good, refOpacity), borderColor: rg.color || theme.good, borderWidth: 1, borderType: 'dashed' } },
-              { coord: [rg.x2, rg.y2] },
-            ]),
-        },
-      },
-    ],
+      lineStyle: { width: 1.8 },
+      markLine: { silent: true, symbol: 'none', animation: false, precision: -1, data: guides },
+    }],
   };
 
   return (
     <div style={{ width: size.width, height: size.height, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme} ariaLabel="Operating envelope chart" />
-      <Footnote theme={theme} items={[`${inBox}/${built.pts.length} points inside envelope (${Math.round((inBox / built.pts.length) * 100)}%)`]} height={FOOTNOTE_H} />
+      <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme} ariaLabel="Deviation chart" />
+      <Footnote theme={theme} items={notes} height={FOOTNOTE_H} />
     </div>
   );
+}
+
+// ------------------------------------------------------------------------------------------ 29. Operating envelope
+
+export function OperatingEnvelopeWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
+  const showPoints = optBool(o, 'show_points', true);
+  const trajectory = optBool(o, 'show_trajectory', false);
+  const xScale = optEnum(o, 'x_scale', ['linear', 'log'] as const, 'linear');
+  const yScale = optEnum(o, 'y_scale', ['linear', 'log'] as const, 'linear');
+  const kind = optEnum(o, 'region_kind', ['rectangle', 'polygon'] as const, 'rectangle');
+  const inclusive = optEnum(o, 'boundary_policy', ['inclusive', 'exclusive'] as const, 'inclusive') === 'inclusive';
+  const tolerance = optInt(o, 'pair_tolerance_ms', 1000, 0, 600000);
+  const opacity = optNum(o, 'reference_opacity', 0.15, 0, 0.5);
+  const fs = fontScale(size, theme);
+  const sx = byRole(data.series, 'x', 0), sy = byRole(data.series, 'y', 1);
+  const built = useMemo(() => envelope(sx?.history || null, sy?.history || null, {
+    regions: o.regions, kind, inclusive, tolerance, logX: xScale === 'log', logY: yScale === 'log',
+  }), [sx?.history, sy?.history, o.regions, kind, inclusive, tolerance, xScale, yScale]);
+
+  if (!sx || !sy || !isNumericSeries(sx) || !isNumericSeries(sy)) {
+    return <BodyMessage theme={theme} text="X and Y numeric sources required" hint={mode === 'edit' ? 'Bind both axis roles.' : null} />;
+  }
+  if (sx.error || sy.error) return <BodyMessage theme={theme} tone="warning" text="Resolve both data sources before comparing." />;
+  if (!built.points) return <BodyMessage theme={theme} tone="warning" text={built.error} />;
+  if (!showPoints && (!trajectory || built.points.length - built.breaks.size < 2)) {
+    return <BodyMessage theme={theme} text="Enable Show points to see individual samples." />;
+  }
+
+  const { points, regions, inside, omitted, breaks } = built;
+  const notes = [
+    inside === null ? 'No regions configured · points only' :
+      inside + '/' + points.length + ' inside any region · boundaries ' + (inclusive ? 'included' : 'excluded'),
+    inside === null ? 'Set regions under Thresholds.' : regions.map(r => r.label).join(', '),
+    'GOOD raw pairs · tolerance ' + tolerance + ' ms',
+    omitted ? omitted + ' source samples omitted (quality, scale or unmatched)' : '',
+    trajectory && breaks.size ? breaks.size + ' trajectory breaks' : '',
+  ];
+  const option: ChartOption = {
+    grid: { left: 10, right: 16, top: 28, bottom: 32, containLabel: true },
+    tooltip: { trigger: 'item', ...tooltipBase(theme, fs) },
+    xAxis: { type: xScale === 'log' ? 'log' : 'value', scale: true, name: sx.label, nameLocation: 'middle', nameGap: 24, ...valueAxisStyle(theme, fs) },
+    yAxis: { type: yScale === 'log' ? 'log' : 'value', scale: true, name: sy.label, ...valueAxisStyle(theme, fs) },
+    series: [
+      ...regions.map(region => ({
+        name: region.label, type: 'custom', silent: true, clip: true, z: 1,
+        // Give ECharts the complete data extent, including regions outside the observed samples.
+        data: region.vertices, encode: { x: 0, y: 1 },
+        renderItem: (params: { dataIndex: number }, api: { coord: (v: [number, number]) => number[] }) => {
+          if (params.dataIndex !== 0) return;
+          const color = region.color || theme.accent;
+          return { type: 'polygon', shape: { points: region.vertices.map(vertex => api.coord(vertex)) },
+            style: { fill: hexAlpha(color, opacity), stroke: color, lineWidth: 1.5 } };
+        },
+      })),
+      ...(trajectory ? [{
+        type: 'line', showSymbol: false, silent: true, connectNulls: false, z: 2,
+        lineStyle: { width: 1.5, color: theme.accent },
+        data: points.flatMap((p, i) => breaks.has(i) ? [[null, null], [p.x, p.y]] : [[p.x, p.y]]),
+      }] : []),
+      ...(showPoints ? [{
+        type: 'scatter', symbolSize: 6, z: 3,
+        data: points.map(p => ({ value: [p.x, p.y], name: p.inside === null ? 'XY sample' : p.inside ? 'Inside' : 'Outside',
+          itemStyle: { color: p.inside === false ? theme.warning : theme.accent } })),
+      }] : []),
+    ],
+  };
+
+  return <div style={{ width: size.width, height: size.height, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme}
+      ariaLabel={'Operating envelope · ' + notes[0]} />
+    <Footnote theme={theme} items={notes} height={FOOTNOTE_H} />
+  </div>;
 }
 
 // ------------------------------------------------------------------------------------------ 30. SPC control chart
 
 export function SpcWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
   const limitMode = optEnum(o, 'limit_mode', ['supplied', 'baseline_compute'] as const, 'supplied');
-  const subgroupSize = optInt(o, 'subgroup_size', 5, 2, 25);
+  const showMR = optBool(o, 'show_mr', true);
+  const chartType = o.chart_type ?? 'individuals_mr';
   const clOpt = optNumOrNull(o, 'center_line');
   const uclOpt = optNumOrNull(o, 'ucl');
   const lclOpt = optNumOrNull(o, 'lcl');
@@ -463,36 +375,53 @@ export function SpcWidget({ options: o, data, theme, size, timeRange, mode }: Wi
   const fs = fontScale(size, theme);
   const s = data.series[0];
 
-  const spc = useMemo(() => {
-    if (!s || !isNumericSeries(s)) return null;
-    return computeSPC(numericPoints(s.history?.points), { usl: uslOpt, lsl: lslOpt, subgroupSize, checkRules: true });
-  }, [s, uslOpt, lslOpt, subgroupSize]);
+  const { spc, issue } = useMemo(() => {
+    const issue = spcHistoryIssue(s?.history);
+    const points = s?.history?.points;
+    if (issue || !points || points.length < 5) return { spc: null, issue: issue ?? 'Need at least 5 consecutive GOOD samples.' };
+    if (limitMode === 'supplied' && uclOpt === null && lclOpt === null) {
+      return { spc: null, issue: 'Enter UCL or LCL, or choose Baseline compute for an exploratory chart.' };
+    }
+    const controlLimits = limitMode === 'supplied' ? { cl: clOpt, ucl: uclOpt, lcl: lclOpt } : undefined;
+    const spc = computeSPC(numericPoints(points), { usl: uslOpt, lsl: lslOpt, controlLimits });
+    return { spc, issue: spc ? null : 'Check the limits. LCL must be below CL and UCL, and LSL below USL.' };
+  }, [s, uslOpt, lslOpt, clOpt, uclOpt, lclOpt, limitMode]);
 
   if (!s) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind one numeric quality characteristic' : null} />;
+  if (chartType !== 'individuals_mr') return <BodyMessage theme={theme} tone="warning" text="Only Individuals / MR is supported. Subgroup and attribute charts are unavailable." />;
   if (!isNumericSeries(s)) return <BodyMessage theme={theme} tone="warning" text="Source must be numeric" />;
-  if (!spc) return <BodyMessage theme={theme} text="Need at least 5 numeric points for SPC control limits" />;
+  if (!spc) return <BodyMessage theme={theme} tone="warning" text={issue || 'SPC unavailable'} />;
 
-  const cl = limitMode === 'supplied' && clOpt !== null ? clOpt : spc.mean;
-  const ucl = limitMode === 'supplied' && uclOpt !== null ? uclOpt : spc.ucl;
-  const lcl = limitMode === 'supplied' && lclOpt !== null ? lclOpt : spc.lcl;
-
+  const { cl, ucl, lcl } = spc;
   const violSet = new Set(spc.violations.map((v) => v.index));
   const markLines = [
-    { yAxis: cl, lineStyle: { color: theme.good, type: 'solid', width: 1.4 }, label: { formatter: `CL ${formatValue(cl, { decimals })}`, color: theme.good } },
-    { yAxis: ucl, lineStyle: { color: theme.bad, type: 'dashed', width: 1.3 }, label: { formatter: `UCL ${formatValue(ucl, { decimals })}`, color: theme.bad } },
-    { yAxis: lcl, lineStyle: { color: theme.bad, type: 'dashed', width: 1.3 }, label: { formatter: `LCL ${formatValue(lcl, { decimals })}`, color: theme.bad } },
-  ];
-
+    { name: 'CL', yAxis: cl, color: theme.good },
+    { name: 'UCL', yAxis: ucl, color: theme.bad },
+    { name: 'LCL', yAxis: lcl, color: theme.bad },
+  ].filter((line) => line.yAxis !== null).map(({ name, yAxis, color }) => ({
+    yAxis, lineStyle: { color, type: name === 'CL' ? 'solid' : 'dashed', width: 1.3 },
+    label: { position: 'insideEndTop', formatter: name + ' ' + formatValue(yAxis, { decimals }), color },
+  }));
+  const levels = [cl, ucl, lcl].filter((v): v is number => v !== null);
+  const drawMR = showMR && size.height - FOOTNOTE_H >= 180;
+  const x = timeAxis(theme, fs, timeRange, size.width);
+  const style = valueAxisStyle(theme, fs);
   const option: ChartOption = {
-    grid: { left: 10, right: 16, top: 20, bottom: 20, containLabel: true },
+    grid: [
+      { left: 10, right: 16, top: 20, bottom: drawMR ? '42%' : 20, containLabel: true },
+      ...(drawMR ? [{ left: 10, right: 16, top: '68%', bottom: 8, containLabel: true }] : []),
+    ],
     tooltip: { trigger: 'axis', ...tooltipBase(theme, fs) },
-    xAxis: timeAxis(theme, fs, timeRange, size.width),
-    yAxis: { type: 'value', scale: true, ...valueAxisStyle(theme, fs) },
+    xAxis: drawMR ? [{ ...x, show: false }, { ...x, gridIndex: 1 }] : [x],
+    yAxis: [
+      { type: 'value', scale: true, ...style,
+        min: ({ min }: { min: number }) => Math.min(min, ...levels),
+        max: ({ max }: { max: number }) => Math.max(max, ...levels) },
+      ...(drawMR ? [{ type: 'value', name: 'MR', gridIndex: 1, min: 0, ...style }] : []),
+    ],
     series: [
       {
-        name: s.label,
-        type: 'line',
-        showSymbol: true,
+        name: s.label, type: 'line', showSymbol: true,
         symbolSize: (_v: unknown, params: any) => (violSet.has(params.dataIndex) ? 8 : 4),
         lineStyle: { color: theme.accent, width: 1.7 },
         data: spc.points.map((pt, idx) => ({
@@ -501,14 +430,19 @@ export function SpcWidget({ options: o, data, theme, size, timeRange, mode }: Wi
         })),
         markLine: { silent: true, symbol: 'none', data: markLines },
       },
+      ...(drawMR ? [{
+        name: 'Moving range', type: 'line', xAxisIndex: 1, yAxisIndex: 1,
+        data: spc.movingRanges, showSymbol: false, lineStyle: { color: theme.accent, width: 1.4 },
+        markLine: { silent: true, symbol: 'none', data: [{ yAxis: spc.mrBar, label: { position: 'insideEndTop', formatter: 'MR̄ ' + formatValue(spc.mrBar, { decimals }) } }] },
+      }] : []),
     ],
   };
 
   const notes = [
-    `WE Violations: ${spc.violations.length}`,
-    `CL ${formatValue(cl, { decimals })}`,
-    `±3σ [${formatValue(lcl, { decimals })}, ${formatValue(ucl, { decimals })}]`,
-    ...(spc.cpk !== null ? [`Cpk ${spc.cpk.toFixed(2)}`] : []),
+    limitMode === 'supplied' ? 'Supplied limits' : 'Window estimate',
+    spc.useZones ? `WE flags: ${spc.violations.length}` : `Outside limits: ${spc.violations.length}`,
+    ...(showMR && !drawMR ? [`MR̄ ${formatValue(spc.mrBar, { decimals })} · Expand for chart`] : []),
+    ...(spc.cpk !== null ? [`Est. Cpk ${formatNumber(spc.cpk, 2)} (n=${spc.points.length})`] : []),
   ];
 
   return (
@@ -530,33 +464,50 @@ export function FrequencySpectrumWidget({ options: o, data, theme, size, mode }:
   const fs = fontScale(size, theme);
   const s = data.series[0];
 
-  const fft = useMemo(() => {
-    if (!s || !isNumericSeries(s)) return null;
-    return computeFFT(numericPoints(s.history?.points), { size: fftSize, window: win, logScale: axisScale === 'log' });
-  }, [s, fftSize, win, axisScale]);
+  const inputKind = optEnum(o, 'input_kind', ['spectrum', 'waveform'] as const, 'spectrum');
+  const view = optEnum(o, 'view', ['spectrum', 'spectrogram'] as const, 'spectrum');
+  const sampleRateHz = optNumOrNull(o, 'sample_rate_hz');
+  const minHz = optNumOrNull(o, 'frequency_min');
+  const maxHz = optNumOrNull(o, 'frequency_max');
+  const fft = useMemo(() => spectrumForHistory(s?.history, {
+    inputKind, view, size: fftSize, window: win, logScale: axisScale === 'log', sampleRateHz, minHz, maxHz,
+  }), [s?.history, inputKind, view, fftSize, win, axisScale, sampleRateHz, minHz, maxHz]);
 
   if (!s) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind uniform high-rate numeric series' : null} />;
   if (!isNumericSeries(s)) return <BodyMessage theme={theme} tone="warning" text="Source must be numeric" />;
-  if (!fft || !fft.uniform || !fft.bins.length) {
+  if (data.series.length > 1) return <BodyMessage theme={theme} tone="warning" text="Bind one waveform per spectrum for a single sample rate." />;
+  if (!fft.uniform || !fft.bins.length) {
     return <BodyMessage theme={theme} tone="warning" text={fft?.reason || 'Uniform cadence history required for FFT'} />;
   }
 
   const div = freqUnit === 'khz' ? 1000 : 1;
+  const label = (hz: number) => String(Number((hz / div).toPrecision(7)));
+  const unit = freqUnit === 'khz' ? 'kHz' : 'Hz';
+  const peak = fft.dominantPeaks[0];
+  const peakIndex = peak ? fft.bins.indexOf(peak) : -1;
+  const peakAlign = peakIndex < fft.bins.length / 4 ? 'left' : peakIndex >= fft.bins.length * 0.75 ? 'right' : 'center';
+  const amplitudeStyle = valueAxisStyle(theme, fs);
   const option: ChartOption = {
-    grid: { left: 10, right: 12, top: 18, bottom: 22, containLabel: true },
+    // Reserve space for both axis names and for a marker on a peak at max Y.
+    grid: { left: 10, right: 44, top: 44, bottom: 12, containLabel: true },
     tooltip: { trigger: 'axis', ...tooltipBase(theme, fs) },
-    xAxis: { type: 'category', data: fft.bins.map((b) => (b.freqHz / div).toFixed(2)), name: freqUnit.toUpperCase(), ...categoryAxisStyle(theme, fs) },
-    yAxis: { type: 'value', name: axisScale === 'log' ? 'dB' : 'Amp', ...valueAxisStyle(theme, fs) },
+    xAxis: { type: 'category', data: fft.bins.map((b) => label(b.freqHz)), name: unit, nameGap: 8, ...categoryAxisStyle(theme, fs) },
+    yAxis: { type: 'value', name: axisScale === 'log' ? 'dB' : 'Amplitude', nameGap: 26, ...amplitudeStyle,
+      nameTextStyle: { ...amplitudeStyle.nameTextStyle, align: 'left' } },
     series: [
       {
         type: 'bar',
-        data: fft.bins.map((b) => Number(b.magnitude.toFixed(4))),
+        data: fft.bins.map((b) => b.magnitude),
         itemStyle: { color: theme.accent, borderRadius: [2, 2, 0, 0] },
         markPoint: showPeaks && fft.dominantPeaks.length
           ? {
-              data: fft.dominantPeaks.map((pk) => ({
-                name: 'Peak',
-                coord: [(pk.freqHz / div).toFixed(2), Number(pk.magnitude.toFixed(4))],
+              symbol: 'circle',
+              symbolSize: 8,
+              data: fft.dominantPeaks.map((pk, index) => ({
+                name: `Peak ${label(pk.freqHz)} ${unit}`,
+                coord: [label(pk.freqHz), pk.magnitude],
+                label: { show: index === 0, position: 'top', align: peakAlign, distance: 3, fontSize: 11,
+                  color: theme.text, formatter: label(pk.freqHz) },
                 itemStyle: { color: theme.warning },
               })),
             }
@@ -568,7 +519,12 @@ export function FrequencySpectrumWidget({ options: o, data, theme, size, mode }:
   return (
     <div style={{ width: size.width, height: size.height, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <EChart option={option} width={size.width} height={Math.max(40, size.height - FOOTNOTE_H)} theme={theme} ariaLabel="Frequency spectrum" />
-      <Footnote theme={theme} items={[`Fs ≈ ${fft.sampleRateHz.toFixed(2)} Hz`, `Nyquist ${fft.nyquistHz.toFixed(2)} Hz`, `${win} window`]} height={FOOTNOTE_H} />
+      <Footnote theme={theme} items={[
+        ...(showPeaks ? fft.dominantPeaks.map((p) => `Peak ${label(p.freqHz)} ${unit}`) : []),
+        ...(axisScale === 'log' ? ['dB relative to 1 unit, minimum −120 dB'] : []),
+        `N ${fft.size}${fft.size === fftSize ? '' : ` of ${fftSize} requested`}`,
+        `Fs ≈ ${formatNumber(fft.sampleRateHz, 2)} Hz`, `Nyquist ${formatNumber(fft.nyquistHz, 2)} Hz`, `${win} window`,
+      ]} height={FOOTNOTE_H} />
     </div>
   );
 }
@@ -588,20 +544,23 @@ export function CapabilityDistributionWidget({ options: o, data, theme, size, mo
 
   const built = useMemo(() => {
     if (!s || !isNumericSeries(s)) return null;
+    if (spcHistoryIssue(s.history)) return null;
     const pts = numericPoints(s.history?.points);
     const vals = pts.map((p) => p.v).filter((v): v is number => v !== null);
     if (vals.length < minSamples) return { tooFew: true as const, count: vals.length };
     const bins = binHistogram(vals, binCount);
     const spc = computeSPC(pts, { usl: uslOpt, lsl: lslOpt, checkRules: false });
     const mean = spc?.mean ?? vals.reduce((a, b) => a + b, 0) / vals.length;
-    const sigma = spc?.sigma || Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length) || 1;
-    const normCurve = bins.map((b) => Number(normalPDF(b.center, mean, sigma).toFixed(5)));
+    const sigma = spc?.sigma ?? Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length);
+    const normCurve = sigma > 0 ? bins.map((b) => Number(normalPDF(b.center, mean, sigma).toFixed(5))) : [];
     return { tooFew: false as const, bins, normCurve, spc, mean, sigma, count: vals.length };
   }, [s, binCount, minSamples, uslOpt, lslOpt]);
 
   if (!s) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind numeric quality characteristic' : null} />;
   if (!isNumericSeries(s)) return <BodyMessage theme={theme} tone="warning" text="Source must be numeric" />;
-  if (!built || built.tooFew) return <BodyMessage theme={theme} text={`Need at least ${minSamples} samples (have ${built?.count ?? 0})`} />;
+  if (!built) return <BodyMessage theme={theme} tone="warning" text={spcHistoryIssue(s.history) || 'Capability analysis unavailable'} />;
+  if (built.tooFew) return <BodyMessage theme={theme} text={`Need at least ${minSamples} samples (have ${built.count})`} />;
+  if (lslOpt !== null && uslOpt !== null && lslOpt >= uslOpt) return <BodyMessage theme={theme} tone="warning" text="LSL must be below USL." />;
 
   const markLines: Array<Record<string, unknown>> = [];
   if (lslOpt !== null) markLines.push({ xAxis: built.bins.findIndex((b) => b.x1 >= lslOpt), lineStyle: { color: theme.bad, type: 'dashed' }, label: { formatter: `LSL ${formatValue(lslOpt, { decimals })}` } });
@@ -634,8 +593,8 @@ export function CapabilityDistributionWidget({ options: o, data, theme, size, mo
     `n=${built.count}`,
     `μ=${formatValue(built.mean, { decimals })}`,
     `σ=${formatValue(built.sigma, { decimals })}`,
-    ...(showIndices && built.spc?.cp !== null && built.spc?.cp !== undefined ? [`Cp=${built.spc.cp.toFixed(2)}`] : []),
-    ...(showIndices && built.spc?.cpk !== null && built.spc?.cpk !== undefined ? [`Cpk=${built.spc.cpk.toFixed(2)}`] : []),
+    ...(showIndices && built.spc?.cp !== null && built.spc?.cp !== undefined ? [`Est. Cp=${formatNumber(built.spc.cp, 2)}`] : []),
+    ...(showIndices && built.spc?.cpk !== null && built.spc?.cpk !== undefined ? [`Est. Cpk=${formatNumber(built.spc.cpk, 2)}`] : []),
   ];
 
   return (

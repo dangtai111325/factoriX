@@ -266,7 +266,7 @@
       "apps/center/tests/integration/dashboards/test_dashboards_api.py",
       "apps/web/tests/dashboardExtra.test.ts"
     ],
-    "summary": "The server owns strict Pydantic document models with legacy upgrade and structural validation, and serves the widget registry/option specs so the client does not hard-code limits. The web app keeps a TypeScript mirror of the document model (document.ts), of property binding rules (properties.ts) and of canvas connector geometry (connectionGeometry.ts). Schema v2 adds the coordinate canvas, the dashboard-scoped custom_symbols PNG library (SVG is validated and rasterized client-side; only PNG data URLs are stored, max 24 definitions, 512 px, 400k chars), the reserved bbox_00..bbox_15 connector anchors, presence-sensitive display_binding_ids (absent = legacy default readout, [] = none, max 3) and the live_data action restricted to symbols and custom image symbols. Documents using these fields may be rejected by an older strict backend at write/validation time, so a partial single-runtime rollback is unsupported. Gap: the only web test that exercises the mirror, apps/web/tests/dashboardExtra.test.ts, is run by no npm script and no CI job, so cross-language drift is undetected until runtime."
+    "summary": "The server owns strict Pydantic document models with legacy upgrade and structural validation, and serves the widget registry/option specs so the client does not hard-code limits. The web app keeps a TypeScript mirror of the document model (document.ts), of property binding rules (properties.ts) and of canvas connector geometry (connectionGeometry.ts). Schema v2 adds the coordinate canvas, the dashboard-scoped custom_symbols PNG library (SVG is validated and rasterized client-side; only PNG data URLs are stored, max 24 definitions, 512 px, 400k chars), the reserved bbox_00..bbox_15 connector anchors, presence-sensitive display_binding_ids (absent = legacy default readout, [] = none, max 3) and the live_data action restricted to symbols and custom image symbols. Documents using these fields may be rejected by an older strict backend at write/validation time, so a partial single-runtime rollback is unsupported. npm test uses scripts/run-tests.mjs to discover dashboardExtra.test.ts and other dashboard tests. CI web-build invokes that command. A run log for the candidate is still needed to claim success."
   },
   {
     "id": "storage-dsl-tdengine",
@@ -383,12 +383,15 @@
       "installation-lifecycle"
     ],
     "paths": [
-      "apps/center/migrations/versions/0024_catalog_revision_allocator.py",
+      "apps/center/migrations/versions/0040_output_policy.py",
       "apps/center/src/factorix/application/installation/service.py",
-      "infrastructure/distribution/clean-state-allowlist.json"
+      "infrastructure/distribution/clean-state-allowlist.json",
+      "tools/release/validation.py"
     ],
-    "tests": [],
-    "summary": "Producer: the migration chain (head `0024_catalog_revision_allocator`) and `installation/setup_installation`, which creates the first profile and administrator. Consumer: a first-run verifier, which does not exist as code yet: the document is packaged as `deployment/clean-state-allowlist.json` and read by nothing. It states the pre-first-run exact counts, the post-first-run-before-login counts and the only tables allowed to be non-empty, requires `resource_types.is_system IS TRUE`, and demands zero TDengine samples and snapshots, zero RabbitMQ backlog and zero pending spool rows. Gap: the contract is declared, packaged and unenforced; drift between the seeding code and this file is undetected."
+    "tests": [
+      "tests/distribution/test_distribution_contracts.py"
+    ],
+    "summary": "The packaged allowlist tracks migration 0040_output_policy. The release acceptance runner in tools/release/validation.py loads the packaged JSON to check PostgreSQL counts and required predicates before first run and after setup. See tests/distribution/test_distribution_contracts.py for baseline parity. Check release evidence separately for actual acceptance."
   },
   {
     "id": "structured-connector-jobs",

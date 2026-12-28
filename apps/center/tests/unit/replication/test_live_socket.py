@@ -1,4 +1,6 @@
+import json
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -11,6 +13,37 @@ from factorix_core.contracts.replication_live import (
     SnapshotBegin, SnapshotChunk, SnapshotEnd, SnapshotManifest, SnapshotScope,
     decode_live_message, encode_live_message, snapshot_chunk_hash, snapshot_content_hash,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("caps", "extra", "reason"), [
+    (("live-v1", "future-v2"), {}, None),
+    (("future-v2",), {}, "LIVE_HELLO_REQUIRED"),
+    (("live-v1",), {"future_optional": True}, "UNKNOWN_FIELD"),
+    (("live-v1",), {"version": 2}, "UNSUPPORTED_PROTOCOL_VERSION"),
+])
+async def test_hello_negotiates_only_implemented_tokens_and_refuses_unknown_structure(caps, extra, reason):
+    hello = json.loads(encode_live_message(Hello(3, 1, caps)))
+    socket, apply = AsyncMock(), AsyncMock()
+    socket.receive.side_effect = [
+        {"type": "websocket.receive", "bytes": json.dumps({**hello, **extra}).encode()},
+        {"type": "websocket.disconnect", "code": 1000},
+    ]
+    if reason:
+        await _run_frames(socket, {}, apply)
+        apply.assert_not_awaited()
+        socket.close.assert_awaited_once_with(code=1008)
+    else:
+        with pytest.raises(WebSocketDisconnect):
+            await _run_frames(socket, {}, apply)
+        apply.assert_awaited_once()
+        assert apply.await_args.kwargs["check_only"]
+    socket.send_bytes.assert_awaited_once()
+    reply = decode_live_message(socket.send_bytes.await_args.args[0])
+    if reason:
+        assert isinstance(reply, ResyncRequired) and reply.reason == reason
+    else:
+        assert isinstance(reply, Accept) and reply.capabilities == ("live-v1",)
 
 
 @pytest.mark.asyncio

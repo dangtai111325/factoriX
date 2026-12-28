@@ -1,4 +1,5 @@
 import { nodeAt } from './json';
+import { STRICT_MIN_ORIGINS, STRICT_MAX_ORIGINS } from './types';
 import type { JNode } from '../06_AddDataWizard/jsonTree';
 
 const reasons: Record<string, string> = {
@@ -16,7 +17,7 @@ const reasons: Record<string, string> = {
   INVALID_DENOMINATOR: 'The combined flow rate must be positive',
 };
 
-export function strictHealth(body: JNode | null, now: number) {
+export function strictHealth(body: JNode | null, now: number, expectedOrigins?: number) {
   const read = (key: string) => {
     const node = nodeAt(body, [key]);
     return node?.kind === 'string' ? node.value : '';
@@ -24,7 +25,11 @@ export function strictHealth(body: JNode | null, now: number) {
   const evaluated = Date.parse(read('evaluated_at'));
   if (!Number.isFinite(evaluated)) return { valid: false, text: 'Waiting for evaluation' };
   if (now - evaluated > 5000) return { valid: false, text: 'Last evaluation is stale' };
-  const valid = read('status') === 'VALID' && read('coverage') === '2/2';
+  const parts = /^([1-9]\d*)\/([1-9]\d*)$/.exec(read('coverage'));
+  const required = parts ? Number(parts[2]) : 0;
+  const complete = required >= STRICT_MIN_ORIGINS && required <= STRICT_MAX_ORIGINS &&
+    (expectedOrigins == null || required === expectedOrigins) && Number(parts?.[1]) === required;
+  const valid = read('status') === 'VALID' && complete;
   const reason = read('reason');
   const summary = valid ? 'Valid' : reasons[reason] || reason || 'Incomplete';
   return { valid, text: [summary, read('coverage')].filter(Boolean).join(' · ') };

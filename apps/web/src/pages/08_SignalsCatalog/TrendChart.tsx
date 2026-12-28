@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { queryHistorianSeries } from '../../lib/storagePhysicalApi';
+import { extendStateHistory, stateTimeline, type StateCache, type StateTimeline } from './stateTrend';
 import { serverNowMs } from '../../lib/serverClock';
 import type { SignalItem } from '../../types';
 import { HistorianTrendChart } from '../historian/HistorianTrendChart';
 import {
-  findGaps, formatDateTime, formatValue, indexResponse, isLatestOnlySeries,
-  normalizeSeries, SERIES_COLORS, statusText, type Series,
+  findGaps, formatClock, formatDateTime, formatDuration, formatValue, indexResponse, isLatestOnlySeries,
+  normalizeSeries, SERIES_COLORS, statusText,
 } from '../historian/historianModel';
 
 const WINDOWS = { '15m': 15 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000 };
@@ -19,7 +20,7 @@ interface TrendChartProps {
 }
 
 type Range = { startMs: number; endMs: number };
-type Result = Range & { series: Series[] };
+type Result = Range & { series: StateTimeline[] };
 
 function describe(signal: SignalItem) {
   return [signal.originLabel, signal.resourcePath, signal.displayName || signal.key || signal.name].filter(Boolean).join(' · ');
@@ -37,6 +38,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
+    const cache = new Map<string, StateCache>();
     setPicked('');
     setResult(null);
     setError(false);
@@ -51,12 +53,26 @@ export const TrendChart: React.FC<TrendChartProps> = ({
         }, controller.signal);
         if (controller.signal.aborted) return;
         const index = indexResponse(response);
-        const series = selectedSignals.flatMap((signal, i) => {
+        const series: StateTimeline[] = [];
+        // At most five extra requests per refresh across all signals, one at a time.
+        // Keep the existing cancellation scope, so changing selection or zoom stops the walk.
+        let remaining = 5;
+        for (const [i, signal] of selectedSignals.entries()) {
           const row = index.get(signal.id);
-          if (!row) return [];
+          if (!row) { cache.delete(signal.id); continue; }
+          const extended = await extendStateHistory(row, startMs, cache, async (end, max_points) => {
+            if (controller.signal.aborted || remaining <= 0) return undefined;
+            remaining--;
+            const page = await queryHistorianSeries({
+              sources: [signal.id], start: new Date(startMs).toISOString(), end,
+              mode: 'operational', resolution: 'auto', max_points,
+            }, controller.signal);
+            return indexResponse(page).get(signal.id);
+          });
+          if (controller.signal.aborted) return;
           const label = describe(signal);
-          return [{ ...normalizeSeries(row, SERIES_COLORS[i], label), label }];
-        });
+          series.push(stateTimeline({ ...normalizeSeries(extended, SERIES_COLORS[i], label), label }, startMs, endMs));
+        }
         setResult({ startMs, endMs, series });
         setError(false);
       } catch {
@@ -127,6 +143,32 @@ export const TrendChart: React.FC<TrendChartProps> = ({
           {result ? 'No operational history available for this time range.' : 'Loading history…'}
         </p>
       )}
+      {visible.map((s) => {
+        const win = s.stateWindow;
+        if (!win && !s.truncated) return null;
+        const from = win?.measuredFrom ?? s.points[0].t;
+        const to = win?.measuredUntil ?? s.points[s.points.length - 1].t;
+        return (
+          <div key={s.token} className="text-xs text-slate-700 break-words">
+            <strong>{s.label}</strong> · {formatClock(from)}–{formatClock(to)}
+            {s.truncated && <span className="ml-2 text-amber-800">Partial range · earlier states not loaded</span>}
+            {win && (
+              <details>
+                <summary className="cursor-pointer">
+                  Start · {win.initial === null ? 'Unknown' : win.initial || 'Empty text'} · GOOD coverage {win.coveragePct}% · {win.changes} observed changes · {win.durations.size} states
+                  {win.missingMs > 0 && ` · Gaps ${formatDuration(win.missingMs)}`}
+                </summary>
+                <p>Durations and changes use only GOOD readings within the server hold limit. Time before the first reading is unknown.</p>
+                <ul className="max-h-36 overflow-auto">
+                  {Array.from(win.durations, ([state, ms]) => (
+                    <li key={state}>{state || 'Empty text'} · {ms < 1000 ? ms + ' ms' : formatDuration(ms)}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        );
+      })}
       {picked && <p className="break-words text-xs text-slate-700">{picked}</p>}
     </section>
   );

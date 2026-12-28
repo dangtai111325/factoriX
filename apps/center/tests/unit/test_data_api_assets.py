@@ -19,8 +19,8 @@ def asset(n, *, parent=None, chain=(), remote=False):
     return {
         "id": uid(n), "original_id": uid(n - 10 if remote else n), "parent_id": uid(parent) if parent else None,
         "origin_id": uid(2 if remote else 1), "otid": uid(4 if remote else 3), "epoch": 3 if remote else None,
-        "replica": remote, "name": "KF-301", "code": "KF-301", "type_key": "machine", "version": 1,
-        "origin_name": "E02" if remote else "Center", "ancestors": [uid(i) for i in chain] + [uid(n - 10 if remote else n)],
+        "replica": remote, "name": "EQ-7", "code": "EQ-7", "type_key": "machine", "version": 1,
+        "origin_name": "Node Beta" if remote else "Center", "ancestors": [uid(i) for i in chain] + [uid(n - 10 if remote else n)],
         "labels": ["Factory", "Line"], "export_scope_json": {"mode": "ALL"}, "default_mode": "LATEST", "rules_json": [],
     }
 
@@ -54,9 +54,9 @@ async def test_assets_are_authorized_before_page_size_and_hidden_parents_are_rem
     entries, cursor = await reader.search(object())
     assert len(entries) == 1 and cursor is None
     assert entries[0].id == str(second["id"]) and entries[0].parent_id is None
-    found, cursor = await reader.search(object(), q="KF", limit=1)
+    found, cursor = await reader.search(object(), q="EQ", limit=1)
     assert found[0].id == str(second["id"]) and cursor == second["id"]
-    found, cursor = await reader.search(object(), q="KF", limit=1, after=cursor)
+    found, cursor = await reader.search(object(), q="EQ", limit=1, after=cursor)
     assert found[0].parent_id == str(second["id"]) and cursor is None
     assert (await reader.ancestors(object(), str(third["id"]))) == entries
     assert (await reader.metadata(object(), str(first["id"]))) is None
@@ -71,7 +71,7 @@ async def test_descendant_scope_does_not_cross_origin_or_hide_direct_root(monkey
     other = asset(20, remote=True)
     grant = Grant(uid(1), "asset", uid(10), include_descendants=True)
     reader = setup(monkeypatch, [first, child, other], [grant])
-    items, _ = await reader.search(object(), q="KF")
+    items, _ = await reader.search(object(), q="EQ")
     assert [item.id for item in items] == [str(uid(10)), str(uid(11))]
     assert await reader.grants_available(frozenset({grant}))
     origins, _ = await reader.origins(object())

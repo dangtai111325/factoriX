@@ -166,3 +166,22 @@ async def test_scheduler_failure_preserves_backoff(monkeypatch, scheduler_sessio
         await worker.run_outputs()
     worker._dispatch.assert_awaited_once()
     backoff.assert_awaited_once_with(5)
+
+
+@pytest.mark.parametrize("reason", [
+    "HTTP_RETRY", "DNS_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "BROKER_UNAVAILABLE",
+    "BROKER_TIMEOUT", "PUBACK_TIMEOUT",
+])
+def test_resync_after_retry_exhaustion_requires_full_cooldown(reason):
+    output = {"exhausted_at": START, "exhausted_reason": reason}
+    assert not worker._resync_due(output, START + timedelta(minutes=5, microseconds=-1))
+    assert worker._resync_due(output, START + timedelta(minutes=5))
+
+
+@pytest.mark.parametrize("reason", [
+    "HTTP_REJECTED", "BROKER_REJECTED", "ENDPOINT_DENIED", "TLS_REJECTED", "ACCESS_CHANGED",
+    "EXPIRED", None,
+])
+def test_permanent_failure_or_missing_evidence_never_resyncs(reason):
+    assert not worker._resync_due({"exhausted_at": START, "exhausted_reason": reason}, START + timedelta(days=1))
+    assert not worker._resync_due({}, START + timedelta(days=1))

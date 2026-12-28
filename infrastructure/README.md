@@ -9,8 +9,8 @@ infrastructure/
 │   ├── entrypoint.sh          # PID 1: chờ DB, chạy migration, chọn worker theo role, giám sát
 │   ├── bootstrap_db.py        # tạo/cập nhật role ứng dụng trong PostgreSQL nhúng
 │   ├── backup.sh              # dump PostgreSQL từ bên trong container (dùng trong image)
-│   ├── backup_appliance.ps1   # backup toàn appliance từ host Windows (5 tầng + manifest)
-│   └── requirements.txt       # phụ thuộc Python của image (ghim phiên bản)
+│   ├── backup_appliance.ps1   # sao lưu từng thành phần từ Windows
+│   └── appliance-linux-amd64.lock  # phụ thuộc Python và hash dùng khi dựng image
 └── postgres/
     └── 001_schema.sql         # schema khởi tạo cho PostgreSQL mới (trước khi Alembic tiếp quản)
 ```
@@ -20,10 +20,13 @@ infrastructure/
 `Dockerfile` ở repo root dựng hai tầng:
 
 1. **web** (`node:22-bookworm-slim`): `npm ci` + `npm run build` cho `apps/web`, xuất `dist/`.
-2. **runtime** (`python:3.12-slim-bookworm`): cài `postgresql-17` từ kho PGDG (cho DB nhúng) và
-   `infrastructure/docker/requirements.txt`, rồi copy **chỉ** đường dẫn cần thiết vào `/opt/factorix`:
+2. **runtime** (`python:3.12-slim-bookworm`) cài `postgresql-17` từ kho PGDG và các gói Python theo
+   `infrastructure/docker/appliance-linux-amd64.lock` với `--require-hashes`. Cả hai image nền đều ghim
+   digest. Bảng kê gói đã cài nằm trong `/usr/local/share/factorix-build/`. Nội dung trong `/opt/factorix` gồm
    `apps/center/{src,migrations,alembic.ini,pyproject.toml}`, `apps/acquisition/{src,pyproject.toml}`,
-   `apps/shared/src`, `infrastructure/{postgres,docker}`, `apps/web/dist` (từ stage `web`). Test, `apps/web/src`,
+   `apps/shared/src`, `infrastructure/postgres`, năm tệp chạy trong `infrastructure/docker/`
+   (`entrypoint.sh`, `backup.sh`, `bootstrap_db.py`, `provision_managed_db.py`, `serve.py`) và
+   `apps/web/dist` (từ stage `web`). Test, `apps/web/src`,
    `docs/` **không** vào image. Chuẩn hoá CRLF→LF và `chmod +x` cho `entrypoint.sh`, `backup.sh`.
 
 Biến ghim trong image: `PYTHONPATH=/opt/factorix/apps/{center,acquisition,shared}/src`,
@@ -42,8 +45,8 @@ Biến ghim trong image: `PYTHONPATH=/opt/factorix/apps/{center,acquisition,shar
 | 3 | Với DB nhúng: `bootstrap_db.py` tạo/cập nhật role ứng dụng **và** tạo database nếu thiếu, **không in mật khẩu** |
 | 4 | Schema guard sau bước kiểm tra profile/mode (không tạo/khởi động embedded PG cho `verify`): `legacy` mặc định `migrate`; `managed` mặc định `verify` (read-only, từ chối nếu lệch head) và từ chối `migrate`; `FACTORIX_SCHEMA_MODE=migrate-only` dùng migrator rồi chạy `apply-grants` và thoát trước khi serve. Bảo trì legacy có chủ đích khi phục vụ DB cũ: chỉ với `legacy` + `verify` + `FACTORIX_LEGACY_SCHEMA_HEAD=0026_archive_retention` (chấp nhận đúng một revision cố định đó, không union với head hiện tại và không áp dụng cho `managed`) |
 | 5 | Sinh X.509 identity cho HTTPS `:8443` nếu `/data/tls` chưa có (`tls_identity`) |
-| 6 | Đọc `installation_profile.role`: **EDGE** → acquisition + ingestion (thiếu `FACTORIX_RABBITMQ_URL`/`FACTORIX_TDENGINE_DSN` thì từ chối khởi động); **CENTER** → tắt thu thập OT tại chỗ. API `:8080` bật background workers, HTTPS `:8443` tắt (`FACTORIX_RUN_BACKGROUND_WORKERS`) |
-| 7 | Supervisor chỉ cho worker của role: backoff nhân đôi tới 30 s, reset khi sống ≥ 60 s. uvicorn `:8080`/`:8443` không được supervise — entrypoint `wait` PID `:8080` rồi dừng cả stack khi `TERM`/`INT` |
+| 6 | Tiến trình theo dõi đọc `installation_profile.role`. EDGE chạy acquisition và ingestion khi đọc được `FACTORIX_RABBITMQ_URL` và `FACTORIX_TDENGINE_DSN` trực tiếp hoặc qua `_FILE`. Thiếu cấu hình thì chờ 5 giây và thử lại. CENTER không khởi chạy hai worker này. Chỉ API HTTP bật các tác vụ nền qua `FACTORIX_RUN_BACKGROUND_WORKERS`. |
+| 7 | Supervisor khởi động lại worker bị dừng sau 1, 2, 4, 8, 16 rồi 32 giây. Đặt lại về 1 giây nếu worker chạy ít nhất 60 giây. Entrypoint chờ cả hai cổng bằng `wait -n`. Nếu một listener thoát bất ngờ, nó dừng listener còn lại cùng các worker và trả mã lỗi. `TERM` và `INT` cũng kích hoạt quy trình dừng. |
 | 8 | `FACTORIX_COLLECTOR_MODE` (mặc định `acquisition`) chỉ còn là cảnh báo; giá trị `edge` bị bỏ qua và worker do `installation_profile.role` quyết định |
 
 Cổng: `8080` HTTP (API + SPA), `8443` HTTPS (cùng ứng dụng, chứng chỉ trong `/data/tls`).
@@ -100,7 +103,11 @@ qua `su postgres`. Đường dẫn mặc định của script là `/tmp/factorix
 docker exec factorix-appliance /opt/factorix/infrastructure/docker/backup.sh /tmp/factorix-backup.dump
 ```
 
-### `docker/backup_appliance.ps1` — từ host, đầy đủ 5 tầng
+### `docker/backup_appliance.ps1` — sao lưu từng thành phần từ Windows
+
+Các bản sao được chụp ở những thời điểm khác nhau. Chọn thư mục riêng đã mã hóa ngoài Git và ngoài
+các volume nguồn, vì bộ sao lưu có thể chứa khóa riêng TLS. Cất riêng khóa dữ liệu.
+Ví dụ sau dùng tên container mặc định. Kiểm tra đúng project, tên container và database trước khi chạy.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\infrastructure\docker\backup_appliance.ps1 `
@@ -109,14 +116,14 @@ powershell -ExecutionPolicy Bypass -File .\infrastructure\docker\backup_applianc
 
 | Tầng | Nội dung |
 |---|---|
-| 1 | `pg_dump -Fc` — container PostgreSQL ngoài, hoặc server nhúng qua `su postgres` + `/usr/lib/postgresql/17/bin/pg_dump` |
-| 2 | `taosdump` toàn bộ database người dùng của TDengine (`fx_t_*`) |
-| 3 | `lkg-config.json` + `spool_status.json` + bản sao `spool.sqlite` **nhất quán giao dịch** (SQLite online backup) |
-| 4 | `/data/tls` (certificate, key, `fingerprint.sha256`) hoặc `MISSING.txt` nếu chưa bật TLS |
-| 5 | `SHA256SUMS.txt` cho toàn bộ thư mục + retention `-KeepCount` |
+| 1 | PostgreSQL ngoài hoặc nhúng, kiểm tra tệp `pg_dump -Fc` bằng `pg_restore --list`. Nếu thiếu container mặc định `factorix-postgres`, script chuyển sang chế độ nhúng. |
+| 2 | TDengine dùng `taosdump`. Mỗi thư mục database phải có `db.sql` và `backup_complete.flag`. Đối chiếu danh sách với inventory của nguồn. |
+| 3 | Acquisition có `spool_status.json`, bản sao SQLite online nếu spool tồn tại và tệp LKG đầu tiên tìm thấy. Mẫu chỉ ở RAM không nằm trong bộ sao lưu. |
+| 4 | TLS gồm `server.crt`, `server.key` và `fingerprint.sha256`. Nếu thư mục TLS nguồn vắng mặt, script ghi `MISSING.txt`. |
+| 5 | Thư mục hoàn tất có `SHA256SUMS.txt` và `COMPLETE.json`. Xoay vòng theo `-KeepCount` trong cùng bản cài và giữ lại các thư mục có `KEEP`. |
 
-Quy trình khôi phục, kiểm tra fingerprint TLS và kiểm tra backlog spool sau restore: `docs/README.md` Phần IV
-(*Backup, Verification, Restore & Migration Rollback*).
+`COMPLETE.json` ghi `coordinated_restore=false`. Cần diễn tập khôi phục tách biệt trước khi dùng cho
+nâng cấp hoặc reset. Xem [quy trình sao lưu, kiểm tra và khôi phục](../docs/README.md#backup-verification-restore--migration-rollback-runbook).
 
 ## Biến môi trường
 

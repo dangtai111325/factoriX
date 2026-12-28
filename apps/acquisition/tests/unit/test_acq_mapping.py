@@ -7,11 +7,11 @@ from factorix_acquisition.mapping import coerce, project_field, project_json
 
 WS_FRAME = {
     "machines": {
-        "AA10-01": {
+        "EQ47-01": {
             "http_post_order": {"source_timestamp": "2026-11-05T01:25:53.783Z", "so": 52280, "wo": 14428325, "item": "N3", "order_qty": 65},
             "http_get": {"source_timestamp": "2026-11-05T02:30:03.847Z", "employee": None, "program_name": "ASM-STD-01"},
         },
-        "AA10-02": {"http_post_order": {"source_timestamp": "2026-11-05T02:25:21.111Z", "so": 52282}},
+        "EQ47-02": {"http_post_order": {"source_timestamp": "2026-11-05T02:25:21.111Z", "so": 52282}},
     },
     "overview": {"machines": 6},
 }
@@ -48,15 +48,15 @@ def test_bad_quality_drops_value() -> None:
 
 
 def test_jsonpath_bracket_quoted_keys() -> None:
-    assert evaluate('$.machines["AA10-01"].http_post_order.so', WS_FRAME) == [52280]
-    assert evaluate("$.machines['AA10-02'].http_post_order.so", WS_FRAME) == [52282]
-    assert evaluate('$["machines"]["AA10-01"]["http_get"]["program_name"]', WS_FRAME) == ["ASM-STD-01"]
+    assert evaluate('$.machines["EQ47-01"].http_post_order.so', WS_FRAME) == [52280]
+    assert evaluate("$.machines['EQ47-02'].http_post_order.so", WS_FRAME) == [52282]
+    assert evaluate('$["machines"]["EQ47-01"]["http_get"]["program_name"]', WS_FRAME) == ["ASM-STD-01"]
     assert evaluate('$["a]b"]', {"a]b": 1}) == [1]
     assert evaluate('$["say \\"hi\\""]', {'say "hi"': 2}) == [2]
 
 
 def test_jsonpath_parent_is_returned() -> None:
-    [(value, parent)] = evaluate_nodes('$.machines["AA10-01"].http_post_order.so', WS_FRAME)
+    [(value, parent)] = evaluate_nodes('$.machines["EQ47-01"].http_post_order.so', WS_FRAME)
     assert value == 52280
     assert parent["source_timestamp"] == "2026-11-05T01:25:53.783Z"
     [(root, root_parent)] = evaluate_nodes("$", WS_FRAME)
@@ -66,17 +66,17 @@ def test_jsonpath_parent_is_returned() -> None:
 def test_sibling_source_timestamp_per_group() -> None:
     samples = project_json(
         [
-            _field('$.machines["AA10-01"].http_post_order.so'),
-            _field('$.machines["AA10-01"].http_get.program_name'),
-            _field('$.machines["AA10-02"].http_post_order.so'),
+            _field('$.machines["EQ47-01"].http_post_order.so'),
+            _field('$.machines["EQ47-01"].http_get.program_name'),
+            _field('$.machines["EQ47-02"].http_post_order.so'),
         ],
         WS_FRAME,
         "2026-11-06T00:00:00.000Z",
     )
     by_id = {s.field_id: s for s in samples}
-    assert by_id['$.machines["AA10-01"].http_post_order.so'].source_time == "2026-11-05T01:25:53.783Z"
-    assert by_id['$.machines["AA10-01"].http_get.program_name'].source_time == "2026-11-05T02:30:03.847Z"
-    assert by_id['$.machines["AA10-02"].http_post_order.so'].source_time == "2026-11-05T02:25:21.111Z"
+    assert by_id['$.machines["EQ47-01"].http_post_order.so'].source_time == "2026-11-05T01:25:53.783Z"
+    assert by_id['$.machines["EQ47-01"].http_get.program_name'].source_time == "2026-11-05T02:30:03.847Z"
+    assert by_id['$.machines["EQ47-02"].http_post_order.so'].source_time == "2026-11-05T02:25:21.111Z"
     assert all(s.received_time == "2026-11-06T00:00:00.000Z" for s in samples)
 
 
@@ -101,11 +101,11 @@ def test_missing_field_skip_or_bad_and_invalid_path() -> None:
     assert project_field(_field("$.nope"), {"a": 1}, "r") is None
     bad = project_field(_field("$.nope", missing="BAD"), {"a": 1}, "r")
     assert bad is not None and bad.quality == "BAD" and bad.reason == "FIELD_MISSING"
-    invalid = project_field(_field("$.machines.AA10-01"), WS_FRAME, "r")
+    invalid = project_field(_field("$.machines.EQ47-01"), WS_FRAME, "r")
     assert invalid is not None and invalid.quality == "BAD" and invalid.reason == "INVALID_PATH"
 
 
 def test_null_json_value_is_a_value() -> None:
-    sample = project_field(_field('$.machines["AA10-01"].http_get.employee'), WS_FRAME, "r")
+    sample = project_field(_field('$.machines["EQ47-01"].http_get.employee'), WS_FRAME, "r")
     assert sample is not None and sample.value is None and sample.quality == "GOOD"
     assert coerce("string", sample.value, sample.quality, {"nullable": True}) == (None, "GOOD", None)

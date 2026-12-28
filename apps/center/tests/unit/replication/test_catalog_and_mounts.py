@@ -339,7 +339,7 @@ async def test_revoked_edge_tabs_and_mounted_tree_hide_last_known_data(monkeypat
     tenant_id, fleet_id, origin_inst = uuid4(), uuid4(), uuid4()
 
     async def fake_fetch_one(_s: Any, _sql: str, _params: dict[str, Any]) -> dict[str, Any]:
-        return {"origin_installation_id": origin_inst, "label": "Edge 02", "link_status": "REVOKED", "last_seen_at": None, "enrollment_state": "REVOKED"}
+        return {"origin_installation_id": origin_inst, "label": "Node Beta", "link_status": "REVOKED", "last_seen_at": None, "enrollment_state": "REVOKED"}
 
     async def fail_fetch_all(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         raise AssertionError("revoked Edge scope must not query replica tables")
@@ -371,10 +371,10 @@ async def test_mounted_rows_filter_orphans_and_cyclic_paths_without_promotion_or
     tenant_id, mount_id, fleet_id, origin_inst, parent, site_id, removed_parent = (uuid4() for _ in range(7))
     root_c, child_c, orphan_c, orphan_child_c, cyc_a, cyc_b, cyc_child_c, self_cyc_c, type_id = (uuid4() for _ in range(9))
     now = datetime.now(timezone.utc)
-    mounts_rows = [{"mount_id": mount_id, "fleet_installation_id": fleet_id, "origin_installation_id": origin_inst, "origin_root_id": None, "center_parent_id": parent, "mount_alias": None, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "BINH-DUONG", "center_parent_name": "Binh Duong"}]
+    mounts_rows = [{"mount_id": mount_id, "fleet_installation_id": fleet_id, "origin_installation_id": origin_inst, "origin_root_id": None, "center_parent_id": parent, "mount_alias": None, "edge_label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "GROUP", "center_parent_name": "Operations"}]
 
     def row(cid: UUID, pid: Any, code: str) -> dict[str, Any]:
-        return {"center_id": cid, "origin_id": uuid4(), "mapped_parent_id": pid, "mapped_type_id": type_id, "type_key": "machine", "code": code, "name": code, "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now}
+        return {"center_id": cid, "origin_id": uuid4(), "mapped_parent_id": pid, "mapped_type_id": type_id, "type_key": "machine", "code": code, "name": code, "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now}
 
     resource_rows = [
         row(root_c, None, "R"),
@@ -402,7 +402,7 @@ async def test_mounted_rows_filter_orphans_and_cyclic_paths_without_promotion_or
     assert set(by_id) == {str(root_c), str(child_c)}
     assert by_id[str(root_c)]["parent_id"] == str(parent) and by_id[str(root_c)]["is_mount_root"] is True
     assert by_id[str(child_c)]["parent_id"] == str(root_c) and by_id[str(child_c)]["is_mount_root"] is False
-    assert by_id[str(child_c)]["path_code"] == "BINH-DUONG/R/C"
+    assert by_id[str(child_c)]["path_code"] == "GROUP/R/C"
 
     # An explicit root that is part of a stored cycle is filtered, not silently re-rooted.
     mounts_rows[0]["origin_root_id"] = cyc_a
@@ -418,7 +418,7 @@ async def test_mount_root_guards_exact_identity_catalog_version_and_archive(monk
         "fleet_origin_tenant": origin_tenant,
         "catalog": {"applied_revision": 4, "scope_revision": 2},
         "root": {"center_id": root_center, "origin_id": root_origin, "status": "ACTIVE", "accessible": True},
-        "parent": {"id": center_parent, "status": "ACTIVE", "archived_at": None, "site_id": uuid4(), "path_code": "BINH-DUONG", "name": "Binh Duong"},
+        "parent": {"id": center_parent, "status": "ACTIVE", "archived_at": None, "site_id": uuid4(), "path_code": "GROUP", "name": "Operations"},
         "mount": None,
         "root_query": None,
         "executed": [],
@@ -432,7 +432,7 @@ async def test_mount_root_guards_exact_identity_catalog_version_and_archive(monk
                 "origin_installation_id": origin_inst,
                 "origin_tenant_id": state["fleet_origin_tenant"],
                 "enrollment_state": "CONFIRMED",
-                "label": "Edge 01",
+                "label": "Node Alpha",
                 "link_status": "ONLINE",
                 "last_seen_at": now,
             }
@@ -532,20 +532,20 @@ async def test_mount_preview_read_only_projects_explicit_root_and_reports_catalo
     root_c, root_o, child_c, child_o, sibling_c, sibling_o = uuid4(), uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
     now = datetime.now(timezone.utc)
     origin_rows = [
-        {"center_id": root_c, "origin_id": root_o, "mapped_parent_id": uuid4(), "mapped_type_id": type_id, "type_key": "plant", "code": "F01", "name": "Factory 01", "description": "", "status": "ACTIVE", "revision": 2, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now},
-        {"center_id": child_c, "origin_id": child_o, "mapped_parent_id": root_c, "mapped_type_id": type_id, "type_key": "line", "code": "L1", "name": "Line 1", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now},
-        {"center_id": sibling_c, "origin_id": sibling_o, "mapped_parent_id": None, "mapped_type_id": type_id, "type_key": "plant", "code": "F02", "name": "Sibling factory", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now},
+        {"center_id": root_c, "origin_id": root_o, "mapped_parent_id": uuid4(), "mapped_type_id": type_id, "type_key": "plant", "code": "PLANT-A", "name": "Plant Alpha", "description": "", "status": "ACTIVE", "revision": 2, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now},
+        {"center_id": child_c, "origin_id": child_o, "mapped_parent_id": root_c, "mapped_type_id": type_id, "type_key": "line", "code": "L1", "name": "Line 1", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now},
+        {"center_id": sibling_c, "origin_id": sibling_o, "mapped_parent_id": None, "mapped_type_id": type_id, "type_key": "plant", "code": "PLANT-B", "name": "Sibling factory", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now},
     ]
 
     async def fake_fetch_one(_s: Any, sql: str, params: dict[str, Any]) -> Any:
         if "FROM fleet_installations" in sql:
-            return {"id": fleet_id, "origin_installation_id": origin_inst, "origin_tenant_id": origin_tenant, "enrollment_state": "CONFIRMED", "label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now}
+            return {"id": fleet_id, "origin_installation_id": origin_inst, "origin_tenant_id": origin_tenant, "enrollment_state": "CONFIRMED", "label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now}
         if "FROM replica_identity_map" in sql:
             return None
         if "JOIN replica_identity_map m" in sql:
             return {"center_id": root_c, "origin_id": root_o, "status": "ACTIVE", "accessible": True} if params["otid"] == origin_tenant and params["oid"] == root_c else None
         if "FROM resources WHERE id" in sql:
-            return {"id": parent, "status": "ACTIVE", "archived_at": None, "site_id": site_id, "path_code": "BINH-DUONG", "name": "Binh Duong"}
+            return {"id": parent, "status": "ACTIVE", "archived_at": None, "site_id": site_id, "path_code": "GROUP", "name": "Operations"}
         if "FROM replica_catalog_state" in sql:
             return {"applied_revision": 7, "scope_revision": 2}
         return None
@@ -571,12 +571,13 @@ async def test_mount_preview_read_only_projects_explicit_root_and_reports_catalo
     assert preview["center_parent_id"] == str(parent)
     assert preview["catalog_revision"] == 7 and preview["scope_revision"] == 2
     assert preview["origin_resource_count"] == 3 and preview["projected_resource_count"] == 2
-    assert [row["id"] for row in preview["resources"]] == [str(root_c), str(child_c)]
+    # The projection is sorted by code, not by depth. The child sorts before its parent.
+    assert [row["id"] for row in preview["resources"]] == [str(child_c), str(root_c)]
     by_id = {row["id"]: row for row in preview["resources"]}
     assert by_id[str(root_c)]["parent_id"] == str(parent) and by_id[str(root_c)]["is_mount_root"] is True
-    assert by_id[str(root_c)]["path_code"] == "BINH-DUONG/F01" and by_id[str(root_c)]["site_id"] == str(site_id)
+    assert by_id[str(root_c)]["path_code"] == "GROUP/PLANT-A" and by_id[str(root_c)]["site_id"] == str(site_id)
     assert by_id[str(child_c)]["parent_id"] == str(root_c) and by_id[str(child_c)]["is_mount_root"] is False
-    assert by_id[str(child_c)]["path_code"] == "BINH-DUONG/F01/L1"
+    assert by_id[str(child_c)]["path_code"] == "GROUP/PLANT-A/L1"
     assert str(sibling_c) not in by_id
     assert preview["mount_root_ids"] == [str(root_c).lower()]
 
@@ -589,23 +590,23 @@ async def test_two_explicit_factory_roots_under_common_parent_keep_distinct_orig
     tenant_id, parent, site_id = uuid4(), uuid4(), uuid4()
     now = datetime.now(timezone.utc)
     mounts_rows = [
-        {"mount_id": uuid4(), "fleet_installation_id": uuid4(), "origin_installation_id": uuid4(), "origin_root_id": uuid4(), "center_parent_id": parent, "mount_alias": None, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "BINH-DUONG", "center_parent_name": "Binh Duong"},
-        {"mount_id": uuid4(), "fleet_installation_id": uuid4(), "origin_installation_id": uuid4(), "origin_root_id": uuid4(), "center_parent_id": parent, "mount_alias": None, "edge_label": "Edge 02", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "BINH-DUONG", "center_parent_name": "Binh Duong"},
+        {"mount_id": uuid4(), "fleet_installation_id": uuid4(), "origin_installation_id": uuid4(), "origin_root_id": uuid4(), "center_parent_id": parent, "mount_alias": None, "edge_label": "Node Alpha", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "GROUP", "center_parent_name": "Operations"},
+        {"mount_id": uuid4(), "fleet_installation_id": uuid4(), "origin_installation_id": uuid4(), "origin_root_id": uuid4(), "center_parent_id": parent, "mount_alias": None, "edge_label": "Node Beta", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "GROUP", "center_parent_name": "Operations"},
     ]
     shared_origin_resource = uuid4()
     f1_c, f2_c, k1_c, k2_c, other1_c, other2_c = (uuid4() for _ in range(6))
     type_id = uuid4()
     all_rows: list[dict[str, Any]] = []
-    for mount, fleet_code, factory_c, factory_code, kf_c, other_c in (
-        (mounts_rows[0], "01", f1_c, "F01", k1_c, other1_c),
-        (mounts_rows[1], "02", f2_c, "F02", k2_c, other2_c),
+    for mount, fleet_code, factory_c, factory_code, device_c, other_c in (
+        (mounts_rows[0], "A", f1_c, "PLANT-A", k1_c, other1_c),
+        (mounts_rows[1], "B", f2_c, "PLANT-B", k2_c, other2_c),
     ):
         oiid = mount["origin_installation_id"]
         factory_o = mount["origin_root_id"]
         mount["origin_root_id"] = str(factory_o).upper()
         all_rows.extend([
-            {"center_id": factory_c, "origin_id": factory_o, "mapped_parent_id": uuid4(), "mapped_type_id": type_id, "type_key": "plant", "code": factory_code, "name": f"Factory {fleet_code}", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": oiid, "fleet_installation_id": mount["fleet_installation_id"], "edge_label": mount["edge_label"], "link_status": "ONLINE", "last_seen_at": now},
-            {"center_id": kf_c, "origin_id": shared_origin_resource, "mapped_parent_id": factory_c, "mapped_type_id": type_id, "type_key": "machine", "code": "KF-301", "name": "KF-301", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": oiid, "fleet_installation_id": mount["fleet_installation_id"], "edge_label": mount["edge_label"], "link_status": "ONLINE", "last_seen_at": now},
+            {"center_id": factory_c, "origin_id": factory_o, "mapped_parent_id": uuid4(), "mapped_type_id": type_id, "type_key": "plant", "code": factory_code, "name": f"Plant {fleet_code}", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": oiid, "fleet_installation_id": mount["fleet_installation_id"], "edge_label": mount["edge_label"], "link_status": "ONLINE", "last_seen_at": now},
+            {"center_id": device_c, "origin_id": shared_origin_resource, "mapped_parent_id": factory_c, "mapped_type_id": type_id, "type_key": "machine", "code": "EQ-7", "name": "EQ-7", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": oiid, "fleet_installation_id": mount["fleet_installation_id"], "edge_label": mount["edge_label"], "link_status": "ONLINE", "last_seen_at": now},
             {"center_id": other_c, "origin_id": uuid4(), "mapped_parent_id": None, "mapped_type_id": type_id, "type_key": "plant", "code": "OTHER", "name": "Outside root", "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": oiid, "fleet_installation_id": mount["fleet_installation_id"], "edge_label": mount["edge_label"], "link_status": "ONLINE", "last_seen_at": now},
         ])
 
@@ -626,8 +627,8 @@ async def test_two_explicit_factory_roots_under_common_parent_keep_distinct_orig
     assert str(k1_c) != str(k2_c)
     assert by_id[str(f1_c)]["parent_id"] == str(parent) and by_id[str(f2_c)]["parent_id"] == str(parent)
     assert by_id[str(k1_c)]["parent_id"] == str(f1_c) and by_id[str(k2_c)]["parent_id"] == str(f2_c)
-    assert by_id[str(k1_c)]["path_code"] == "BINH-DUONG/F01/KF-301"
-    assert by_id[str(k2_c)]["path_code"] == "BINH-DUONG/F02/KF-301"
+    assert by_id[str(k1_c)]["path_code"] == "GROUP/PLANT-A/EQ-7"
+    assert by_id[str(k2_c)]["path_code"] == "GROUP/PLANT-B/EQ-7"
     assert by_id[str(k1_c)]["site_id"] == by_id[str(k2_c)]["site_id"] == str(site_id)
     assert by_id[str(f1_c)]["is_mount_root"] is True and by_id[str(f2_c)]["is_mount_root"] is True
     assert by_id[str(k1_c)]["is_mount_root"] is False and by_id[str(k2_c)]["is_mount_root"] is False
@@ -640,12 +641,12 @@ async def test_list_mounts_reports_catalog_version_and_root_scope_conflict(monke
     base = {
         "fleet_installation_id": uuid4(),
         "origin_installation_id": uuid4(),
-        "edge_label": "Edge 01",
+        "edge_label": "Node Alpha",
         "link_status": "ONLINE",
         "last_seen_at": now,
         "enrollment_state": "CONFIRMED",
         "center_parent_id": uuid4(),
-        "center_parent_name": "Binh Duong",
+        "center_parent_name": "Operations",
         "center_parent_exists": uuid4(),
         "alias": None,
         "status": "ACTIVE",
@@ -655,7 +656,7 @@ async def test_list_mounts_reports_catalog_version_and_root_scope_conflict(monke
         "updated_at": now,
     }
     rows = [
-        {**base, "id": uuid4(), "origin_root_id": uuid4(), "origin_root_center_id": uuid4(), "origin_root_name": "Factory 01"},
+        {**base, "id": uuid4(), "origin_root_id": uuid4(), "origin_root_center_id": uuid4(), "origin_root_name": "Plant Alpha"},
         {**base, "id": uuid4(), "origin_root_id": uuid4(), "origin_root_center_id": None, "origin_root_name": None},
     ]
 
@@ -673,10 +674,10 @@ async def test_list_mounts_reports_catalog_version_and_root_scope_conflict(monke
 def test_scope_deny_beats_selected_descendants_even_without_relation_rows():
     from factorix.application.replication.catalog_export import _allowed_resource_set, _requires_snapshot
 
-    resources = [{"id": "root"}, {"id": "plant", "parent_id": "root"}, {"id": "mill", "parent_id": "plant"}]
-    scope = {"mode": "SELECTED", "resource_ids": ["mill", "plant"], "denied_resource_ids": ["root"]}
+    resources = [{"id": "root"}, {"id": "plant", "parent_id": "root"}, {"id": "asset", "parent_id": "plant"}]
+    scope = {"mode": "SELECTED", "resource_ids": ["asset", "plant"], "denied_resource_ids": ["root"]}
     assert _allowed_resource_set(resources, [], scope) == set()
-    assert _allowed_resource_set(resources, [], {**scope, "denied_resource_ids": []}) == {"plant", "mill"}
+    assert _allowed_resource_set(resources, [], {**scope, "denied_resource_ids": []}) == {"plant", "asset"}
     assert _allowed_resource_set(resources, [], {"mode": "SELECTED"}) == set()
     assert _requires_snapshot(scope, [{"entity_kind": "resource"}])
     assert _requires_snapshot({"mode": "ALL", "denied_signal_ids": ["private"]}, [{"entity_kind": "signal"}])
@@ -687,7 +688,7 @@ def test_scope_deny_beats_selected_descendants_even_without_relation_rows():
 def test_center_installs_only_declared_sharing_metadata():
     from factorix.application.replication.catalog_import import _received_sharing
 
-    scope = {"mode": "SELECTED", "resource_ids": ["mill"], "restricted": True}
+    scope = {"mode": "SELECTED", "resource_ids": ["asset"], "restricted": True}
     assert _received_sharing({"scope_revision": 2, "sharing": {**scope, "extra": "ignored"}}) == {
         **scope, "scope_revision": 2
     }

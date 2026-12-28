@@ -4,7 +4,7 @@ import { InlineNotice } from '../../components/common/InlineNotice';
 import { ChevronLeft, ChevronRight, Play, Search } from 'lucide-react';
 import { TextInput, NumberInput, Select, Checkbox } from '../../components/common/FormControls';
 import { RemoteLoadingState } from '../../components/common/RemoteResourceState';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SourceInspector } from '../dataSources/SourceInspector';
 import { ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -15,6 +15,9 @@ import { listOutputs, type Output } from '../integrations/outputsApi';
 import { alarmGet, alarmWrite, alarmUrl, type AlarmKind, type AlarmSource, type Condition, type Page, type Rule, type Severity } from './alarmApi';
 import { alarmSourceLabels, alarmStateLabel, conditionLabels, severityLabels, transitionLabel } from './alarmLabels';
 import { conditionChoices, conditionDefaults, ruleInitial, ruleDraftChanged, rulePayload, type RuleInput } from './ruleModel';
+
+import { PreviewSampleTable } from './PreviewSampleTable';
+import { jsonSamples, tableSamples, type SampleRow } from './previewSamples';
 
 type Preview = { transitions: { transition: string; at: string }[]; state: string };
 const kinds = Object.keys(alarmSourceLabels) as AlarmKind[];
@@ -57,6 +60,9 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
   const [outputs, setOutputs] = useState<Output[]>([]);
   const [destinationError, setDestinationError] = useState('');
   const [samples, setSamples] = useState('[]');
+  const [sampleRows, setSampleRows] = useState<SampleRow[]>([]);
+  const [advanced, setAdvanced] = useState(false);
+  const previewVersion = useRef(0);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,7 +73,8 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
   const options = source ? conditionChoices(draft.source_kind, source.data_type) :
     rule && draft.source_id === rule.source_id ? [draft.condition] : conditionChoices(draft.source_kind);
   const numeric = ['HIGH', 'HIGH_HIGH', 'LOW', 'LOW_LOW'].includes(draft.condition);
-  function update(patch: Partial<RuleInput>) { setDraft(old => ({ ...old, ...patch })); setPreview(null); setError(''); }
+  function invalidatePreview() { previewVersion.current++; setPreview(null); setError(''); }
+  function update(patch: Partial<RuleInput>) { setDraft(old => ({ ...old, ...patch })); invalidatePreview(); }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -98,15 +105,17 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
     update(conditionDefaults(condition));
   }
   async function previewRule() {
-    setError(''); setPreview(null);
+    invalidatePreview();
+    const version = previewVersion.current;
     try {
       const rule = rulePayload(draft);
-      const parsed: unknown = JSON.parse(samples);
-      if (!Array.isArray(parsed)) throw new Error('Samples must be a JSON array.');
+      const parsed = advanced ? jsonSamples(samples) : tableSamples(sampleRows, rule.condition);
       setBusy(true);
-      setPreview(await alarmWrite<Preview>('/preview', { rule, samples: parsed }));
-    } catch (err) { setError(err instanceof Error ? err.message : 'Preview failed.'); }
-    finally { setBusy(false); }
+      const response = await alarmWrite<Preview>('/preview', { rule, samples: parsed });
+      if (version === previewVersion.current) setPreview(response);
+    } catch (err) {
+      if (version === previewVersion.current) setError(err instanceof Error ? err.message : 'Preview failed.');
+    } finally { setBusy(false); }
   }
   async function save() {
     setBusy(true); setError('');
@@ -209,10 +218,27 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
           })} />{output.name}
         </label>)}
       </fieldset>
-      <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
+      <fieldset disabled={busy} className="min-w-0 space-y-2 rounded-card border border-fx-border p-3">
         <legend className="px-1 font-semibold">Preview</legend>
-        <p>Enter test samples as JSON with at, value, quality and freshness.</p>
-        <TextAreaControl aria-label="Preview samples (JSON)" className="min-h-24 font-mono" value={samples} onChange={e => { setSamples(e.target.value); setPreview(null); }} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant={!advanced ? 'primary' : 'outline'} aria-pressed={!advanced}
+            onClick={() => { setAdvanced(false); invalidatePreview(); }}>Sample table</Button>
+          <Button type="button" size="sm" variant={advanced ? 'primary' : 'outline'} aria-pressed={advanced}
+            onClick={() => { setAdvanced(true); invalidatePreview(); }}>Advanced JSON</Button>
+        </div>
+        <p className="text-xs text-fx-muted">Only the selected input runs. Each input keeps its own draft.</p>
+        {advanced ? <>
+          <p>Enter an array with at (including time zone), value, quality and freshness.</p>
+          <TextAreaControl aria-label="Preview samples (JSON)" className="min-h-28 font-mono" value={samples}
+            onChange={e => { setSamples(e.target.value); invalidatePreview(); }} />
+          {!!sampleRows.length && (!samples.trim() || samples.trim() === '[]') &&
+            <Button type="button" variant="outline" size="sm" onClick={() => {
+              invalidatePreview();
+              try { setSamples(JSON.stringify(tableSamples(sampleRows, draft.condition), null, 2)); }
+              catch (err) { setError(err instanceof Error ? err.message : 'Check the sample table.'); }
+            }}>Copy table into JSON</Button>}
+        </> : <PreviewSampleTable rule={draft} rows={sampleRows}
+          onChange={rows => { setSampleRows(rows); invalidatePreview(); }} />}
         <Button icon={<Play size={14} aria-hidden="true" />} size="sm" variant="outline" disabled={busy} onClick={() => void previewRule()}>Run preview</Button>
         {preview && <div className="space-y-2 text-[13px]" role="status">
           <p>Final state · <strong>{alarmStateLabel(preview.state)}</strong></p>
@@ -229,13 +255,13 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
           try { rulePayload(draft); setError(''); setConfirm(true); }
           catch (err) { setError(err instanceof Error ? err.message : 'Invalid rule.'); }
         }}>Review save</Button>
-        <Button variant="outline" disabled={busy} onClick={() => ruleDraftChanged(ruleInitial(rule), draft, samples, changeReason) ? setDiscard(true) : onCancel()}>Cancel</Button>
+        <Button variant="outline" disabled={busy} onClick={() => sampleRows.length || ruleDraftChanged(ruleInitial(rule), draft, samples, changeReason) ? setDiscard(true) : onCancel()}>Cancel</Button>
       </div>
     </div>
     {confirm && <ConfirmDialog isOpen title="Save alarm rule?" message="Changing an active rule may close its incidents administratively."
       confirmLabel="Save rule" error={error || null} onConfirm={save} onCancel={() => { setConfirm(false); setError(''); }}>
       <p>{draft.name} · {conditionLabels[draft.condition]} · {severityLabels[draft.severity]}</p>
-      {rule && <label className="fx-field-label block mt-2">Change reason<TextInput className="mt-1" maxLength={500} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
+      {rule && <label className="fx-field-label block mt-2">Change reason<TextInput className="mt-1" maxLength={300} value={changeReason} onChange={e => setChangeReason(e.target.value)} /></label>}
     </ConfirmDialog>}
     {discard && <ConfirmDialog isOpen title="Discard rule edits?" message="Unsaved changes will be lost."
       confirmLabel="Discard" onConfirm={onCancel} onCancel={() => setDiscard(false)} />}

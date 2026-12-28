@@ -20,15 +20,15 @@ ZONE = "00000000-0000-0000-0000-00000000a000"
 
 
 def big_catalog(machines: int = 6, signals: int = 56) -> tuple[R.Catalog, list[str]]:
-    resources = [{"id": ZONE, "type_key": "zone", "name": "ASSY", "code": "ASSY", "parent_id": None}]
+    resources = [{"id": ZONE, "type_key": "zone", "name": "WORK", "code": "WORK", "parent_id": None}]
     sigs: list[dict[str, Any]] = []
     for m in range(machines):
         mid = f"00000000-0000-0000-0000-0000000{m + 1:02d}000"
-        resources.append({"id": mid, "type_key": "machine", "name": f"AA10-{m + 1:02d}", "code": f"AA10-{m + 1:02d}", "parent_id": ZONE})
+        resources.append({"id": mid, "type_key": "machine", "name": f"EQ47-{m + 1:02d}", "code": f"EQ47-{m + 1:02d}", "parent_id": ZONE})
         for k in range(signals):
             sigs.append({"id": f"00000000-0000-0000-0000-0000000{m + 1:02d}{k + 1:03d}", "resource_id": mid, "key": f"machine_temp_{k + 1}", "data_type": "float64"})
     cat = R.Catalog(resources, sigs, types=["zone", "machine"])
-    refs = [f"$machine[AA10-{m + 1:02d}].machine_temp_{k + 1}" for m in range(machines) for k in range(signals)]
+    refs = [f"$machine[EQ47-{m + 1:02d}].machine_temp_{k + 1}" for m in range(machines) for k in range(signals)]
     return cat, refs
 
 
@@ -38,7 +38,7 @@ def big_catalog(machines: int = 6, signals: int = 56) -> tuple[R.Catalog, list[s
 def test_map_all_latest_ts_over_336_references_is_valid_and_saves() -> None:
     cat, refs = big_catalog()
     text = f"latest_ts({', '.join(refs)})"
-    assert len(refs) == 336 and len(text) > R.MAX_EXPR_LEN  # what Map all generated for ASSY
+    assert len(refs) == 336 and len(text) > R.MAX_EXPR_LEN  # what Map all generated for WORK
     raw = {"version": 2, "root": {"type": "object", "children": [{"key": "source_timestamp", "type": "field", "mode": "calculated", "expr": text, "value_type": "timestamp"}]}}
     stored, issues = B.resolve_spec(raw, cat)
     assert not B.has_errors(issues), issues[:2]
@@ -95,7 +95,7 @@ def test_calculated_floats_have_no_binary_noise_mapping_untouched() -> None:
             "type": "object",
             "children": [
                 _calc("sum", "0.1 + 0.2"),
-                _calc("avg", "avg($machine[AA10-01].machine_temp_1, 5)"),
+                _calc("avg", "avg($machine[EQ47-01].machine_temp_1, 5)"),
                 {"key": "raw", "type": "field", "mode": "mapping", "ref": {"signal_id": sid}},
             ],
         },
@@ -154,7 +154,7 @@ def test_field_qualities_report_paused_stale_missing_and_good() -> None:
         "root": {
             "type": "object",
             "children": [
-                _calc("zone", "'ASSY'"),
+                _calc("zone", "'WORK'"),
                 {"key": "a", "type": "field", "mode": "mapping", "ref": {"signal_id": ids[0]}, "id": "na"},
                 {"key": "b", "type": "field", "mode": "mapping", "ref": {"signal_id": ids[1]}},
                 _calc("c", f"{{{{sig:{ids[0]}}}}} + {{{{sig:{ids[2]}}}}}"),
@@ -198,26 +198,26 @@ def test_missing_signal_message_uses_current_names_without_internal_syntax() -> 
     cat, _refs = big_catalog(1, 1)
     sid = next(iter(cat.signals))
     stored, _issues = B.resolve_spec({"version": 2, "root": {"type": "object", "children": [{"key": "h", "type": "field", "mode": "mapping", "ref": {"signal_id": sid}}]}}, cat)
-    assert stored["labels"][f"sig:{sid}"] == "$machine[AA10-01].machine_temp_1"
+    assert stored["labels"][f"sig:{sid}"] == "$machine[EQ47-01].machine_temp_1"
     # Machine renamed, then the signal deleted.
     mid = cat.signals[sid].resource_id
     renamed = R.Catalog(
-        [{"id": ZONE, "type_key": "zone", "name": "ASSY", "code": "ASSY", "parent_id": None}, {"id": mid, "type_key": "machine", "name": "AA10-99", "code": "X", "parent_id": ZONE}],
+        [{"id": ZONE, "type_key": "zone", "name": "WORK", "code": "WORK", "parent_id": None}, {"id": mid, "type_key": "machine", "name": "EQ47-99", "code": "X", "parent_id": ZONE}],
         [{"id": sid, "resource_id": mid, "key": "machine_temp_1", "data_type": "float64", "active": False}],
         types=["zone", "machine"],
     )
     text, errors = B.evaluate(stored, {}, B.BodyContext(catalog=renamed), NOW)
     assert errors[0]["code"] == "MISSING_REF"
-    assert "AA10-99" in errors[0]["message"] and "AA10-01" not in errors[0]["message"] and "⚠" not in errors[0]["message"]
+    assert "EQ47-99" in errors[0]["message"] and "EQ47-01" not in errors[0]["message"] and "⚠" not in errors[0]["message"]
     rendered, issues = B.render_spec(stored, renamed)
     node = rendered["root"]["children"][0]
-    assert node["missing"] is True and "AA10-99" in node["missing_reason"] and "⚠" not in issues[0]["message"]
-    assert node["ref_display"] == "$⚠missing[$machine[AA10-99].machine_temp_1]"
+    assert node["missing"] is True and "EQ47-99" in node["missing_reason"] and "⚠" not in issues[0]["message"]
+    assert node["ref_display"] == "$⚠missing[$machine[EQ47-99].machine_temp_1]"
     # The refreshed display round-trips on save.
     again, issues = B.resolve_spec({**rendered, "root": {"type": "object", "children": [_calc("h2", node["ref_display"])]}}, renamed, B.refresh_labels(stored["labels"], renamed))
     assert not B.has_errors(issues) and again["root"]["children"][0]["expr"] == f"{{{{sig:{sid}}}}}"
     # Signal row gone entirely: the last label, still readable.
-    assert R.missing_message(R.Catalog([]), "sig", sid, "$machine[AA10-01].humidity") == "Data point 'humidity' on AA10-01 was deleted or disabled. Pick another one in the data tree."
+    assert R.missing_message(R.Catalog([]), "sig", sid, "$machine[EQ47-01].humidity") == "Data point 'humidity' on EQ47-01 was deleted or disabled. Pick another one in the data tree."
 
 
 # ---------------------------------------------------------------- R4-DM-15 duplicate to machines
@@ -235,18 +235,18 @@ def test_unmatched_references_are_listed_once_with_their_fields() -> None:
         "root": {
             "type": "object",
             "children": [
-                {"key": "t2", "type": "field", "mode": "mapping", "ref": {"text": "$machine[AA10-01].machine_temp_2"}},
-                _calc("ts", "latest_ts($machine[AA10-01].machine_temp_1, $machine[AA10-01].machine_temp_2)"),
-                _calc("twice", "$machine[AA10-01].machine_temp_2 * 2"),
+                {"key": "t2", "type": "field", "mode": "mapping", "ref": {"text": "$machine[EQ47-01].machine_temp_2"}},
+                _calc("ts", "latest_ts($machine[EQ47-01].machine_temp_1, $machine[EQ47-01].machine_temp_2)"),
+                _calc("twice", "$machine[EQ47-01].machine_temp_2 * 2"),
             ],
         },
     }
     stored, issues = B.resolve_spec(raw, cat)
     assert not B.has_errors(issues)
-    src = next(r.id for r in cat.resources.values() if r.name == "AA10-01")
-    dst = next(r.id for r in cat.resources.values() if r.name == "AA10-02")
+    src = next(r.id for r in cat.resources.values() if r.name == "EQ47-01")
+    dst = next(r.id for r in cat.resources.values() if r.name == "EQ47-02")
     mapping, unmatched, replaced = DM.retarget_plan(stored, target_cat, [(src, dst)])
-    assert len(unmatched) == 1 and unmatched[0]["ref"] == "$machine[AA10-01].machine_temp_2"
+    assert len(unmatched) == 1 and unmatched[0]["ref"] == "$machine[EQ47-01].machine_temp_2"
     assert unmatched[0]["paths"] == ["/t2", "/ts", "/twice"] and unmatched[0]["count"] == 3 and unmatched[0]["path"] == "/t2"
     assert replaced == len(mapping) == 1
 
@@ -257,7 +257,7 @@ async def test_duplicate_skip_unmatched_does_not_create_copies_reading_the_sourc
     out = await DM.duplicate(Session(), TENANT, ACTOR, UUID(model["id"]), body, "c")  # type: ignore[arg-type]
     full, partial = out["created"]
     assert full["id"] is not None and full["skipped"] is False and full["unmatched_fields"] == 0
-    assert partial["id"] is None and partial["skipped"] is True and partial["unmatched_fields"] == 1  # AA10-03 has no temp
+    assert partial["id"] is None and partial["skipped"] is True and partial["unmatched_fields"] == 1  # EQ47-03 has no temp
     assert len(store.models) == 2 and store.audits.count("DATA_MODEL_DUPLICATED") == 1
     # Without the flag the old behaviour stays (explicitly confirmed in the UI).
     out = await DM.duplicate(Session(), TENANT, ACTOR, UUID(model["id"]), DM.DuplicateIn(targets=[M3]), "c")  # type: ignore[arg-type]

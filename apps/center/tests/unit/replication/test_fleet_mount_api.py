@@ -18,7 +18,7 @@ def test_mount_request_models_accept_zero_catalog_revision_and_reject_invalid() 
     mount = fleet_router.MountIn(
         center_parent_id=parent,
         origin_root_id=root,
-        alias="Factory 01 mirror",
+        alias="Plant Alpha mirror",
         expected_version=2,
         expected_catalog_revision=0,
     )
@@ -57,7 +57,7 @@ async def test_fleet_mount_attach_wires_ids_alias_version_and_expected_catalog_r
         body=fleet_router.MountIn(
             center_parent_id=str(parent_id),
             origin_root_id=str(root_id),
-            alias="Factory 01 mirror",
+            alias="Plant Alpha mirror",
             expected_version=2,
             expected_catalog_revision=7,
             expected_scope_revision=2,
@@ -73,7 +73,7 @@ async def test_fleet_mount_attach_wires_ids_alias_version_and_expected_catalog_r
         "fleet_id": edge_id,
         "center_parent_id": parent_id,
         "origin_root_id": root_id,
-        "alias": "Factory 01 mirror",
+        "alias": "Plant Alpha mirror",
         "expected_version": 2,
         "expected_catalog_revision": 7,
         "expected_scope_revision": 2,

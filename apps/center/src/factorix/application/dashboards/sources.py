@@ -527,7 +527,7 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
                                                lifecycle_status=m.get("status"),
                                                extra={"key": src.get("field_path")}))
             else:
-                raw_leaves = SB.model_leaf_fields(m.get("spec_json"))
+                raw_leaves = SB.model_leaf_fields(m.get("spec_json"), include_generated="replica_capabilities" not in m)
                 if not raw_leaves and m.get("fields_json"):
                     from factorix.application.replication.adapters import _extract_model_leaves
 
@@ -561,7 +561,7 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
                 "source": raw, "ok": True, "token": f"mod:{mid}:{path}", "kind": "model_field", "model_id": mid,
                 "field_path": path, "label": f"{m['display_name']} · {path}", "resource": resource_ref(index, rid),
                 "value_type": value_type or leaf["value_type"], "value_kind": model_value_kind(value_type),
-                "unit": None, "is_timestamp": bool(leaf.get("is_timestamp")),
+                "unit": leaf.get("unit"), "is_timestamp": bool(leaf.get("is_timestamp")),
                 "capabilities": m["replica_capabilities"] if "replica_capabilities" in m else model_field_capabilities(recorded=(mid, path) in bound, state=state),
             }
             if m.get("provenance"):

@@ -1,9 +1,9 @@
 import { InlineNotice } from '../../components/common/InlineNotice';
-import { Select as SelectControl } from '../../components/common/FormControls';
+import { Select as SelectControl, TextInput } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { ApiError } from '../../api/client';
-import { useOutletContext, useSearchParams } from 'react-router-dom';
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
 import { RemoteEmptyState, RemoteLoadingState } from '../../components/common/RemoteResourceState';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { OutputTable } from './OutputTable';
@@ -19,7 +19,7 @@ import { canonicalId } from './sourceActionLinks';
 import { OutputForm } from './OutputForm';
 import { IntegrationMetricsCard } from './IntegrationMetricsCard';
 import {
-  resolveOutputPoint, type OutputSource, duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, rotateWebhookSecret, testOutput,
+  deliveryMonitorLink, deliveryStates, outputSetupHint, groupDestinations, resolveOutputPoint, type OutputSource, duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, rotateWebhookSecret, testOutput,
   type CreatedOutput, type Delivery, type Output, type OutputTrigger,
 } from './outputsApi';
 
@@ -28,6 +28,10 @@ export type Action = { kind: 'state'; output: Output; state: Output['state'] }
   | { kind: 'replay'; output: Output; delivery: Delivery };
 
 function operationError(error: unknown) {
+  if (error instanceof ApiError) {
+    const hint = outputSetupHint(error.code);
+    if (hint) return hint;
+  }
   if (error instanceof ApiError && error.status === 422) return 'Check the destination and permissions for the selected sources.';
   if (error instanceof ApiError && error.status === 409) return 'The output changed. Refresh before trying again.';
   if (error instanceof ApiError && error.status === 403) return 'This account cannot perform this operation.';
@@ -54,7 +58,7 @@ function useOutputs() {
 }
 
 function ActionConfirmation({ action, onCancel, onDone }: {
-  action: Action; onCancel: () => void; onDone: (created?: CreatedOutput) => void;
+  action: Action; onCancel: () => void; onDone: (created?: CreatedOutput, receipt?: Delivery) => void;
 }) {
   const [error, setError] = useState('');
   const title = action.kind === 'state' ? (action.state === 'ACTIVE' ? 'Activate' : action.state === 'PAUSED' ? 'Pause' : 'Revoke') + ' output?' : action.kind === 'test' ? 'Send synthetic test?' :
@@ -64,27 +68,32 @@ function ActionConfirmation({ action, onCancel, onDone }: {
       : action.output.trigger === 'alarm' || action.output.trigger === 'report'
         ? action.state === 'PAUSED' ? 'Pending events stay queued until they expire.' : 'Unexpired events may be sent to the destination.'
         : action.state === 'PAUSED' ? 'Pending deliveries will be cancelled.' : 'A new snapshot may be sent to the destination.')
-    : action.kind === 'test' ? 'A synthetic test will be sent to the configured destination.'
+    : action.kind === 'test' ? 'Send an integration.test message to ' + action.output.name + '? This contacts the configured destination and contains no production values.'
+      + (action.output.state === 'ACTIVE' && ['periodic', 'change'].includes(action.output.trigger)
+        ? ' A successful test can resume live sampling immediately after a configuration failure.' : '')
     : action.kind === 'duplicate' ? 'Create a new draft. MQTT credentials are not copied.'
     : action.kind === 'rotate' ? action.output.name + '. The previous secret stops working immediately. Copy the new secret once and update the receiver before activating. Queued events will use the new secret.'
-    : 'Send this delivery again to the configured destination.';
+    : 'Send the same event to ' + action.output.name + ' again? The receiver may have processed the previous attempt. Check its records and deduplicate by origin and event ID.';
   async function apply() {
     setError('');
     try {
       if (action.kind === 'state') { await outputState(action.output, action.state); onDone(); }
-      else if (action.kind === 'test') { await testOutput(action.output.id); onDone(); }
+      else if (action.kind === 'test') onDone(undefined, await testOutput(action.output.id));
       else if (action.kind === 'duplicate') onDone(await duplicateOutput(action.output.id));
       else if (action.kind === 'rotate') onDone(await rotateWebhookSecret(action.output));
-      else { await replayDelivery(action.output.id, action.delivery.id); onDone(); }
+      else onDone(undefined, await replayDelivery(action.output.id, action.delivery.id));
     } catch (err) {
       setError(action.kind === 'rotate' && err instanceof ApiError && err.status === 409
         ? 'Refresh and check that the output is paused or a draft. Wait for tests and active sends to finish.'
         : operationError(err));
     }
   }
-  return <ConfirmDialog isOpen title={title} message={message} confirmLabel={action.kind === 'rotate' ? 'Rotate secret' : 'Confirm'}
-    variant={action.kind === 'rotate' || (action.kind === 'state' && action.state === 'REVOKED') ? 'danger' : 'primary'} error={error}
-    onCancel={onCancel} onConfirm={apply} />;
+  return <ConfirmDialog isOpen title={title} message={message} confirmLabel={action.kind === 'rotate' ? 'Rotate secret' :
+    action.kind === 'replay' ? 'Replay delivery' : action.kind === 'test' ? 'Send test' : 'Confirm'}
+    variant={action.kind === 'rotate' || action.kind === 'replay' || (action.kind === 'state' && action.state === 'REVOKED') ? 'danger' : 'primary'} error={error}
+    onCancel={onCancel} onConfirm={apply}>
+    {action.kind === 'replay' && <p className="break-all text-xs">Event <code>{action.delivery.event_id}</code></p>}
+  </ConfirmDialog>;
 }
 
 function LinkedOutputForm({ query, triggers, onCreated, onCancel }: {
@@ -122,6 +131,14 @@ function LinkedOutputForm({ query, triggers, onCreated, onCancel }: {
   </Card>;
 }
 
+function Queued({ receipt }: { receipt: Delivery }) {
+  return <>{receipt.test ? 'Test' : 'Replay'} queued.{' '}
+    <Link className="break-all underline underline-offset-2" to={deliveryMonitorLink(receipt)}>
+      Track event {receipt.event_id}
+    </Link>
+  </>;
+}
+
 function OutputsContent() {
   const { items, triggers, loading, error, reload } = useOutputs();
   const { lost } = useConnectivity();
@@ -139,7 +156,7 @@ function OutputsContent() {
   }
   const [action, setAction] = useState<Action | null>(null);
   const { reveal } = useOutletContext<IntegrationContext>();
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<React.ReactNode>('');
   function created(result: CreatedOutput) {
     if (result.webhook_secret) reveal({ kind: 'webhook', value: result.webhook_secret });
     if (!action) closeForm();
@@ -148,11 +165,11 @@ function OutputsContent() {
       ? 'Webhook secret rotated. Update the receiver before activating this output.'
       : 'Output draft created.');
   }
-  function done(result?: CreatedOutput) {
+  function done(result?: CreatedOutput, receipt?: Delivery) {
     if (result) return created(result);
     setAction(null);
     reload();
-    setNotice(action?.kind === 'test' ? 'Test queued. Check the outcome in Delivery Monitor.' : 'Output state updated.');
+    setNotice(receipt ? <Queued receipt={receipt} /> : 'Output state updated.');
   }
   return <section className="space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-2">
@@ -169,7 +186,7 @@ function OutputsContent() {
     {notice && <p role="status" className="text-emerald-700">{notice}</p>}
     {loading && <Card><RemoteLoadingState subject="outputs" /></Card>}
     {!loading && !lost && !error && (items.length ? <OutputTable items={items} select={setAction} />
-      : <Card><RemoteEmptyState title="No outputs configured" description="Create a draft to review its destination and sources before activation." /></Card>)}
+      : !creating && !linked && <Card><RemoteEmptyState title="No outputs configured" description="Choose New output to select a destination and sources. Review the draft before you activate it." /></Card>)}
     {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={done} />}
   </section>;
 }
@@ -179,6 +196,16 @@ function DeliveryContent() {
   const { lost } = useConnectivity();
   const [params, setParams] = useSearchParams();
   const id = params.get('output') || '';
+  const status = deliveryStates.find(value => value === params.get('status'));
+  const trace = params.get('trace_id') || '';
+  const [draft, setDraft] = useState(trace);
+  const invalid = !!draft.trim() && !canonicalId(draft.trim());
+  function filter(nextStatus?: Delivery['status'], nextTrace = trace) {
+    const next = new URLSearchParams({ output: id });
+    if (nextStatus) next.set('status', nextStatus);
+    if (nextTrace) next.set('trace_id', nextTrace);
+    setParams(next);
+  }
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [page, setPage] = useState<{ items: Delivery[]; next_cursor: string | null } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -188,12 +215,18 @@ function DeliveryContent() {
   const cursor = cursors[cursors.length - 1];
   const selected = outputs.items.find(item => item.id === id);
   const [pageOutput, setPageOutput] = useState('');
+  const [queued, setQueued] = useState<Delivery | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     setPage(null); setError(''); setPageOutput(id);
     if (!selected || outputs.loading || outputs.error) { setLoading(false); return () => controller.abort(); }
     setLoading(true);
-    outputDeliveries(id, controller.signal, cursor || undefined)
+    if (trace && !canonicalId(trace)) {
+      setLoading(false);
+      setError('Invalid event or delivery ID. Clear the filters to show all deliveries.');
+      return () => controller.abort();
+    }
+    outputDeliveries(id, controller.signal, cursor || undefined, { status, trace_id: trace })
       .then(data => { if (!controller.signal.aborted) setPage(data); })
       .catch(err => {
         if (controller.signal.aborted) return;
@@ -201,7 +234,7 @@ function DeliveryContent() {
         else setError(operationError(err));
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [id, cursor, refresh, selected, outputs.loading, outputs.error]);
+  }, [id, cursor, refresh, selected, outputs.loading, outputs.error, status, trace]);
   return <section className="space-y-4">
     <Card title="Deliveries" action={<Button size="sm" variant="outline" icon={<RefreshCw size={14} />}
       disabled={lost || loading || outputs.loading} onClick={() => {
@@ -212,7 +245,11 @@ function DeliveryContent() {
           <SelectControl className="mt-1 w-full" value={id} disabled={outputs.loading || !!outputs.error}
             onChange={e => { setParams(e.target.value ? { output: e.target.value } : {}); setCursors([null]); }}>
             <option value="">Select output</option>
-            {outputs.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {groupDestinations(outputs.items).map(group => <optgroup key={group.name} label={group.name}>
+              {group.items.map(item => <option key={item.id} value={item.id}>
+                {item.name} · {item.kind === 'mqtt' ? 'MQTT' : 'HTTPS'} · {item.failed} failed
+              </option>)}
+            </optgroup>)}
           </SelectControl>
         </label>
         {selected && <div className="flex flex-wrap items-center gap-2 pb-1">
@@ -220,6 +257,27 @@ function DeliveryContent() {
           <span>{selected.pending} pending · {selected.failed} failed</span>
         </div>}
       </div>
+      {selected && <form className="mb-3 flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        if (!invalid) filter(status, draft.trim());
+      }}>
+        <label className="fx-field-label">Delivery status
+          <SelectControl className="mt-1 block" value={status || ''}
+            onChange={e => filter(deliveryStates.find(v => v === e.target.value), trace)}>
+            <option value="">All statuses</option>
+            {deliveryStates.map(v => <option key={v} value={v}>{v[0] + v.slice(1).toLowerCase()}</option>)}
+          </SelectControl>
+        </label>
+        <label className="fx-field-label min-w-0 flex-1 sm:min-w-64">Event or delivery ID
+          <TextInput className="mt-1 w-full" value={draft} onChange={e => setDraft(e.target.value)}
+            placeholder="Paste the UUID from the receiver or a delivery" aria-invalid={invalid} />
+        </label>
+        <Button type="submit" disabled={invalid}>Find</Button>
+        <Button type="button" variant="outline" onClick={() => { setDraft(''); filter(undefined, ''); }}>Clear</Button>
+        {invalid && <p role="alert" className="w-full text-xs text-fx-primary">Enter a full UUID including hyphens.</p>}
+        {selected.state === 'REVOKED' && <p className="w-full text-xs text-fx-muted">Revoked output. Retained history is read-only.</p>}
+      </form>}
+      {queued && <p role="status" className="mb-3 text-emerald-700"><Queued receipt={queued} /></p>}
       {(error || outputs.error) && <InlineNotice>{error || outputs.error}</InlineNotice>}
       {(loading || outputs.loading) && <RemoteLoadingState subject="deliveries" />}
       {!outputs.loading && !outputs.error && !selected && <p className="py-5 text-fx-muted">
@@ -227,7 +285,9 @@ function DeliveryContent() {
           ? 'Select an output to see its delivery history.' : 'Create an output to start tracking deliveries.'}
       </p>}
       {selected && page && pageOutput === id && !outputs.loading && !outputs.error && <>
-        <DeliveryTable rows={page.items} output={selected} replay={delivery => setAction({ kind: 'replay', output: selected, delivery })} />
+        {!page.items.length && (status || trace) ? <p className="py-6 text-center text-fx-muted" role="status">
+          No retained deliveries match these filters for this output.
+        </p> : <DeliveryTable rows={page.items} output={selected} replay={delivery => setAction({ kind: 'replay', output: selected, delivery })} />}
         {(cursors.length > 1 || page.next_cursor) && <nav aria-label="Delivery pages" className="flex items-center justify-end gap-3 py-2">
           <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
           <span aria-live="polite">Page {cursors.length}</span>
@@ -238,8 +298,8 @@ function DeliveryContent() {
       </>}
     </Card>
     <IntegrationMetricsCard outputId={selected?.id || ''} />
-    {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={() => {
-      setAction(null); outputs.reload(); setRefresh(n => n + 1);
+    {action && <ActionConfirmation action={action} onCancel={() => setAction(null)} onDone={(_, receipt) => {
+      setQueued(receipt ?? null); setAction(null); outputs.reload(); setRefresh(n => n + 1);
     }} />}
   </section>;
 }
@@ -250,4 +310,8 @@ function Authorized({ children }: { children: React.ReactNode }) {
     ? <>{children}</> : <InlineNotice>Administrator access is required.</InlineNotice>;
 }
 export function OutputsPage() { return <Authorized><OutputsContent /></Authorized>; }
-export function DeliveryMonitorPage() { return <Authorized><DeliveryContent /></Authorized>; }
+export function DeliveryMonitorPage() {
+  // Reset the cursor, expanded row and draft together, including on browser Back.
+  const [params] = useSearchParams();
+  return <Authorized><DeliveryContent key={params.toString()} /></Authorized>;
+}

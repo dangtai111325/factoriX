@@ -125,6 +125,7 @@ class Sample:
     quality: str | None = "GOOD"
     source_time: datetime | None = None
     received_time: datetime | None = None
+    origin_epoch: int | None = None
 
     @property
     def ts(self) -> datetime | None:
@@ -193,6 +194,8 @@ class SignalInfo:
     data_type: str = ""
     unit: str | None = None
     active: bool = True
+    origin_installation_id: str | None = None
+    revision: int | None = None
 
 
 def _norm_id(value: Any) -> str:
@@ -229,6 +232,8 @@ class Catalog:
                 data_type=str(item.get("data_type") or ""),
                 unit=item.get("unit"),
                 active=bool(item.get("active", True)),
+                revision=item.get("revision"),
+                origin_installation_id=_norm_id(item["origin_installation_id"]) if item.get("origin_installation_id") else None,
             )
             self.signals[sig.id] = sig
         self.types: set[str] = set(types or ()) | {r.type_key for r in self.resources.values() if r.type_key}
@@ -1361,6 +1366,16 @@ class _Builder:
 
 
 @dataclass
+class CoalesceTrace:
+    """Decisions actually taken for one field, never copies of signal values."""
+
+    reads: set[str] = field(default_factory=set)
+    calls: int = 0
+    fallbacks: int = 0
+    unresolved: int = 0
+
+
+@dataclass
 class EvalContext:
     now: datetime
     samples: Mapping[str, Sample | None] = field(default_factory=dict)
@@ -1369,6 +1384,7 @@ class EvalContext:
     lookup: Callable[[str, datetime], Sample | None] | None = None
     state: FilterState | None = None
     labels: Mapping[str, str] = field(default_factory=dict)
+    coalesce_trace: CoalesceTrace | None = None
 
 
 def _label(ctx: EvalContext, ref: TokenRef) -> str:
@@ -1392,6 +1408,8 @@ class _Eval:
     def sample(self, ref: TokenRef) -> Sample | None:
         if self.ctx.catalog is not None and not self.ctx.catalog.signal_live(ref.id):
             raise RuleRuntimeError("MISSING_REF", f"The referenced signal {_label(self.ctx, ref)} no longer exists.")
+        if self.ctx.coalesce_trace is not None:
+            self.ctx.coalesce_trace.reads.add(ref.id)
         return self.ctx.samples.get(ref.id)
 
     def ref_value(self, ref: TokenRef) -> Any:
@@ -1479,10 +1497,17 @@ class _Eval:
         if name == "if":
             return self.ev(args[1]) if _truthy(self.ev(args[0])) else self.ev(args[2])
         if name == "coalesce":
-            for arg in args:
+            trace = self.ctx.coalesce_trace
+            if trace is not None:
+                trace.calls += 1
+            for index, arg in enumerate(args):
                 value = self.ev(arg)
                 if value is not None:
+                    if trace is not None and index > 0:
+                        trace.fallbacks += 1
                     return value
+            if trace is not None:
+                trace.unresolved += 1
             return None
         if name == "now":
             return self.ctx.now

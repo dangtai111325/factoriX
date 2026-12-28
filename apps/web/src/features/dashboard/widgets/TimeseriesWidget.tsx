@@ -19,8 +19,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import type { ThemeTokens, WidgetRendererProps } from '../types';
 import { edgeDisplayName, formatValue, isNumber } from '../format';
 import { useOptionalRuntime } from '../runtime/RuntimeProvider';
-import { sampleAtTime } from '../runtime/timeSync';
+import { measuredAt, visibleCursor } from '../runtime/trend';
 import { formatDuration, historyNotes, isNumericSeries, numericPoints, seriesLegendCaptions, seriesLegendLabels, seriesProvenance, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
+import { bucketBounds, previousPeriod, type Bounds, type Comparison } from './comparison';
 import { dotHtml, EChart, esc, timeAxis, tooltipBase, valueAxisStyle, type ChartOption, type EChartsInstance } from './EChart';
 import { BodyMessage, clamp, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optEnum, optInt, optNum, optNumOrNull, optStr, optThresholds, seriesColor } from './shared';
 
@@ -43,6 +44,8 @@ interface Prepared {
   marks: Array<{ t: number; v: number; q: string }>;
   st: ReturnType<typeof stats>;
   magnitude: number | null;
+  previous: Comparison['line'];
+  bounds: Bounds[];
 }
 
 function magnitudeOf(st: ReturnType<typeof stats>): number | null {
@@ -55,7 +58,7 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
   const variant = optEnum(o, 'variant', ['line', 'area', 'step', 'bar'] as const, 'line');
   const smooth = optBool(o, 'smooth', false);
   const showPoints = optBool(o, 'show_points', false);
-  const stack = optBool(o, 'stack', false);
+  const stackRequested = optBool(o, 'stack', false);
   const legendPos = optEnum(o, 'legend', ['top', 'bottom', 'right', 'hidden'] as const, 'bottom');
   const legendValues = optEnum(o, 'legend_values', ['none', 'last', 'minmaxavg'] as const, 'none');
   const yMin = optNumOrNull(o, 'y_min');
@@ -66,6 +69,9 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
   const areaOpacity = optNum(o, 'area_opacity', 0.2, 0, 1);
   const envelope = optEnum(o, 'envelope', ['off', 'bucket_minmax'] as const, 'off');
   const compareRange = optEnum(o, 'compare_range', ['none', 'previous_equal'] as const, 'none');
+  // A stacked ordinate is cumulative. It cannot be compared to one source's
+  // own historical sample or min/max interval.
+  const stack = stackRequested && compareRange === 'none' && envelope === 'off';
   const playback = optBool(o, 'playback', false);
   const playbackSpeed = optEnum(o, 'playback_speed', ['0.5x', '1x', '2x', '5x', '10x'] as const, '1x');
   const cursorGroup = optStr(o, 'cursor_group', '').trim();
@@ -80,7 +86,10 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
   const syncEnabled = cursorGroup.length > 0 && Boolean(timeSync);
   const syncSubscribe = syncEnabled && timeSync ? timeSync.subscribe : NOOP_SUBSCRIBE;
   const syncGetSnapshot = syncEnabled && timeSync ? timeSync.getSnapshot : GET_IDLE_SYNC_SNAP;
-  const syncSnap = useSyncExternalStore(syncSubscribe, syncGetSnapshot);
+  const pinned = useSyncExternalStore(syncSubscribe, syncGetSnapshot);
+  const syncSnap = useMemo(() => ({
+    ...pinned, cursorA: visibleCursor(pinned.cursorA, timeRange), cursorB: visibleCursor(pinned.cursorB, timeRange),
+  }), [pinned, timeRange.start, timeRange.end]);
 
   const [playing, setPlaying] = useState(false);
   const [playRatio, setPlayRatio] = useState(1);
@@ -121,7 +130,9 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
       }
       notes.push(...historyNotes(s.history, data.series.length > 1 ? legend : undefined));
       const allPts = numericPoints(s.history?.points);
-      const pts = playback && playRatio < 1 ? allPts.filter((p) => p.t <= effectiveEnd) : allPts;
+      const pts = playback && playRatio < 1
+        ? allPts.filter(p => p.t <= effectiveEnd && (!p.bucket || (isNumber(p.bucket.lastTs) && p.bucket.lastTs <= effectiveEnd)))
+        : allPts;
       const { data: d, qs } = withGaps(pts, s.history?.bucket_ms);
       const marks: Prepared['marks'] = [];
       for (const p of pts) {
@@ -129,7 +140,16 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
         if (p.v !== null && (q === 'BAD' || q === 'UNCERTAIN')) marks.push({ t: p.t, v: p.v, q });
       }
       const st = stats(pts);
+      const comparison = compareRange === 'previous_equal' && st.count > 0
+        ? previousPeriod(s.previous, timeRange, effectiveEnd) : null;
+      if (comparison?.note) notes.push(`${legend}: ${comparison.note}`);
+      const bounds = envelope === 'bucket_minmax' ? bucketBounds(pts, { start: timeRange.start, end: effectiveEnd }) : [];
+      if (envelope === 'bucket_minmax' && st.count > 0 && !bounds.length) {
+        notes.push(`${legend}: no bucket bounds · use auto resolution over a longer range`);
+      }
       list.push({
+        previous: comparison?.line ?? null,
+        bounds,
         id: s.binding?.id || `s${i}`,
         name: legend,
         caption: captions[i] || legend,
@@ -184,10 +204,15 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
 
     const marked = list.reduce((a, p) => a + p.marks.length, 0);
     if (qualityMarks && marked) notes.push(`${marked} BAD/UNCERTAIN point${marked > 1 ? 's' : ''} marked`);
-    if (envelope === 'bucket_minmax') notes.push('Min/max variability envelope');
-    if (compareRange === 'previous_equal') notes.push('Comparing vs previous equal period baseline');
+    if (stackRequested && !stack) notes.push('Stacking paused to show individual values');
+    if (list.some(p => p.previous)) notes.unshift('Dashed · previous equal period, original time on hover');
+    const boundCount = list.reduce((n, p) => n + p.bounds.length, 0);
+    if (boundCount > 6000) {
+      for (const p of list) p.bounds = [];
+      notes.push('Over 6,000 min/max intervals · reduce max points or series to show bounds');
+    } else if (boundCount > 0) notes.push('Shaded · bucket min/max over observed times');
     return { list, axisUnits, paneCount, notes: uniqueNotes(notes) };
-  }, [data.series, split, paneMode, theme, qualityMarks, envelope, compareRange, playback, playRatio, effectiveEnd]);
+  }, [data.series, split, paneMode, theme, qualityMarks, envelope, compareRange, playback, playRatio, effectiveEnd, timeRange.start, timeRange.end, stack, stackRequested]);
 
   const { list, axisUnits, paneCount, notes } = prepared;
   const totalPoints = list.reduce((a, p) => a + p.st.count, 0);
@@ -195,7 +220,8 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
   const H = size.height;
   const hasCursors = syncEnabled && (syncSnap.cursorA !== null || syncSnap.cursorB !== null);
   const toolbarH = (playback && H >= 140 ? 28 : 0) + (hasCursors && H >= 130 ? 24 : 0);
-  const showFooter = notes.length > 0 && H >= 120;
+  const comparing = compareRange === 'previous_equal' || envelope === 'bucket_minmax';
+  const showFooter = notes.length > 0 && H >= (comparing ? 72 : 120);
   const chartH = Math.max(40, H - (showFooter ? FOOTNOTE_H : 0) - toolbarH);
   const showLegend = legendPos !== 'hidden' && list.length > 0 && H >= 120 && W >= 180;
   const slider = zoom && paneCount === 1 && chartH >= 260;
@@ -390,19 +416,46 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
           });
         }
       }
-      if (envelope === 'bucket_minmax' && p.st.min !== null && p.st.max !== null) {
-        base.markArea = {
-          silent: true,
-          itemStyle: { color: hexAlpha(p.color, 0.06) },
-          data: [[{ yAxis: p.st.min }, { yAxis: p.st.max }]],
-        };
-      }
       if (i === 0 && syncMarkLines.length) mlData.push(...syncMarkLines);
       if (mlData.length) {
         base.markLine = { silent: true, symbol: 'none', animation: false, data: mlData };
       }
       return base;
     });
+
+    const byId = new Map(list.map(p => [p.id, p]));
+    const priorById = new Map<string, Prepared>();
+    for (const p of list) {
+      // Repeat the legend name to hide/show the whole signal in one click.
+      const axes = { name: p.name, xAxisIndex: isMultiPane ? p.axis : 0, yAxisIndex: p.axis, color: p.color };
+      if (p.previous) {
+        const id = JSON.stringify(['previous', p.id]);
+        priorById.set(id, p);
+        series.push({
+          ...axes, id, type: 'line', data: p.previous.data, connectNulls: false,
+          showSymbol: showPoints || p.previous.data.filter(pt => pt[1] !== null).length === 1,
+          symbol: 'emptyCircle', symbolSize: 5, animation: false,
+          step: variant === 'step' ? 'end' : false,
+          lineStyle: { type: 'dashed', width: Math.max(1, lineWidth - 0.5), opacity: 0.8 },
+        });
+      }
+      if (p.bounds.length) {
+        // Explicit dimensions let both min and max participate in autoscaling.
+        series.push({
+          ...axes, id: JSON.stringify(['bounds', p.id]), type: 'custom', clip: true, silent: true,
+          data: p.bounds, encode: { x: [0, 1], y: [2, 3] }, tooltip: { show: false }, animation: false, z: 1,
+          renderItem: (_params: unknown, api: any) => {
+            const [x0, y0] = api.coord([api.value(0), api.value(3)]);
+            const [x1, y1] = api.coord([api.value(1), api.value(2)]);
+            return {
+              type: 'rect',
+              shape: { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) },
+              style: { fill: hexAlpha(p.color, 0.24) },
+            };
+          },
+        });
+      }
+    }
 
     const tooltip: ChartOption = {
       id: 'tt',
@@ -415,18 +468,22 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
         const t = arr[0].axisValue as number;
         const rows: string[] = [];
         for (const pr of arr) {
-          const p = list[pr.seriesIndex];
+          const prior = priorById.get(pr.seriesId);
+          const p = prior ?? byId.get(pr.seriesId);
           if (!p) continue;
           const v = Array.isArray(pr.value) ? pr.value[1] : pr.data?.[1];
           if (v === null || v === undefined) continue;
-          const pt = p.data[pr.dataIndex];
-          const q = (p.qs[pr.dataIndex] || '').toUpperCase();
+          const selected = prior?.previous ?? p;
+          const pt = selected.data[pr.dataIndex];
+          const q = (selected.qs[pr.dataIndex] || '').toUpperCase();
           const qText = q === 'GOOD' ? '' : q ? q.charAt(0) + q.slice(1).toLowerCase() : 'Quality unknown';
           const qColor = q === 'BAD' ? theme.bad : q === 'UNCERTAIN' ? theme.warning : theme.text_muted;
-          const at = pt && Math.abs(pt[0] - t) > 999 ? ` <span style="color:${theme.text_muted}">at ${esc(timeTick(pt[0], 0))}</span>` : '';
+          const at = prior && pt
+            ? ` <span style="color:${theme.text_muted}">${esc(timeFull(pt[0] - span))}</span>`
+            : pt && Math.abs(pt[0] - t) > 999 ? ` <span style="color:${theme.text_muted}">at ${esc(timeTick(pt[0], 0))}</span>` : '';
           rows.push(
-            `<div style="display:flex;align-items:center;gap:8px;line-height:1.6">${dotHtml(p.color)}<span style="flex:1;color:${theme.text_muted};max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>` +
-              `<b style="font-variant-numeric:tabular-nums;color:${theme.text}">${esc(fmt(v))}</b>${qText ? `<span style="color:${qColor};font-size:11px">${esc(qText)}</span>` : ''}${at}</div>`,
+            `<div style="display:flex;align-items:center;gap:8px;line-height:1.6">${dotHtml(p.color)}<span style="flex:1;color:${theme.text_muted};max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${prior ? 'Previous · ' : ''}${esc(p.name)}</span>` +
+              `<b style="font-variant-numeric:tabular-nums;color:${theme.text}">${esc(fmt(v))}${p.unit ? ' ' + esc(p.unit) : ''}</b>${qText ? `<span style="color:${qColor};font-size:11px">${esc(qText)}</span>` : ''}${at}</div>`,
           );
         }
         return `<div style="font-weight:600;margin-bottom:4px">${esc(timeFull(t))}</div>${rows.join('') || `<div style="color:${theme.text_muted}">No value</div>`}`;
@@ -505,8 +562,8 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
   if (!data.series.length) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind one or more numeric sources' : null} />;
 
   const primarySeries = data.series[0];
-  const cursorAText = syncSnap.cursorA !== null && primarySeries?.history ? formatValue(sampleAtTime(primarySeries.history.points, syncSnap.cursorA).value) : null;
-  const cursorBText = syncSnap.cursorB !== null && primarySeries?.history ? formatValue(sampleAtTime(primarySeries.history.points, syncSnap.cursorB).value) : null;
+  const cursorAText = syncSnap.cursorA !== null && primarySeries?.history ? formatValue(measuredAt(primarySeries.history.points, syncSnap.cursorA)) : null;
+  const cursorBText = syncSnap.cursorB !== null && primarySeries?.history ? formatValue(measuredAt(primarySeries.history.points, syncSnap.cursorB)) : null;
 
   return (
     <div style={{ width: W, height: H, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>

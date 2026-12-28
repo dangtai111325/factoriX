@@ -16,6 +16,7 @@ from factorix.modules.live_state import TDengineLiveStateProvider
 from factorix.modules.providers import LiveSignalRecord, RecordingPolicyEvaluator
 from factorix.modules.recording_policy import DefaultRecordingPolicyEvaluator
 from factorix.application.live.latest_api import RejectionThrottle
+from factorix.platform import telemetry_profile as profile
 from factorix.platform.broker import BrokerConfig, RabbitMQConsumer
 from factorix_core.contracts.runtime_status import QUEUES_SCHEMA_VERSION
 from factorix.platform.tdengine import TDEngineClient
@@ -61,15 +62,15 @@ class IngestionWorker(
         tdengine: TDEngineClient,
         broker_cfg: BrokerConfig | None = None,
         instance_id: str = DEFAULT_INSTANCE_ID,
-        batch_size: int = 200,
-        flush_ms: int = 20,
+        batch_size: int = profile.INGESTION_BATCH_SIZE,
+        flush_ms: int = profile.INGESTION_FLUSH_MS,
         shadow_pg: bool = False,
         recording_evaluator: RecordingPolicyEvaluator | None = None,
         live_provider: TDengineLiveStateProvider | None = None,
         db_dsn_for_notify: str | None = None,
         enable_gap_sweep: bool = True,
         update_connection_liveness: bool = True,
-        replay_batch_size: int = 500,
+        replay_batch_size: int = profile.INGESTION_REPLAY_BATCH_OBS,
     ) -> None:
         self.pg = pg_store
         self.td = tdengine
@@ -191,40 +192,70 @@ class IngestionWorker(
             await self._legacy_consumer.start()
             await self._live_consumer.start()
 
-    async def stop(self, *, drain_timeout_s: float = 15.0) -> None:
+    async def stop(self, *, drain_timeout_s: float = 15.0) -> bool:
+        """Drain both lanes concurrently, leaving room inside the host's 25s stop limit."""
+        # Only retries of work already admitted during this drain count.
+        # Previous transient failures and deliveries refused on shutdown
+        # (REQUEUE_ON_STOP) are independent of the worker's final writes.
+        retries_at_stop = self.metrics.retried_total
         self._stopping = True
         self._stop_event.set()
-        if self._live_consumer is not None:
-            await self._live_consumer.stop(drain_timeout_s=drain_timeout_s)
-        if self._legacy_consumer is not None:
-            await self._legacy_consumer.stop(drain_timeout_s=drain_timeout_s)
-        elif self._consumer is not None:
-            await self._consumer.stop(drain_timeout_s=drain_timeout_s)
         self._wake_batcher.set()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, drain_timeout_s)
+        consumers = (self._live_consumer, self._legacy_consumer or self._consumer)
+        drains = [
+            asyncio.create_task(c.stop(drain_timeout_s=max(0.0, deadline - loop.time())))
+            for c in consumers if c is not None
+        ]
         if self._batcher_task is not None:
-            try:
-                await asyncio.wait_for(self._batcher_task, timeout=drain_timeout_s)
-            except asyncio.TimeoutError:
-                self._batcher_task.cancel()
-                await asyncio.gather(self._batcher_task, return_exceptions=True)
+            drains.append(self._batcher_task)
+        clean = True
+        if drains:
+            done, pending = await asyncio.wait(drains, timeout=max(0.0, deadline - loop.time()))
+            if pending:
+                clean = False
+                logger.warning(
+                    "Ingestion deadline reached: tasks=%d queued_live=%d queued_replay=%d "
+                    "waiting_live=%d waiting_replay=%d busy_live=%s busy_replay=%s",
+                    len(pending), len(self._pending_live), len(self._pending_legacy),
+                    self._lane_waiting_msgs[LANE_LIVE], self._lane_waiting_msgs[LANE_LEGACY],
+                    self._lane_busy[LANE_LIVE], self._lane_busy[LANE_LEGACY],
+                )
+                for task in pending:
+                    task.cancel()
+                await asyncio.wait(pending, timeout=1.25)
+            for task in drains:
+                if not task.done() or task.cancelled() or task.exception() is not None or task.result() is False:
+                    clean = False
             self._batcher_task = None
-        for task in (self._heartbeat_task, self._notify_task):
-            if task is not None:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        self._heartbeat_task = None
-        self._notify_task = None
+        background = [t for t in (self._heartbeat_task, self._notify_task) if t is not None]
+        for t in background:
+            t.cancel()
+        if background:
+            _, remaining = await asyncio.wait(background, timeout=1.0)
+            clean = clean and not remaining
+        self._heartbeat_task = self._notify_task = None
+        closing = [self.pg.close()]
         if self._notify_conn is not None and not self._notify_conn.is_closed():
-            try:
-                await self._notify_conn.close()
-            except Exception:  # noqa: BLE001
-                pass
-            self._notify_conn = None
+            closing.append(self._notify_conn.close())
         if self._intent_lock_conn is not None:
-            await self._intent_lock_conn.close()
-            self._intent_lock_conn = None
-            self._intent_owner_lock_key = None
-        await self.pg.close()
+            closing.append(self._intent_lock_conn.close())
+        try:
+            async with asyncio.timeout(2.0):
+                results = await asyncio.gather(*closing, return_exceptions=True)
+                if any(isinstance(result, BaseException) for result in results):
+                    clean = False
+        except TimeoutError:
+            clean = False
+        self._notify_conn = self._intent_lock_conn = self._intent_owner_lock_key = None
+        deferred = self.metrics.retried_total - retries_at_stop
+        if deferred > 0:
+            clean = False
+            logger.warning("Ingestion drain deferred admitted observations for retry: count=%d", deferred)
+        if not clean:
+            logger.error("Ingestion shutdown incomplete. Check unacknowledged deliveries and replay before restart.")
+        return clean
 
     async def _heartbeat_loop(self) -> None:
         while not self._stop_event.is_set():

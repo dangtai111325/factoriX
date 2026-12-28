@@ -1,4 +1,5 @@
 [
+  {"id":"APPLICATION-NO-TRANSPORT","from":"apps/center/src/factorix/application/*","to":"apps/center/src/factorix/transport/*","why":"Application code accepts explicit values. Keep request and dependency wiring in transport."},
   {"id":"ACQ-ONE-WAY","from":"apps/center/src/*","to":"apps/acquisition/src/*","why":"Center runtime does not import acquisition; acquisition can import selected center modules."},
   {"id":"SHARED-NO-CENTER","from":"apps/shared/src/*","to":"apps/center/src/*","why":"Shared contracts must remain usable outside the Center implementation."},
   {"id":"SHARED-NO-ACQUISITION","from":"apps/shared/src/*","to":"apps/acquisition/src/*","why":"Shared wire contracts must not need an OT adapter."},

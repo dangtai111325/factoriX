@@ -83,6 +83,7 @@ class TokenBucket:
         self.tokens = 1.0
         self.updated = clock()
         self.blocked_until = 0.0
+        self._rates: dict[object, float] = {}
         self.set_rate(rate_per_min)
         self.tokens = self.capacity
 
@@ -92,6 +93,15 @@ class TokenBucket:
         self.rate_per_min = rate
         self.capacity = max(1.0, float(int(rate // 4)))
         self.tokens = min(self.tokens, self.capacity)
+
+    def register(self, owner: object, rate: float) -> None:
+        self._rates[owner] = rate if rate > 0 else DEFAULT_RATE_PER_MIN
+        self.set_rate(min(self._rates.values()))
+
+    def unregister(self, owner: object) -> None:
+        self._rates.pop(owner, None)
+        if self._rates:
+            self.set_rate(min(self._rates.values()))
 
     def _refill(self) -> None:
         now = self.clock()
@@ -135,13 +145,17 @@ class TokenBucket:
 _BUCKETS: dict[str, TokenBucket] = {}
 
 
-def bucket_for(host_key: str, rate_per_min: float) -> TokenBucket:
-    """One bucket per host:port shared by all connections; the strictest rate wins."""
+def bucket_for(host_key: str, rate_per_min: float, owner: object) -> TokenBucket:
+    """Share host limits without permanently inheriting a short-lived probe's policy."""
     bucket = _BUCKETS.get(host_key)
     if bucket is None:
+        # Keep idle buckets until an outstanding Retry-After and token debt
+        # have both elapsed, even if a connection is promptly recreated.
+        for key, old in list(_BUCKETS.items()):
+            if not old._rates and old.delay() <= 0 and old.tokens >= old.capacity:
+                del _BUCKETS[key]
         bucket = _BUCKETS[host_key] = TokenBucket(rate_per_min)
-    elif rate_per_min and float(rate_per_min) < bucket.rate_per_min:
-        bucket.set_rate(rate_per_min)
+    bucket.register(owner, float(rate_per_min))
     return bucket
 
 
@@ -178,7 +192,8 @@ class HttpPullConnector:
         self.timeout_s = timeout_s
         self.headers = dict(headers or {})
         self.query = dict(query or {})
-        self.bucket = bucket_for(f"{host.lower()}:{port}", rate_limit_per_min or DEFAULT_RATE_PER_MIN)
+        self._rate_owner = object()
+        self.bucket = bucket_for(f"{host.lower()}:{port}", rate_limit_per_min or DEFAULT_RATE_PER_MIN, self._rate_owner)
         self._client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
@@ -255,7 +270,8 @@ class HttpPullConnector:
                     response = await client.get(url, headers=merged, params=params)
                 break
             except (httpx.RemoteProtocolError, httpx.ReadError):
-                if attempt == 0:
+                # A POST may already have reached the remote service.
+                if attempt == 0 and m == "GET":
                     continue
                 raise ConnectorError("NETWORK", "Cannot connect to HTTP endpoint.")
             except httpx.TimeoutException as exc:
@@ -283,6 +299,7 @@ class HttpPullConnector:
         return await self.request_json("GET", path, headers=headers, max_wait_s=max_wait_s)
 
     async def close(self) -> None:
+        self.bucket.unregister(self._rate_owner)
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()

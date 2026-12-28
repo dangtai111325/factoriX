@@ -23,7 +23,7 @@ from factorix.modules import storage_revisions as SR
 
 TENANT = UUID("9ed2d4e8-1f0c-46f9-a9e0-d25a18492265")
 DB = f"fx_t_{TENANT.hex}"
-STABLE = "st_direct_tph"
+STABLE = "st_direct_rate"
 SIGNAL = uuid4()
 MODEL = uuid4()
 
@@ -58,7 +58,7 @@ class FakeDb:
         if "from storage_objects" in low:
             return None
         if "from signal_definitions" in low:
-            return {"id": SIGNAL, "key": "tph_direct", "data_type": "float64", "unit": "t/h", "raw_inherit": self.raw_inherit}
+            return {"id": SIGNAL, "key": "rate_direct", "data_type": "float64", "unit": "t/h", "raw_inherit": self.raw_inherit}
         return None
 
     async def fetch_all(self, _s: Any, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
@@ -127,7 +127,7 @@ def _sub_spec(**over: Any) -> dict[str, Any]:
     spec = {
         "database": DB,
         "stable": STABLE,
-        "name": "tph_direct",
+        "name": "rate_direct",
         "tag_values": [{"name": "machine_ref", "value": "m-1"}],
         "bindings": [{"source_kind": "signal", "signal_id": str(SIGNAL), "column_name": "value_f64"}],
         "recording": {"mode": "INTERVAL", "interval_ms": 5000, "start_recording": False},
@@ -298,7 +298,7 @@ def test_managed_target_from_storage_binding_reads_stored_interval() -> None:
         "binding_id": str(uuid4()),
         "signal_id": str(SIGNAL),
         "physical_db": DB,
-        "physical_subtable": "tph_direct",
+        "physical_subtable": "rate_direct",
         "td_stable": STABLE,
         "target_column": "value_f64",
         "data_type": "DOUBLE",

@@ -7,13 +7,12 @@
  * - Reductions (`value_mode` ≠ latest) run over the bounded Historian points via `format.reduce` and carry
  *   a mode label ("Avg · 1h") plus fidelity notes (downsampled → bucket averages, truncated, server notes).
  */
+import { displayNumber, displayTimestamp, offsetLabel } from '../../../lib/displayFormat';
 import type { DataState, HistoryData, HistoryPoint, SeriesData } from '../types';
-import { edgeDisplayName, isNumber, reduce, type ValueMode } from '../format';
+import { edgeDisplayName, isNumber, numericEndpoint, numericSummary, reduce, type ValueMode } from '../format';
 
-export interface NumPoint {
-  t: number;
+export interface NumPoint extends HistoryPoint {
   v: number | null;
-  q: string | null;
 }
 
 /** History points with non-numeric values turned into null (a hole, not a zero). */
@@ -22,7 +21,7 @@ export function numericPoints(points: HistoryPoint[] | undefined | null): NumPoi
   const out: NumPoint[] = [];
   for (const p of points) {
     if (!isNumber(p.t)) continue;
-    out.push({ t: p.t, v: isNumber(p.v) ? p.v : null, q: p.q ?? null });
+    out.push({ t: p.t, v: isNumber(p.v) ? p.v : null, q: p.q ?? null, bucket: p.bucket, endpointPolicy: p.endpointPolicy });
   }
   return out;
 }
@@ -77,29 +76,10 @@ export function withGaps(points: NumPoint[], bucketMs: number | null | undefined
   return { data, qs, gaps };
 }
 
-export interface Stats {
-  count: number;
-  min: number | null;
-  max: number | null;
-  avg: number | null;
-  last: number | null;
-}
+export type Stats = ReturnType<typeof numericSummary>;
 
 export function stats(points: NumPoint[]): Stats {
-  let n = 0;
-  let sum = 0;
-  let min = Infinity;
-  let max = -Infinity;
-  let last: number | null = null;
-  for (const p of points) {
-    if (p.v === null) continue;
-    n++;
-    sum += p.v;
-    if (p.v < min) min = p.v;
-    if (p.v > max) max = p.v;
-    last = p.v;
-  }
-  return n ? { count: n, min, max, avg: sum / n, last } : { count: 0, min: null, max: null, avg: null, last: null };
+  return numericSummary(points);
 }
 
 export function quantile(sorted: number[], q: number): number {
@@ -138,19 +118,18 @@ export function rangeLabel(r: { start: number; end: number }): string {
 
 /** Axis tick label adapted to the span of the window. */
 export function timeTick(ms: number, spanMs: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, '0');
-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
-  if (spanMs <= 15 * 60_000) return `${hm}:${p(d.getSeconds())}`;
+  const stamp = displayTimestamp(ms, false);
+  if (stamp === '—') return stamp;
+  const hm = stamp.slice(11, 16);
+  if (spanMs <= 15 * 60_000) return stamp.slice(11);
   if (spanMs <= 36 * 3600_000) return hm;
-  if (spanMs <= 8 * 86400_000) return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${hm}`;
-  return `${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+  const date = stamp.slice(5, 10);
+  return spanMs <= 8 * 86400_000 ? date + ' ' + hm : date;
 }
 
 export function timeFull(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  const stamp = displayTimestamp(ms);
+  return stamp === '—' ? stamp : stamp + ' ' + offsetLabel(ms);
 }
 
 // ------------------------------------------------------------------------------------------ fidelity
@@ -163,14 +142,16 @@ export function historyNotes(h: HistoryData | null | undefined, label?: string):
   const st = (h.status || '').toUpperCase();
   if (st === 'ERROR') out.push(`${pre}history query failed`);
   else if (st === 'PARTIAL') out.push(`${pre}partial history`);
+  if (h.fidelity === 'model_snapshots') out.push(`${pre}recent model snapshots only`);
   if (h.downsampled) out.push(`${pre}downsampled${isNumber(h.bucket_ms) && h.bucket_ms > 0 ? ` (${formatDuration(h.bucket_ms)} buckets)` : ''}`);
-  if (h.truncated) out.push(`${pre}truncated at ${h.points.length.toLocaleString('en-US')} points`);
+  if (h.truncated) out.push(`${pre}truncated at ${displayNumber(h.points.length)} points`);
   for (const n of h.notes || []) if (n) out.push(`${pre}${operatorNote(n)}`);
   return out;
 }
 
 /** Server coverage notes may name internal storage ("Recorded in db.table (col); …"); operators get the meaning only. */
 export function operatorNote(n: string): string {
+  if (/^Recorded in \S+ \([^)]*\) according to its recording policy\.?$/.test(n)) return 'recorded according to policy';
   return /^Recorded in \S+ \([^)]*\); rows are changes only\.?$/.test(n) ? 'recorded changes only' : n;
 }
 
@@ -242,10 +223,11 @@ export function modeValue(s: SeriesData | undefined, mode: ValueMode, range: { s
     value = null;
     notes.push(`${SHORT_MODE[mode]} needs numeric values`);
   }
-  if (h.downsampled) notes.push(mode === 'count' ? 'Downsampled: counts buckets, not samples' : 'Downsampled: computed over bucket averages');
-  if (h.truncated) notes.push(`Truncated at ${pts.length.toLocaleString('en-US')} points`);
+  if (h.downsampled) notes.push('Downsampled: computed from contributing sample counts, endpoints and bucket summaries');
+  if (h.truncated) notes.push(`Truncated at ${displayNumber(pts.length)} points`);
   for (const n of h.notes || []) if (n) notes.push(n);
-  const last = pts.length ? pts[pts.length - 1].t : null;
+  const point = mode === 'first' ? pts.find(numericEndpoint) : pts[pts.length - 1];
+  const last = point?.bucket ? (mode === 'first' ? point.bucket.firstTs : point.bucket.lastTs) : point?.t ?? null;
   const st = (h.status || '').toUpperCase();
   const state: DataState = st === 'ERROR' ? 'bad' : pointsState(pts);
   return { value, state, ts: last, modeLabel: label, notes };
@@ -320,13 +302,13 @@ export function seriesLegendParts(s: SeriesData): string[] {
   return parts.filter(Boolean);
 }
 
-/** Unique legend label of one series: "Edge: Plant A / Line 1 / Machine A / speed_1 (rpm)". */
+/** Unique legend label of one series: "Edge: Operations / Assembly / Main unit / speed (rpm)". */
 export function seriesLegendLabel(s: SeriesData): string {
   return seriesLegendParts(s).join(' / ');
 }
 
 // Reserve user-authored labels before assigning suffixes (e.g. "A", "A", "A (2)").
-function uniqueLabels(labels: string[]): string[] {
+export function uniqueLabels(labels: string[]): string[] {
   const reserved = new Set(labels);
   const counts = new Map<string, number>();
   return labels.map((base) => {
@@ -387,30 +369,88 @@ export interface Pair {
  * Points outside the tolerance are never paired; they are reported as unmatched.
  */
 export function pairByTime(xs: NumPoint[], ys: NumPoint[], toleranceMs: number): { pairs: Pair[]; unmatchedX: number; unmatchedY: number } {
-  const X = xs.filter((p) => p.v !== null).sort((a, b) => a.t - b.t);
-  const Y = ys.filter((p) => p.v !== null).sort((a, b) => a.t - b.t);
+  const X = xs.filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+  const Y = ys.filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
   const tol = Math.max(0, toleranceMs);
-  const cand: Array<[number, number, number]> = []; // [dt, xi, yi]
-  let m = 0; // first Y index with Y[m].t >= t (monotonic over the sorted X)
-  for (let i = 0; i < X.length; i++) {
-    const t = X[i].t;
-    while (m < Y.length && Y[m].t < t) m++;
-    // the two nearest Y on each side are enough for a nearest-first greedy assignment
-    for (let k = Math.max(0, m - 2); k < Math.min(Y.length, m + 2); k++) {
-      const dt = Math.abs(Y[k].t - t);
-      if (dt <= tol) cand.push([dt, i, k]);
+  const pairs: Pair[] = [];
+
+  // The closest remaining cross-series pair must be adjacent on the time axis. Group duplicates
+  // so equal-distance ties always follow X time/index, then Y time/index, including exact matches.
+  const samples = [...X.map((p) => ({ p, x: true })), ...Y.map((p) => ({ p, x: false }))];
+  samples.sort((a, b) => a.p.t - b.p.t); // stable: all X at this time precede all Y at this time
+  const groups: Array<{ t: number; x: boolean; pos: number; end: number; prev: number; next: number }> = [];
+  for (let i = 0; i < samples.length; i++) {
+    const { p, x } = samples[i];
+    const prev = groups.length - 1;
+    const last = groups[prev];
+    if (last && last.t === p.t && last.x === x) last.end++;
+    else {
+      if (last) last.next = groups.length;
+      groups.push({ t: p.t, x, pos: i, end: i + 1, prev, next: -1 });
     }
   }
-  cand.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const usedX = new Uint8Array(X.length);
-  const usedY = new Uint8Array(Y.length);
-  const pairs: Pair[] = [];
-  for (const [, i, k] of cand) {
-    if (usedX[i] || usedY[k]) continue;
-    usedX[i] = 1;
-    usedY[k] = 1;
-    pairs.push({ x: X[i].v as number, y: Y[k].v as number, tx: X[i].t, ty: Y[k].t, qx: X[i].q, qy: Y[k].q });
+  // Heap only contains original neighbours and edges exposed by consumption. Each group
+  // disappears once, keeping memory linear even when the tolerance covers the whole window.
+  const queue = new PairCandidates();
+  const offer = (left: number, right: number) => {
+    if (left < 0 || right < 0) return;
+    const a = groups[left], b = groups[right];
+    const dt = b.t - a.t;
+    if (a.x !== b.x && dt <= tol) queue.push({ dt, xi: a.x ? left : right, yi: a.x ? right : left });
+  };
+  groups.forEach((g, i) => offer(i, g.next));
+  for (let edge = queue.pop(); edge; edge = queue.pop()) {
+    const a = groups[edge.xi], b = groups[edge.yi];
+    if (a.pos >= a.end || b.pos >= b.end) continue;
+    while (a.pos < a.end && b.pos < b.end) {
+      const x = samples[a.pos++].p, y = samples[b.pos++].p;
+      pairs.push({ x: x.v as number, y: y.v as number, tx: x.t, ty: y.t, qx: x.q, qy: y.q });
+    }
+    const left = Math.min(edge.xi, edge.yi), right = Math.max(edge.xi, edge.yi);
+    const before = groups[left].pos === groups[left].end ? groups[left].prev : left;
+    const after = groups[right].pos === groups[right].end ? groups[right].next : right;
+    if (before >= 0) groups[before].next = after;
+    if (after >= 0) groups[after].prev = before;
+    offer(before, after);
   }
   pairs.sort((a, b) => a.tx - b.tx);
   return { pairs, unmatchedX: X.length - pairs.length, unmatchedY: Y.length - pairs.length };
+}
+
+type PairCandidate = { dt: number; xi: number; yi: number };
+function byProximity(a: PairCandidate, b: PairCandidate): number {
+  return a.dt - b.dt || a.xi - b.xi || a.yi - b.yi;
+}
+
+/** Min heap of adjacent X/Y groups. Indices and tie order stay fixed as samples are consumed. */
+class PairCandidates {
+  private heap: PairCandidate[] = [];
+
+  push(entry: PairCandidate): void {
+    const h = this.heap;
+    let i = h.length;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (byProximity(h[parent], entry) <= 0) break;
+      h[i] = h[parent];
+      i = parent;
+    }
+    h[i] = entry;
+  }
+
+  pop(): PairCandidate | undefined {
+    const h = this.heap;
+    const top = h[0], last = h.pop();
+    if (!last || !h.length) return top;
+    let i = 0;
+    while (2 * i + 1 < h.length) {
+      let child = 2 * i + 1;
+      if (child + 1 < h.length && byProximity(h[child + 1], h[child]) < 0) child++;
+      if (byProximity(last, h[child]) <= 0) break;
+      h[i] = h[child];
+      i = child;
+    }
+    h[i] = last;
+    return top;
+  }
 }

@@ -35,6 +35,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.model_evidence import latest_input_metadata, latest_outcomes, receipt_outcomes
 from factorix.domain import rules as R
 from factorix.domain import strict_model as SM
 from factorix.domain.body import BodyContext, CompiledSpec, EvalResult, compile_spec, dumps_ordered, evaluate_detailed
@@ -151,7 +152,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
     if signal_ids is None:
         signals = await fetch_all(
             session,
-            "SELECT id, resource_id, key, display_name, data_type, unit, status FROM signal_definitions WHERE tenant_id = :tenant_id",
+            "SELECT id, resource_id, key, display_name, data_type, unit, status, version FROM signal_definitions WHERE tenant_id = :tenant_id",
             {"tenant_id": tenant_id},
         )
     else:
@@ -159,7 +160,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
         signals = await fetch_all(
             session,
             """
-            SELECT id, resource_id, key, display_name, data_type, unit, status FROM signal_definitions
+            SELECT id, resource_id, key, display_name, data_type, unit, status, version FROM signal_definitions
             WHERE tenant_id = :tenant_id AND id = ANY(:ids)
             """,
             {"tenant_id": tenant_id, "ids": ids},
@@ -180,6 +181,7 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
     sig_list = [
         {
             "id": row["id"],
+            "revision": row.get("version"),
             "resource_id": row["resource_id"],
             "key": row.get("key"),
             "name": row.get("display_name"),
@@ -217,7 +219,8 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
             rep_sigs = await fetch_all(
                 session,
                 """
-                SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status
+                SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status,
+                       rs.origin_installation_id, rs.version
                 FROM replica_signals rs JOIN fleet_installations fi
                   ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
                 JOIN replica_identity_map m ON m.tenant_id=rs.tenant_id AND m.center_id=rs.center_id
@@ -233,6 +236,8 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
                 if str(s["id"]).lower() not in seen_sig:
                     sig_list.append(
                         {
+                            "origin_installation_id": s.get("origin_installation_id"),
+                            "revision": s.get("version"),
                             "id": s["id"],
                             "resource_id": s.get("resource_id"),
                             "key": s.get("key"),
@@ -250,6 +255,8 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
                 for s in rep_map.values():
                     sig_list.append(
                         {
+                            "origin_installation_id": s.get("origin_installation_id"),
+                            "revision": s.get("version"),
                             "id": s["id"],
                             "resource_id": s.get("resource_id"),
                             "key": s.get("key"),
@@ -357,7 +364,8 @@ async def _merge_replica_samples(
         sid = str(row["signal_id"]).lower()
         quality = str(row.get("effective_status") or row.get("quality") or "UNKNOWN").upper()
         if quality != "NO_DATA":
-            samples[sid] = R.Sample(row.get("value"), quality, R.as_utc(row.get("source_time")), R.as_utc(row.get("event_time")))
+            samples[sid] = R.Sample(row.get("value"), quality, R.as_utc(row.get("source_time")),
+                                     R.as_utc(row.get("event_time")), origin_epoch=row.get("data_epoch"))
             qualities[sid] = quality
 
 
@@ -639,7 +647,7 @@ async def evaluate_once(
     result: EvalResult | None = None
     for round_no in range(LOOKUP_ROUNDS + 1):
         final = round_no == LOOKUP_ROUNDS
-        context = BodyContext(catalog=catalog, lookup=lookup_final if final else lookup, qualities=qualities)
+        context = BodyContext(catalog=catalog, lookup=lookup_final if final else lookup, qualities=qualities, capture_coalesce=True)
         result = evaluate_detailed(compiled, samples, context, now, state)
         if not result.pending:
             return result
@@ -662,9 +670,9 @@ async def load_strict_readings(
     *,
     now: datetime | None = None,
 ) -> dict[str, SM.StrictReading]:
-    """Load canonical per-source metadata for strict two-origin models, keyed by lowercase signal id.
+    """Load canonical per-source metadata for strict multi-origin models, keyed by lowercase signal id.
 
-    Strict two-origin mode is Edge-replica only (no local Center fallback). Mirrored signals come
+    Strict multi-origin mode is Edge-replica only (no local Center fallback). Mirrored signals come
     from ``replica_latest`` with confirmed-origin/accessible/active checks and ``event_time``
     (persisted ``acquired_at``) as observed time; Center receive time and device ``source_time``
     are never used.
@@ -697,14 +705,17 @@ def evaluate_strict_model(
     readings: Mapping[str, SM.StrictReading],
     now: datetime,
 ) -> EvalResult:
-    """Evaluate a strict two-Edge model with one shared clock and explicit null/reason coverage."""
+    """Evaluate a strict multi-Edge model with one shared clock and explicit null/reason coverage."""
     strict = compiled.strict or {}
     production_unit = str(strict.get("production_unit") or SM.PRODUCTION_RATE_UNIT)
     power_unit = str(strict.get("power_unit") or SM.POWER_UNIT)
     ratio_unit = str(strict.get("specific_energy_unit") or SM.SPECIFIC_ENERGY_UNIT)
     factory_configs = [factory for factory in (strict.get("factories") or []) if isinstance(factory, Mapping)]
     origins = [str(factory.get("origin_installation_id") or "").lower() for factory in factory_configs]
-    valid_origin_config = len(factory_configs) == 2 and all(origins) and len(set(origins)) == 2
+    valid_origin_config = (
+        SM.STRICT_MIN_ORIGINS <= len(factory_configs) <= SM.STRICT_MAX_ORIGINS
+        and all(origins) and len(set(origins)) == len(factory_configs)
+    )
     factories: list[SM.StrictFactory] = []
     field_readings: dict[str, SM.StrictReading | None] = {}
     for factory in factory_configs:
@@ -816,7 +827,7 @@ async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> No
         "evaluations": [row.get("evaluation_id") for row in state_rows],
         "revisions": [row.get("model_revision") for row in state_rows],
         "epochs": [row.get("evaluation_epoch") for row in state_rows],
-        "outcomes": [json.dumps(row.get("field_outcomes")) for row in state_rows],
+        "outcomes": [json.dumps(latest_outcomes(row)) for row in state_rows],
     }
     params = {
         "ids": [row["group_id"] for row in rows],
@@ -865,7 +876,7 @@ async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> No
             "tids":[r["tenant_id"] for r in verified], "mids":[r["group_id"] for r in verified],
             "ats":[r["sampled_at"] for r in verified], "eids":[r["evaluation_id"] for r in verified],
             "revs":[r["model_revision"] for r in verified], "epochs":[r["evaluation_epoch"] for r in verified],
-            "bodies":[r["body"] for r in verified], "outcomes":[json.dumps(r["field_outcomes"]) for r in verified],
+            "bodies":[r["body"] for r in verified], "outcomes":[json.dumps(r.get("receipt_outcomes", r["field_outcomes"])) for r in verified],
         })
 
     from factorix.modules.history_repository import _active_epoch_for, get_model_snapshot_provider
@@ -973,6 +984,32 @@ async def load_model_rows(session: AsyncSession) -> list[dict[str, Any]]:
 # ============================================================================================
 
 
+async def _lock_current_evaluations(session: AsyncSession, rows: list[dict[str, Any]]) -> set[str]:
+    """Fence a completed batch against edits in other web/worker processes.
+
+    Wait for no editing transaction. A locked model is retried after a fresh
+    definition load, and unrelated models in this transaction keep moving.
+    Keep the share locks through persistence and outbox capture.
+    """
+    if not rows:
+        return set()
+    retained = await fetch_all(session, """
+        SELECT g.id
+          FROM output_groups g
+          JOIN unnest(CAST(:tenants AS uuid[]), CAST(:ids AS uuid[]), CAST(:revisions AS integer[]))
+               AS x(tenant_id, model_id, revision)
+            ON g.id=x.model_id AND g.tenant_id=x.tenant_id AND g.version=x.revision
+         WHERE g.status='ACTIVE' AND g.state='RUNNING' AND g.spec_json IS NOT NULL
+         ORDER BY g.id
+         FOR SHARE OF g SKIP LOCKED
+    """, {
+        "tenants": [row["tenant_id"] for row in rows],
+        "ids": [row["group_id"] for row in rows],
+        "revisions": [row["model_revision"] for row in rows],
+    })
+    return {str(item["id"]) for item in retained}
+
+
 def clamp_sample_ms(value: Any) -> int:
     try:
         number = int(value)
@@ -1019,6 +1056,7 @@ class ModelEngine:
         self._catalogs: dict[str, tuple[float, R.Catalog]] = {}
         self._reload_at = 0.0
         self._task: asyncio.Task[Any] | None = None
+        self._generation = 0
 
     # ---- lifecycle -----------------------------------------------------------------------------
 
@@ -1040,6 +1078,7 @@ class ModelEngine:
 
     def invalidate(self) -> None:
         """Reload model definitions (and catalogs) at the next cycle."""
+        self._generation += 1
         self._reload_at = 0.0
         self._catalogs.clear()
         _signal_meta_cache.clear()
@@ -1123,8 +1162,12 @@ class ModelEngine:
 
     async def cycle(self) -> float:
         if time.monotonic() >= self._reload_at:
+            generation = self._generation
             async with self._session() as session:
-                self.apply_rows(await load_model_rows(session))
+                definitions = await load_model_rows(session)
+            if generation != self._generation:
+                return MIN_SLEEP_S
+            self.apply_rows(definitions)
             self._reload_at = time.monotonic() + RELOAD_EVERY_S
         started = time.monotonic()
         now = utcnow()
@@ -1162,6 +1205,7 @@ class ModelEngine:
             by_tenant.setdefault(model.tenant_id, []).append(model)
         rows: list[dict[str, Any]] = []
         prune: list[str] = []
+        messages: dict[str, tuple[str, dict[str, Any]]] = {}
         recorded: dict[UUID, list[Any]] = {}
         for tenant_id, group in by_tenant.items():
             tenant = UUID(tenant_id)
@@ -1214,10 +1258,13 @@ class ModelEngine:
                         "errors_json": json.dumps(errors, ensure_ascii=False),
                         "error_count": len(errors), "evaluation_id": uuid4(), "model_revision": model.version,
                         "evaluation_epoch": evaluation_epoch, "field_outcomes": field_outcomes(field_quality, errors, source_times),
+                        "input_metadata": latest_input_metadata(result.coalesce_traces, samples, model_qualities, catalog),
                     }
                 )
+                if rows[-1]["input_metadata"]:
+                    rows[-1]["receipt_outcomes"] = receipt_outcomes(rows[-1], result.body, catalog, samples)
                 payload = body_message(model.id, result.text, now, errors, field_quality=field_quality)
-                queue_stream_event(session, "model_body", tenant_id, payload, group_id=model.id)
+                messages[model.id] = (tenant_id, payload)
                 if storage_model_recorder.has_targets(tenant_id, model.id):
                     recorded.setdefault(tenant, []).append(
                         storage_model_recorder.ModelResult(
@@ -1235,13 +1282,31 @@ class ModelEngine:
                     model.samples_since_prune = 0
                     prune.append(model.id)
                 await asyncio.sleep(0)  # yield between models
+        # Check only after the slower catalog and input reads. Do not publish
+        # stale values to the stream, snapshots, replication or recorder.
+        retained = await _lock_current_evaluations(session, rows)
+        skipped = messages.keys() - retained
+        if skipped:
+            log.info("Discarded %d model evaluations pending reload after state changes or concurrent edits", len(skipped))
+            for model_id in skipped:
+                self.models.pop(model_id, None)
+            self.invalidate()
+            rows = [row for row in rows if str(row["group_id"]) in retained]
+            prune = [model_id for model_id in prune if model_id in retained]
+        if not rows:
+            return 0
+        for model_id, (tenant_id, payload) in messages.items():
+            if model_id in retained:
+                queue_stream_event(session, "model_body", tenant_id, payload, group_id=model_id)
         await write_samples(session, rows)
         from factorix.application.replication.capture import capture_model_samples_safely
 
         await capture_model_samples_safely(session, rows)
         # Bound Data Model fields -> durable outbox, in the same transaction as model_state (G-05).
         for tenant, results in recorded.items():
-            await storage_model_recorder.capture_safely(session, tenant, results)
+            active = [item for item in results if item.model_id in retained]
+            if active:
+                await storage_model_recorder.capture_safely(session, tenant, active)
         if prune:
             await prune_snapshots(session, prune)
         return len(rows)

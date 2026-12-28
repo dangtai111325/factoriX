@@ -26,11 +26,11 @@ from factorix_acquisition.config_provider import (
     endpoints_for,
 )
 from factorix_acquisition.connectors.errors import STATE_BY_CODE, ConnectorError
-from factorix_acquisition.connectors.mqtt import MqttConnector
+from factorix_acquisition.connectors.mqtt import Message, MqttConnector
 from factorix_acquisition.driver_registry import create_driver
-from factorix_acquisition.jobs import JobRunner, JobSpec, build_specs
+from factorix_acquisition.jobs import JobRunner, JobSpec, MqttRoutes, build_specs
 from factorix_acquisition.mapping import Sample
-from factorix_acquisition.pg_control import PgControlPlane
+from factorix_acquisition.pg_control import REPORT_BATCH_SIZE, PgControlPlane
 from factorix_acquisition.publisher import BATCH_ROWS, HISTORY_SLICE_S, ObservationPublisher
 from factorix_acquisition.timeutil import iso_ms, now_iso
 from factorix_core.contracts.runtime_status import QUEUES_SCHEMA_VERSION
@@ -49,7 +49,8 @@ ACKED_RETENTION = timedelta(minutes=2)
 DEGRADE_INTERVALS = 3
 MIN_DEGRADE_S = 10.0
 HEARTBEAT_WRITE_TIMEOUT_S = 4.0
-COMMISSION_BUDGET_S = 25.0
+COMMISSION_BUDGET_S = 30.0
+COMMISSION_RESULT_RESERVE_S = 2.0
 REPORT_WRITE_TIMEOUT_S = 6.0
 
 
@@ -144,6 +145,7 @@ class AcquisitionRuntime:
         self.leader_since: str | None = None
         # Time of the last successful connection-report flush (P6: Center tells "report late" apart).
         self.last_report_at: str | None = None
+        self._report_cursor = 0
         self.job_health: dict[str, JobHealth] = {}
 
         self.revision = 0
@@ -160,11 +162,12 @@ class AcquisitionRuntime:
         self._backoff_reset_event = asyncio.Event()
         self._unflushed = 0
         self._is_leader = leader_lock is None
+        self._leadership_generation = 0
         self._stopping = False
 
         self.config_ok = True
         self.activation_error: str | None = None
-        self.commissioner = Commissioner(self.control_plane.finish_commissioning, self.allowlist_for, self.secret)
+        self.commissioner = Commissioner(self.control_plane.finish_commissioning, self.allowlist_for, self.secret, self.ca_certificate)
         self.publisher._on_wake = self._wake_flusher
         self.publisher._on_broker_restored = self._on_broker_restored
 
@@ -180,6 +183,9 @@ class AcquisitionRuntime:
 
     async def secret(self, secret_ref: str) -> str:
         return await self.config_provider.secrets.get(secret_ref)
+
+    async def ca_certificate(self, tenant_id: str, ref: str) -> str:
+        return await self.config_provider.secrets.get_ca(tenant_id, ref)
 
     def allowlist_for(self, protocol: str, config: dict[str, Any]) -> list[AllowedEndpoint]:
         legacy = {"modbus_tcp", "opcua", "mqtt", "http", "websocket"}
@@ -199,6 +205,31 @@ class AcquisitionRuntime:
             self.connectors[spec.connection_id] = (spec.connection_fingerprint, connector)
             return connector
 
+    def mqtt_event_sink(self, connection_id: str):
+        # Install all event destinations before the persistent client opens:
+        # queued PUBLISH packets can arrive before individual jobs subscribe.
+        targets = [(spec, MqttRoutes(spec.fields, spec.config)) for spec in self.specs.values()
+                   if spec.connection_id == connection_id]
+        if not targets or any(qos != 1 for _, routes in targets for qos in routes.topics.values()):
+            raise ConnectorError("CONFIG", "ALL_EVENTS requires QoS 1 on the shared MQTT connection.")
+
+        async def store(
+            message: Message, invalid: bool, *, event_key: bytes | None = None,
+        ) -> int | tuple[int, int]:
+            if not self._is_leader:
+                raise ConnectorError("CENTER", "MQTT event arrived after leadership ended.")
+            batches = [(spec, samples) for spec, routes in targets if (samples := routes.event_samples(message, invalid))]
+            if not batches:
+                return 0
+            count = await self.publisher.persist_mqtt_events(batches, event_key=event_key)
+            for spec, samples in batches:
+                self.record_ok(connection_id, None, len(samples), message[2], job_id=spec.job_id)
+            if event_key is not None:
+                return count, sum(len(samples) for _, samples in batches) - count
+            return count
+
+        return store
+
     async def _create_connector(self, spec: JobSpec) -> Any:
         return await create_driver(self, spec)
 
@@ -215,6 +246,8 @@ class AcquisitionRuntime:
     # ------------------------------------------------------------------ samples & states
 
     async def emit(self, spec: JobSpec, samples: list[Sample]) -> int:
+        if not self._is_leader:
+            return 0
         return await self.publisher.emit(spec, samples, revision=self.revision)
 
     def _state(self, connection_id: str) -> dict[str, Any]:
@@ -301,7 +334,9 @@ class AcquisitionRuntime:
             return None, None, None
         return "UP", None, None
 
-    def connection_report(self, *, reset: bool = False) -> dict[str, dict[str, Any]]:
+    def connection_report(
+        self, *, checkpoints: dict[str, list[tuple[JobHealth, int, int, int]]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
         report: dict[str, dict[str, Any]] = {}
         if not self.snapshot:
             return report
@@ -356,13 +391,40 @@ class AcquisitionRuntime:
                 last = max(recent, key=lambda h: h.last_error_mono or 0.0)
                 entry["warning"] = f"Intermittent errors: {last.last_error_code}: {last.last_error}"[:500]
             report[cid] = entry
-            if reset:
-                self._state(cid)["samples"] = 0
-                for health in healths:
-                    health.samples = 0
-                    health.reads_ok = 0
-                    health.reads_failed = 0
+            if checkpoints is not None:
+                checkpoints[cid] = [(h, h.samples, h.reads_ok, h.reads_failed) for h in healths]
         return report
+
+    async def _flush_connection_reports(self) -> None:
+        # Capture object identities as well as counter deltas. Jobs can be
+        # restarted and new samples can arrive while a transaction is in flight.
+        checkpoints: dict[str, list[tuple[JobHealth, int, int, int]]] = {}
+        reports = self.connection_report(checkpoints=checkpoints)
+        states = {cid: (state, state["samples"]) for cid, state in self.conn_states.items() if cid in reports}
+        ids = sorted(reports)
+        batch_count = (len(ids) + REPORT_BATCH_SIZE - 1) // REPORT_BATCH_SIZE
+        first = self._report_cursor
+        for offset in range(batch_count):
+            if not self._is_leader:
+                return
+            index = (first + offset) % batch_count
+            start = index * REPORT_BATCH_SIZE
+            batch = {cid: reports[cid] for cid in ids[start : start + REPORT_BATCH_SIZE]}
+            # A persistent lock or timeout must not starve later connections.
+            self._report_cursor = (index + 1) % batch_count
+            await self.control_plane.flush_connection_reports(batch)
+            # A successful transaction may report zero changed rows if health
+            # was already current. Retire exactly the evidence in this batch.
+            for cid in batch:
+                if cid in states:
+                    state, count = states[cid]
+                    state["samples"] -= count
+                for health, samples, ok, failed in checkpoints.get(cid, ()):
+                    health.samples -= samples
+                    health.reads_ok -= ok
+                    health.reads_failed -= failed
+        self._report_cursor = 0
+        self.last_report_at = now_iso()
 
     def runtime_info(self) -> dict[str, Any]:
         """Facts Center needs to judge evidence: when acquisition started / became leader, which connections run jobs."""
@@ -545,14 +607,22 @@ class AcquisitionRuntime:
                 self.job_tasks.pop(job_id, None)
 
     async def _stop_all_jobs_and_connectors(self) -> None:
-        for job_id in list(self.job_tasks):
-            await self._stop_job(job_id)
+        # Signal every OT task before waiting for even one driver's cleanup.
+        # A slow unsubscribe must not let the other jobs keep reading as standby.
+        for _, connector in self.connectors.values():
+            if isinstance(connector, MqttConnector) and connector.store_events is not None:
+                connector.preserve_subscriptions = True
+        jobs = list(self.job_tasks.items())
+        tasks = [task for _, task in jobs] + list(self._commands)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for job_id, task in jobs:
+            if self.job_tasks.get(job_id) is task:
+                self.job_tasks.pop(job_id, None)
         for cid in list(self.connectors):
             await self._close_connector(cid)
-        for task in list(self._commands):
-            task.cancel()
-        if self._commands:
-            await asyncio.gather(*list(self._commands), return_exceptions=True)
 
     # ------------------------------------------------------------------ health & heartbeat
 
@@ -568,6 +638,14 @@ class AcquisitionRuntime:
             cid: {
                 "pending": connector.queue_length,
                 "dropped": connector.dropped,
+                "coalesced": connector.coalesced,
+                "durable_rows": connector.durable_rows,
+                "deduplicated_rows": connector.deduplicated_rows,
+                "durable_pending": connector.durable_pending,
+                "redeliveries": connector.redeliveries,
+                "durable_rows_with_dup_flag": connector.durable_rows_with_dup_flag,
+                "event_errors": connector.event_errors,
+                "unprotected": connector.unprotected,
                 "connects": connector.connects,
                 "disconnects": connector.disconnects,
                 "session_present": connector.session_present,
@@ -592,7 +670,6 @@ class AcquisitionRuntime:
             or ("RabbitMQ broker unavailable." if not self.publisher.broker_ok else None)
             or (f"{missing_jobs} of {runtime['jobs_expected']} acquisition jobs are not running." if missing_jobs > 0 else None)
         )
-        reports = self.connection_report(reset=True)
         # The liveness heartbeat goes first and is bounded on its own: a slow or failing health flush
         # (row locks, PG hiccup) must never make Center believe the collector is offline.
         heartbeat_error: BaseException | None = None
@@ -613,9 +690,8 @@ class AcquisitionRuntime:
             )
         except Exception as exc:  # noqa: BLE001 - still try to flush connection evidence
             heartbeat_error = exc
-        if reports:
-            await bounded(self.control_plane.flush_connection_reports(reports), timeout=REPORT_WRITE_TIMEOUT_S)
-        self.last_report_at = now_iso()
+        if self._is_leader:
+            await bounded(self._flush_connection_reports(), timeout=REPORT_WRITE_TIMEOUT_S)
         if heartbeat_error is not None:
             raise heartbeat_error
 
@@ -623,16 +699,18 @@ class AcquisitionRuntime:
         if self.health_path is None:
             return
         try:
+            waiting = bool(getattr(self.leader_lock, "waiting_for_database", False))
             self.health_path.parent.mkdir(parents=True, exist_ok=True)
             self.health_path.write_text(
                 json.dumps(
                     {
-                        "ok": ok,
+                        "ok": ok and not waiting,
                         "leader": self._is_leader,
+                        "leader_state": "WAITING_FOR_DATABASE" if waiting else ("ACTIVE" if self._is_leader else "STANDBY"),
                         "pending": self.publisher.spool.pending_count(),
                         "fast_buffered": self.publisher.fast_buffered,
                         "revision": self.revision,
-                        "config_ok": self.config_ok,
+                        "config_ok": self.config_ok and not waiting,
                         "broker_ok": self.publisher.broker_ok,
                         "jobs": len(self.job_tasks),
                         "at": now_iso(),
@@ -646,14 +724,16 @@ class AcquisitionRuntime:
     # ------------------------------------------------------------------ commissioning
 
     async def _run_command(self, job: dict[str, Any]) -> None:
+        deadline = float(job.get("_deadline") or time.monotonic() + COMMISSION_BUDGET_S)
+        remaining = deadline - time.monotonic() - COMMISSION_RESULT_RESERVE_S
         try:
-            # Center reaps a RUNNING command after 30 s with a bare "timed out". Finish earlier with
-            # a real diagnostic so the operator sees what was slow.
-            await bounded(self.commissioner.run(job), timeout=COMMISSION_BUDGET_S)
+            if remaining <= 0:
+                raise TimeoutError
+            await bounded(self.commissioner.run(job), timeout=remaining)
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            logger.warning("Commissioning command %s did not finish within %.0f s", job.get("id"), COMMISSION_BUDGET_S)
+            logger.warning("Commissioning command %s reached the server deadline", job.get("id"))
             try:
                 await bounded(
                     self.control_plane.finish_commissioning(
@@ -661,14 +741,15 @@ class AcquisitionRuntime:
                         {
                             "status": "FAILED",
                             "error_code": "TIMEOUT",
+                            "_claimed_at": job.get("_claimed_at"),
                             "diagnostic": (
-                                f"The source did not answer within {int(COMMISSION_BUDGET_S)} s. "
+                                "The commissioning deadline was reached before the operation completed. "
                                 "Check that the device is reachable and the address is correct, then test again."
                             ),
                             "stages": [],
                         },
                     ),
-                    timeout=5.0,
+                    timeout=max(0.01, deadline - time.monotonic()),
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.info("Could not report commissioning timeout for %s: %r", job.get("id"), exc)
@@ -681,7 +762,12 @@ class AcquisitionRuntime:
         available = max(0, 4 - len(self._commands))
         if available <= 0:
             return 0
+        generation = self._leadership_generation
         jobs = await self.control_plane.claim_commissioning_jobs(limit=available)
+        if not self._is_leader or generation != self._leadership_generation:
+            # Leave the claim for the existing expiry policy. Never start an
+            # OT request from a claim returned after losing the leader lock.
+            return 0
         for job in jobs:
             task = asyncio.create_task(self._run_command(job), name=f"command:{job.get('id')}")
             self._commands.add(task)
@@ -704,7 +790,15 @@ class AcquisitionRuntime:
                 await self._demote()
             if not self._is_leader:
                 self._write_health(True)
-            await asyncio.sleep(self.leader_probe_s)
+            lost = getattr(self.leader_lock, "session_lost", None)
+            if lost is None:
+                await asyncio.sleep(self.leader_probe_s)
+            else:
+                try:
+                    await bounded(lost.wait(), timeout=self.leader_probe_s)
+                    lost.clear()
+                except asyncio.TimeoutError:
+                    pass
 
     async def _promote(self) -> None:
         """Become leader and run every configured job now (P0: never sit as leader with zero jobs).
@@ -726,6 +820,7 @@ class AcquisitionRuntime:
 
     async def _demote(self) -> None:
         self._is_leader = False
+        self._leadership_generation += 1
         self.leader_since = None
         await self._stop_all_jobs_and_connectors()
         # Evidence gathered as leader must not be reported after a later promotion.
@@ -783,6 +878,15 @@ class AcquisitionRuntime:
                 await asyncio.sleep(self.commands_s)
 
     async def _publisher_loop(self) -> None:
+        # The background pump owns all disk-only work, including its outage
+        # probes. Only live RAM should schedule another immediate flush.
+        def needs_flush() -> bool:
+            if self.publisher.background_replay:
+                return self.publisher.fast_buffered > 0
+            return self.publisher.has_pending()
+
+        if self.publisher.background_replay:
+            self.publisher.replay.start()
         backoff = 0.0
         while not self._stopping:
             if backoff:
@@ -800,11 +904,14 @@ class AcquisitionRuntime:
                 try:
                     await bounded(self._flush_event.wait(), timeout=1.0)
                 except asyncio.TimeoutError:
-                    if not self.publisher.has_pending():
+                    if not needs_flush():
                         continue
             if self._stopping:
                 break
             self._flush_event.clear()
+            if not needs_flush():
+                backoff = 0.0
+                continue
             if self.publisher.spool.pending_count() == 0 and self.publisher.fast_buffered < BATCH_ROWS:
                 linger_end = time.monotonic() + LINGER_S
                 while (
@@ -816,16 +923,18 @@ class AcquisitionRuntime:
             self._unflushed = 0
             _sent, failed = await self.publisher.flush_once(budget_s=HISTORY_SLICE_S)
             if failed:
+                if not needs_flush():
+                    backoff = 0.0
+                    continue
                 if self.publisher.broker_ok:
                     backoff = 0.0
-                    if self.publisher.has_pending():
-                        self._flush_event.set()
-                        await asyncio.sleep(0)
+                    self._flush_event.set()
+                    await asyncio.sleep(0)
                 else:
                     backoff = min(30.0, max(1.0, backoff * 2))
                 continue
             backoff = 0.0
-            if self.publisher.has_pending():
+            if needs_flush():
                 self._flush_event.set()
                 await asyncio.sleep(0)
 
@@ -890,12 +999,10 @@ class AcquisitionRuntime:
         self._flush_event.set()
         await self._stop_all_jobs_and_connectors()
         if self._is_leader:
-            reports = self.connection_report(reset=True)
-            if reports:
-                try:
-                    await self.control_plane.flush_connection_reports(reports)
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("Final connection report flush failed: %r", exc)
+            try:
+                await bounded(self._flush_connection_reports(), timeout=REPORT_WRITE_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Final connection report flush failed: %r", exc)
         # Keep the advisory lock until the publisher has confirmed or spooled
         # its pending observations. A failed drain must still fail shutdown.
         try:

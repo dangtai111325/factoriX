@@ -9,8 +9,13 @@ declares or changes topology (the ingestion worker owns it, R2-E C9) and never b
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
+import os
+from pathlib import Path
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from factorix.platform.broker import BrokerConfig, BrokerHealthSnapshot, probe_broker_health
@@ -42,17 +47,48 @@ def snapshot_to_dict(snap: BrokerHealthSnapshot) -> dict[str, Any]:
     }
 
 
+def _publish() -> None:
+    root = os.getenv("FACTORIX_PROBE_DIR")
+    if not root or _latest is None:
+        return
+    try:
+        tmp = Path(root) / "broker.tmp"
+        tmp.write_text(json.dumps([_latest_mono, _latest], allow_nan=False), encoding="utf-8")
+        tmp.replace(Path(root) / "broker.json")
+    except (OSError, ValueError, TypeError):
+        logger.warning("Broker depth snapshot could not be shared with the other listener.")
+
+
+def _read_shared() -> None:
+    global _latest, _latest_mono
+    root = os.getenv("FACTORIX_PROBE_DIR")
+    if not root:
+        return
+    try:
+        with (Path(root) / "broker.json").open("rb") as fh:
+            stamp, snapshot = json.loads(fh.read(16384))
+        if (isinstance(stamp, (int, float)) and math.isfinite(stamp)
+                and _latest_mono <= stamp <= time.monotonic() and isinstance(snapshot, dict)
+                and snapshot.get("schema_version") == SCHEMA_VERSION
+                and isinstance(snapshot.get("broker_ok"), bool)
+                and {"checked_at", "dlq_depth", "oldest_age_s"} <= snapshot.keys()):
+            _latest_mono, _latest = stamp, snapshot
+    except (OSError, TypeError, ValueError, RecursionError):
+        return  # Never turn an incomplete snapshot into an empty queue.
+
+
 def latest() -> dict[str, Any] | None:
     """The last probe result with its age, or ``None`` before the first probe / without a broker."""
+    _read_shared()
     if _latest is None:
         return None
     return {**_latest, "age_s": round(max(0.0, time.monotonic() - _latest_mono), 1)}
 
 
-def queue_totals() -> tuple[int | None, int | None]:
+def queue_totals(snapshot: dict[str, Any] | None = None) -> tuple[int | None, int | None]:
     """Ready and in-flight RabbitMQ messages across both lanes, or unknown if not measured."""
-    snapshot = latest()
-    if not snapshot or not snapshot["broker_ok"] or snapshot["age_s"] > 2 * PROBE_EVERY_S:
+    snapshot = latest() if snapshot is None else snapshot
+    if not snapshot or snapshot.get("refresh_failed") or not snapshot["broker_ok"] or snapshot["age_s"] > 2 * PROBE_EVERY_S:
         return None, None
 
     def total(live: str, ingest: str) -> int | None:
@@ -83,9 +119,17 @@ async def refresh(settings: Any, *, probe: Any = probe_broker_health) -> dict[st
         raise
     except Exception as exc:  # noqa: BLE001 - observability must never break the health loop
         logger.debug("Broker depth probe failed: %s", type(exc).__name__)
-        return latest()
+        previous = latest()
+        if previous is None:
+            _latest_mono = time.monotonic()
+            _latest = {"schema_version": SCHEMA_VERSION, "broker_ok": False, "dlq_depth": None,
+                       "oldest_age_s": None, "checked_at": datetime.now(timezone.utc).isoformat()}
+        _latest = {**_latest, "refresh_failed": True}
+        _publish()
+        return latest() if previous else None
     _latest = {**snapshot_to_dict(snap), "shared_queue": cfg.queue_name == cfg.live_queue_name}
     _latest_mono = time.monotonic()
+    _publish()
     return latest()
 
 

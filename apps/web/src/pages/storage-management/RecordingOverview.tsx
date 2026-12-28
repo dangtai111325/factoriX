@@ -22,7 +22,7 @@ const states: Record<string, string> = {
   ENABLED: 'Enabled', PENDING: 'Pending writes', ERROR: 'Write error',
   PAUSED: 'Paused', RETIRED: 'Retired', UNKNOWN: 'Unknown',
 };
-const selectStyle = 'rounded-lg border border-[#D4DFEC] bg-white px-3 py-2 text-sm text-[#334568]';
+const selectStyle = 'min-w-0 max-w-full rounded-lg border border-[#D4DFEC] bg-white px-3 py-2 text-sm text-[#334568]';
 const actionStyle = 'font-semibold text-[#155AA8] hover:underline focus-visible:underline';
 
 function retention(db?: TDDatabase) {
@@ -121,12 +121,13 @@ export const RecordingOverview: React.FC<Props> = ({ refreshVersion, onSelectObj
   const userDbs = databases.filter((db) => !db.is_system && !db.is_tenant_default);
   const system = databases.find((db) => db.is_system || db.is_tenant_default);
   const pages = data ? Math.ceil(data.total / data.page_size) : 0;
+  const filtered = Boolean(search.trim() || kind || status);
   return <div className="space-y-3">
     {dbError != null && <ErrorBanner subject="database retention" error={dbError} onRetry={reload} />}
     <div className="rounded-xl border border-[#D4DFEC] bg-white px-4 py-3 text-sm text-[#334568]">
       <div className="flex flex-wrap items-center gap-3">
         <Database size={16} /><strong>User databases</strong>
-        {userDbs.map((db) => <button key={db.physical_name} className={actionStyle}
+        {userDbs.map((db) => <button key={db.physical_name} className={actionStyle + ' min-w-0 text-left [overflow-wrap:anywhere]'}
           onClick={() => onSelectObject('db:' + db.physical_name)}>{db.display_name || db.physical_name}</button>)}
         {!userDbs.length && system && <span>None yet. Live and Raw work without a user database.</span>}
       </div>
@@ -145,7 +146,7 @@ export const RecordingOverview: React.FC<Props> = ({ refreshVersion, onSelectObj
       <Segmented<Lane> ariaLabel="Recording source" value={lane}
         options={[{ id: 'managed', label: 'Managed' }, { id: 'raw', label: 'Local Raw' }]}
         onChange={(v) => { setLane(v); setPage(1); setKind(''); setStatus(''); }} />
-      <SearchInput ariaLabel="Search recording sources" className="min-w-[190px] flex-1" value={search}
+      <SearchInput ariaLabel="Search recording sources" className="flex-1 basis-48" value={search}
         onChange={(v) => { setSearch(v.slice(0, 200)); setPage(1); }}
         placeholder={raw ? 'Signal or asset' : 'Asset, source, Edge or target'} />
       {!raw && <select className={selectStyle} aria-label="Source type" value={kind}
@@ -165,8 +166,12 @@ export const RecordingOverview: React.FC<Props> = ({ refreshVersion, onSelectObj
     </p>
     {error != null ? <ErrorBanner subject="recording streams" error={error} onRetry={reload} />
       : !data ? <LoadingBlock label="Loading recording streams…" />
-      : !data.items.length ? <EmptyState title={search || kind || status ? 'No matching streams' : raw ? 'No local signals' : 'No Managed bindings'}>
-        {search || kind || status ? 'Try another search or clear the filters.' : raw
+      : !data.items.length ? <EmptyState
+        title={filtered ? 'No matching streams' : raw ? 'No local signals' : 'No Managed bindings'}
+        action={filtered && <Button variant="outline" size="sm" onClick={() => {
+          setSearch(''); setKind(''); setStatus(''); setPage(1);
+        }}>Clear filters</Button>}>
+        {filtered ? 'Try another search or clear the filters.' : raw
           ? 'Shared Edge signals retain their own Raw policy at the source.'
           : 'Bind a signal or model field to a subtable to configure Managed recording.'}
       </EmptyState> : <>
@@ -204,7 +209,7 @@ export const RecordingOverview: React.FC<Props> = ({ refreshVersion, onSelectObj
             })}</tbody>
           </table>
         </div>
-        <div className="flex items-center justify-end gap-3 text-xs" aria-live="polite">
+        <div className="flex flex-wrap items-center justify-end gap-3 text-xs" aria-live="polite">
           <span>{data.total.toLocaleString()} {data.total === 1 ? 'stream' : 'streams'} · Page {page} of {pages}</span>
           <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
           <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</Button>

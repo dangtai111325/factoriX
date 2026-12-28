@@ -15,7 +15,7 @@ test('alarm conditions follow the selected source type', () => {
 });
 
 test('alarm thresholds enforce strict clear bands and quality conditions', () => {
-  const draft = { ...ruleInitial(), name: 'Kiln', source_id: 'source', condition: 'HIGH' as const,
+  const draft = { ...ruleInitial(), name: 'Upper limit', source_id: 'source', condition: 'HIGH' as const,
     threshold: 1500, clear_threshold: 1480 };
   assert.equal(rulePayload(draft).threshold, 1500);
   assert.throws(() => rulePayload({ ...draft, clear_threshold: 1500 }));

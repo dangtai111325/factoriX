@@ -12,7 +12,8 @@ from dataclasses import replace
 from factorix.modules.ingestion_worker import DEFAULT_INSTANCE_ID, IngestionWorker, PgIngestionStore
 from factorix.modules.live_state import TDengineLiveStateProvider, configure_live_state_provider
 from factorix.platform.broker import BrokerConfig
-from factorix.platform.settings import get_settings
+from factorix.platform import telemetry_profile as profile
+from factorix.platform.settings import Settings, get_settings
 from factorix.platform.tdengine import TDEngineClient, TDEngineConfig
 
 logger = logging.getLogger("factorix.ingestion")
@@ -23,6 +24,38 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
+
+
+def _live_batch_size(settings: Settings) -> int:
+    override = settings.ingestion_batch_obs
+    if override and override.strip():
+        try:
+            batch_size = int(override)
+        except ValueError:
+            batch_size = 0
+        if batch_size > 0:
+            logger.info("FACTORIX_INGESTION_BATCH_OBS overrides FACTORIX_INGESTION_BATCH_SIZE")
+            return batch_size
+        logger.warning("Ignoring invalid FACTORIX_INGESTION_BATCH_OBS; using FACTORIX_INGESTION_BATCH_SIZE")
+    if settings.ingestion_batch_size < profile.INGESTION_BATCH_SIZE:
+        logger.warning(
+            "Honoring FACTORIX_INGESTION_BATCH_SIZE=%d observations. Previous versions applied a "
+            "default floor of %d. Set the larger size explicitly to preserve old batching.",
+            settings.ingestion_batch_size, profile.INGESTION_BATCH_SIZE,
+        )
+    return settings.ingestion_batch_size
+
+
+def _log_profile(worker: IngestionWorker, cfg: BrokerConfig) -> None:
+    profile.log_profile(
+        logger, "ingestion",
+        live_batch_obs=worker.batch_size,
+        replay_batch_obs=min(worker.batch_size, worker.replay_batch_size),
+        flush_ms=round(worker.flush_interval_s * 1000),
+        replay_prefetch_messages=cfg.prefetch_count, live_prefetch_messages=cfg.live_prefetch_count,
+        replay_concurrency=cfg.consumer_concurrency, live_concurrency=cfg.live_consumer_concurrency,
+        replay_queue_bytes=cfg.max_length_bytes, live_queue_bytes=cfg.live_max_length_bytes,
+    )
 
 
 async def run_forever() -> None:
@@ -70,16 +103,14 @@ async def run_forever() -> None:
         tdengine=td_client,
         broker_cfg=broker_cfg,
         instance_id=os.environ.get("FACTORIX_INGESTION_INSTANCE_ID", DEFAULT_INSTANCE_ID),
-        # Observations per lane batch. v2 envelopes carry up to ~500 observations each, so the
-        # legacy message-count setting (default 256) would split one envelope into several commits.
-        batch_size=max(settings.ingestion_batch_size, _env_int("FACTORIX_INGESTION_BATCH_OBS", 2000)),
+        batch_size=_live_batch_size(settings),
         flush_ms=settings.ingestion_flush_ms,
         shadow_pg=settings.ingestion_shadow_pg,
         live_provider=live_provider,
         db_dsn_for_notify=settings.database_url,
         # Acquisition owns source health through its direct connection reports.
         update_connection_liveness=settings.collector_mode != "acquisition",
-        replay_batch_size=max(1, _env_int("FACTORIX_INGESTION_REPLAY_BATCH_OBS", 500)),
+        replay_batch_size=max(1, _env_int("FACTORIX_INGESTION_REPLAY_BATCH_OBS", profile.INGESTION_REPLAY_BATCH_OBS)),
     )
 
     stop_ev = asyncio.Event()
@@ -93,6 +124,7 @@ async def run_forever() -> None:
                 pass
 
     await worker.start()
+    _log_profile(worker, broker_cfg)
     logger.info(
         "IngestionWorker %s started (queue=%s, concurrency=%d, batch_size=%d, flush_ms=%d, shadow_pg=%s)",
         worker.instance_id,
@@ -106,8 +138,12 @@ async def run_forever() -> None:
         await stop_ev.wait()
     finally:
         logger.info("Stopping IngestionWorker cleanly...")
-        await worker.stop(drain_timeout_s=15.0)
-        await td_client.close()
+        try:
+            if not await worker.stop(drain_timeout_s=15.0):
+                raise RuntimeError("Ingestion shutdown incomplete. Check worker errors and verify pending live and replay deliveries after recovery.")
+        finally:
+            async with asyncio.timeout(2.0):
+                await td_client.close()
         logger.info("IngestionWorker shutdown complete.")
 
 

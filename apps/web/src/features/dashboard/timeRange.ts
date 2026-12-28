@@ -1,4 +1,5 @@
 /** Time ranges and refresh policies of the document (contract §1), URL encoding and display. */
+import { displayTimestamp, fromDisplayInput } from '../../lib/displayFormat';
 import type { RefreshPolicy, RelativeRange, TimeRange } from './types';
 
 export const RELATIVE_RANGES: Array<{ id: RelativeRange; label: string; ms: number }> = [
@@ -55,10 +56,8 @@ export function rangeKey(r: TimeRange): string {
   return r.kind === 'relative' ? `rel:${r.last}` : `abs:${r.start}|${r.end}`;
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
 export function formatShortDateTime(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return displayTimestamp(ms, false).slice(0, 16);
 }
 
 export function rangeLabel(r: TimeRange): string {
@@ -74,16 +73,13 @@ export function rangeShortLabel(r: TimeRange): string {
   return 'Custom';
 }
 
-/** `<input type="datetime-local">` helpers (local time, minutes). */
+/** Wall-clock inputs belong to the signed-in profile, including DST changes. */
 export function toLocalInput(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return displayTimestamp(ms).replace(' ', 'T');
 }
 
 export function fromLocalInput(v: string): number | null {
-  if (!v) return null;
-  const t = new Date(v).getTime();
-  return Number.isFinite(t) ? t : null;
+  return fromDisplayInput(v);
 }
 
 /** Validate an absolute range: start < end, ≤ 366 days. Returns an error message or null. */
@@ -101,8 +97,10 @@ export function rangeFromParams(p: URLSearchParams): TimeRange | null {
   const from = p.get('from');
   const to = p.get('to');
   if (from && to) {
-    const s = Date.parse(from);
-    const e = Date.parse(to);
+    const parse = (value: string) => /(?:z|[+-]\d{2}:?\d{2})$/i.test(value)
+      ? Date.parse(value) : fromDisplayInput(value) ?? NaN;
+    const s = parse(from);
+    const e = parse(to);
     if (Number.isFinite(s) && Number.isFinite(e) && absoluteRangeError(s, e) === null) {
       return { kind: 'absolute', start: new Date(s).toISOString(), end: new Date(e).toISOString() };
     }

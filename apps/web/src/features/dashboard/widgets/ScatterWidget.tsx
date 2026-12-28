@@ -10,7 +10,7 @@
  */
 import React, { useMemo } from 'react';
 import type { SeriesData, WidgetRendererProps } from '../types';
-import { formatValue } from '../format';
+import { formatNumber, formatValue } from '../format';
 import { formatDuration, historyNotes, isNumericSeries, numericPoints, pairByTime, timeFull, uniqueNotes } from './data';
 import { EChart, esc, tooltipBase, valueAxisStyle, type ChartOption } from './EChart';
 import { BodyMessage, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optColor, optEnum, optInt, optNumOrNull, seriesColor } from './shared';
@@ -52,10 +52,10 @@ export function ScatterWidget({ options: o, data, theme, size, mode }: WidgetRen
     } else {
       pairs = pairs.slice().sort((a, b) => a.tx - b.tx);
     }
-    const notes: string[] = [`${pairs.length.toLocaleString('en-US')} pair${pairs.length === 1 ? '' : 's'}`];
+    const notes: string[] = [`${formatNumber(pairs.length, 0)} pair${pairs.length === 1 ? '' : 's'}`];
     if (filteredLog) notes.push(`${filteredLog} non-positive excluded (log scale)`);
-    if (r.unmatchedX) notes.push(`${r.unmatchedX.toLocaleString('en-US')} X unmatched`);
-    if (r.unmatchedY) notes.push(`${r.unmatchedY.toLocaleString('en-US')} Y unmatched`);
+    if (r.unmatchedX) notes.push(`${formatNumber(r.unmatchedX, 0)} X unmatched`);
+    if (r.unmatchedY) notes.push(`${formatNumber(r.unmatchedY, 0)} Y unmatched`);
     notes.push(tolerance === 0 ? 'exact timestamps' : `tolerance ${tolerance < 1000 ? `${tolerance} ms` : formatDuration(tolerance)}`);
     notes.push(...historyNotes(sx.history, 'X'), ...historyNotes(sy.history, 'Y'));
     return { ...r, pairs, notes: uniqueNotes(notes) };

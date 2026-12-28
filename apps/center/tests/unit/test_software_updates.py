@@ -592,3 +592,72 @@ async def test_poll_body_is_bounded_before_buffering(monkeypatch: pytest.MonkeyP
     with pytest.raises(AppError) as direct:
         U.handle_agent_poll(headers={}, raw_body=b"x" * (limit + 1))
     assert direct.value.status == 413
+
+
+def test_busy_heartbeats_retain_operation_progress_and_replay_defense(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    _configure(monkeypatch, tmp_path)
+    now = int(time.time())
+    monkeypatch.setattr(U, "time", SimpleNamespace(time=lambda: now))
+
+    def send(body, nonce):
+        headers, _ = _signed_request_headers(body, nonce=nonce, timestamp=now)
+        response, _ = U.handle_agent_poll(headers=headers, raw_body=body)
+        return json.loads(response)["operation"]
+
+    ready = _status_body("available", release_id="release", plan_id="plan")
+    assert send(ready, "a" * 32) is None
+    queued = U.queue_apply("release", "plan")
+    op = send(ready, "b" * 32)
+    assert op["operation_id"] == queued["operation_id"]
+    stamp = U._iso_now(now)
+    busy = _status_body("downloading", operation_id=op["operation_id"], updated_at=stamp)
+    for n in range(16):
+        if n:
+            now += 6
+        if n not in {6, 7}:  # Two missed notifications must not imply a disconnected Agent.
+            assert send(busy, f"{n:032x}") is None
+        status = U.admin_status()
+        assert status["agent_online"] and status["phase"] == "downloading"
+        assert status["updated_at"] == stamp and status["operation_id"] == op["operation_id"]
+        with pytest.raises(AppError) as blocked:
+            U.queue_check()
+        assert blocked.value.code == "UPDATE_AGENT_BUSY"
+    with pytest.raises(AppError) as repeated:
+        send(busy, "0" * 32)
+    assert repeated.value.code == "UPDATE_AUTH_FAILED"
+    now += 31
+    assert not U.admin_status()["agent_online"]
+    assert send(busy, "c" * 32) is None
+    assert U.admin_status()["agent_online"]
+
+
+async def test_slow_state_fsync_does_not_block_async_routes(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+
+    from factorix.transport.http.routers import software_updates as routes
+
+    _configure(monkeypatch, tmp_path)
+    loop_thread = threading.get_ident()
+    release, entered = threading.Event(), threading.Event()
+    write = U._write_state
+
+    def slow_write(path, state):
+        assert threading.get_ident() != loop_thread
+        entered.set()
+        assert release.wait(3)
+        write(path, state)
+
+    monkeypatch.setattr(U, "_write_state", slow_write)
+    body = _status_body()
+    headers, _ = _signed_request_headers(body)
+    task = asyncio.create_task(routes.software_update_agent_poll(_FakePollRequest(headers, [body])))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not task.done()
+    finally:
+        release.set()
+    assert (await task).status_code == 200
+    assert (await routes.software_update_status({}))["agent_online"]

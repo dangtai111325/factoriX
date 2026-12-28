@@ -229,16 +229,18 @@ async function boot() {
   shell.authorized = true;
 
   let instances = [];
+  let incomplete = false;
   try {
     const result = await query('instances', {});
     instances = Array.isArray(result.instances) ? result.instances : [];
+    incomplete = Array.isArray(result.unavailable) && result.unavailable.length > 0;
   } catch (error) {
     renderUnreachable(error);
     return;
   }
 
   const requested = hashSurface();
-  const surface = requested || (instances.length ? 'manager' : 'setup');
+  const surface = incomplete ? 'manager' : requested || (instances.length ? 'manager' : 'setup');
   showSurface(surface);
 }
 

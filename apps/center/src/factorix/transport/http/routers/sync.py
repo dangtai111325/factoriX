@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,13 +20,12 @@ from factorix.application.fleet import (
     test_center_connection_from_edge,
     update_edge_sharing_scope,
 )
-from factorix.application.installation import get_profile, require_capability
+from factorix.application.installation import get_profile
+from factorix.transport.http.guards import require_capability
 from factorix.application.replication import (
     cancel_backfill_job,
     capture_baseline_latest_snapshot,
     create_backfill_job,
-    list_gaps,
-    list_quarantine,
     list_sync_progress,
     preview_backfill_coverage,
     push_catalog_snapshot_from_edge,
@@ -35,11 +34,13 @@ from factorix.application.replication import (
     run_center_materializer_cycle,
     run_edge_sender_cycle,
 )
+from factorix.application.replication.delivery import list_gap_page, list_quarantine_page, public_backfill_job
+from factorix.application.replication.ledger_batches import LedgerScope
 from factorix.modules.common import as_uuid, fetch_all, parse_uuid
-from factorix.application.replication.delivery import public_backfill_job
 from factorix.modules.history_repository import get_history_provider
 from factorix.platform.errors import AppError
 from factorix.transport.http.deps import _commit_now, _ids, admin, db_session
+from factorix.transport.http.routers.sync_responses import SyncGapPage, SyncProgressResponse, SyncQuarantinePage
 from factorix.transport.http.routing import RouteTable
 
 router = RouteTable()
@@ -198,31 +199,49 @@ class BackfillIn(BaseModel):
     to_ts: datetime
 
 
-@router.get("/api/v1/sync/progress")
+@router.get("/api/v1/sync/progress", response_model=SyncProgressResponse)
 async def sync_progress(
+    view: Literal["full", "active", "ledger"] = "full",
     principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session, scope="function"),
+    request: Request = None,
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
-    return await list_sync_progress(session, tenant_id=tenant_id)
+    batches = getattr(request.app.state, "ledger_batches", None) if request is not None else None
+    if view == "ledger" and batches is not None:
+        profile = await get_profile(session)
+        if profile:
+            scope = LedgerScope.from_profile(tenant_id, profile)
+            # Avoid a pool deadlock if many authenticated requests wait for
+            # the same batch. The reader owns its own read-only transaction.
+            await _commit_now(session)
+            return await batches.read(scope)
+    progress = await list_sync_progress(session, tenant_id=tenant_id, view=view)
+    if view == "active" and batches is not None:
+        batches.reconcile(tenant_id, progress)
+    return progress
 
 
-@router.get("/api/v1/sync/gaps")
+@router.get("/api/v1/sync/gaps", response_model=SyncGapPage)
 async def sync_gaps(
+    cursor: str | None = None,
+    limit: int = 200,
     principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
-    return {"items": await list_gaps(session, tenant_id=tenant_id)}
+    return await list_gap_page(session, tenant_id=tenant_id, limit=limit, cursor=cursor)
 
 
-@router.get("/api/v1/sync/quarantine")
+@router.get("/api/v1/sync/quarantine", response_model=SyncQuarantinePage)
 async def sync_quarantine(
+    cursor: str | None = None,
+    limit: int = 200,
     principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
-    return {"items": await list_quarantine(session, tenant_id=tenant_id)}
+    return await list_quarantine_page(session, tenant_id=tenant_id, limit=limit, cursor=cursor)
 
 
 @router.post("/api/v1/sync/quarantine/{item_id}/retry")

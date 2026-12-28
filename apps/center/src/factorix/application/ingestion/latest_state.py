@@ -451,16 +451,18 @@ class _LatestStateStore:
 
                 if outbox_capture is not None:
                     from factorix.application.replication.capture import (
+                        CaptureDecision,
                         OutboxCapturePermanentError,
                         _build_ingestion_capture_records,
                         capture_ingestion_batch_in_conn,
                         clear_capture_intents_in_conn,
                     )
 
+                    decision = CaptureDecision()
                     try:
                         capture = dict(outbox_capture)
                         intents = capture.pop("intent_context", None)
-                        await capture_ingestion_batch_in_conn(conn, tenant_id=tenant_id, **capture)
+                        await capture_ingestion_batch_in_conn(conn, tenant_id=tenant_id, decision=decision, **capture)
                         if intents is not None:
                             records = _build_ingestion_capture_records(**capture)
                             keys = [(r["stream_kind"], r["event_key"]) for r in records]
@@ -469,7 +471,7 @@ class _LatestStateStore:
                     except Exception as exc:
                         if self.is_retryable_pg_error(exc):
                             raise
-                        raise OutboxCapturePermanentError("Durable outbox capture failed") from exc
+                        raise OutboxCapturePermanentError("Durable outbox capture failed", decision) from exc
 
                 if self.notify_format == "v2":
                     # Compact v2: committed signal ids only; the API bridge reads the rows itself

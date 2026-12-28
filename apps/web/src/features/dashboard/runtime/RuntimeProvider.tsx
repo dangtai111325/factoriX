@@ -6,7 +6,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useStreamStatus } from '../../../lib/liveStream';
 import { useCatalogSync } from '../../../lib/catalogSync';
-import { applyTransform, dataState } from '../format';
+import { applyTransform, dataState, scaleHistoryPoint } from '../format';
+import { operatorNote } from '../widgets/data';
 import { mergeOptions, widgetLiveAppend, widgetNeedsHistory } from '../registry';
 import { resourcePath, valueKindOf } from '../sources';
 import { paletteColor } from '../theme';
@@ -27,7 +28,7 @@ import type {
   WidgetData,
   WidgetTypeDef,
 } from '../types';
-import { DashboardRuntimeStore, entryKeyOf, type FreshnessSummary, type HistoryParams, type RawHistory, type RawLatest } from './store';
+import { DashboardRuntimeStore, entryKeyOf, previousHistoryParams, type FreshnessSummary, type HistoryParams, type RawHistory, type RawLatest } from './store';
 import { TimeSyncStore } from './timeSync';
 import { parseModelToken } from './modelPath';
 
@@ -119,6 +120,12 @@ export function useRuntimeStatus(): { stream: ReturnType<typeof useStreamStatus>
   return { stream, lastUpdateAt: store.lastUpdateAt, pending: store.pendingRequests(), resolveError: store.resolveError, refresh };
 }
 
+/** The cached string changes only when a limitation count changes. */
+export function useRuntimeHistoryNotice(): string {
+  const { store } = useRuntime();
+  return useSyncExternalStore(store.subscribe, store.historyNotice);
+}
+
 /** Distinct from live stream mode: what data freshness the retained values have right now. */
 export function useRuntimeFreshness(): FreshnessSummary {
   const { store } = useRuntime();
@@ -137,7 +144,10 @@ export function historyParamsOf(widget: DashboardWidget, merged: Record<string, 
   return {
     range: widget.time.mode === 'custom' ? widget.time.range : globalRange,
     mode: merged.history_mode === 'recorded' ? 'recorded' : 'operational',
-    resolution: merged.resolution === 'raw' ? 'raw' : 'auto',
+    // Distribution and process-limit checks need original samples. A bucket
+    // average can hide an excursion or create an XY pair that never existed.
+    resolution: merged.resolution === 'raw' || ['operating_envelope', 'spc', 'frequency_spectrum', 'capability_distribution', 'wind_rose', 'gantt', 'state_timeline', 'deviation_chart'].includes(widget.type)
+      ? 'raw' : 'auto',
     maxPoints: clampInt(merged.max_points, 1, limits.max_points || 5000, limits.default_points || 1500),
     liveAppend,
   };
@@ -181,7 +191,10 @@ function toHistory(raw: RawHistory | null, error: string | null, b: Binding): Hi
   const transform = b.scale !== 1 || b.offset !== 0;
   return {
     status: raw.status,
-    points: raw.points.map((p) => ({ t: p.t, v: transform ? applyTransform(p.v, b.scale, b.offset) : p.v, q: p.q })),
+    endpointPolicy: raw.endpointPolicy,
+    qualitySegments: raw.qualitySegments,
+    points: raw.points.map((p) => transform ? scaleHistoryPoint(p, b.scale, b.offset)
+      : { t: p.t, v: p.v, q: p.q, bucket: p.bucket, endpointPolicy: p.endpointPolicy }),
     downsampled: raw.downsampled,
     truncated: raw.truncated,
     fidelity: raw.fidelity,
@@ -191,6 +204,21 @@ function toHistory(raw: RawHistory | null, error: string | null, b: Binding): Hi
     provenance: raw.provenance ?? null,
     readOnly: Boolean(raw.read_only || raw.provenance),
     coverage: raw.coverage ?? null,
+  };
+}
+
+/** Model field paths may contain commas. Keep the token and its position intact across renders. */
+function retainSources(store: DashboardRuntimeStore, key: string): () => void {
+  const tokens = new Set((JSON.parse(key) as string[]).filter(Boolean));
+  for (const token of tokens) {
+    if (parseModelToken(token)) store.retainModel(token);
+    else store.retainSignal(token);
+  }
+  return () => {
+    for (const token of tokens) {
+      if (parseModelToken(token)) store.releaseModel(token);
+      else store.releaseSignal(token);
+    }
   };
 }
 
@@ -219,6 +247,9 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
     [widget, merged, timeRange, limits, liveAppend],
   );
 
+  const previous = useMemo(() => needsHistory ? previousHistoryParams(widget.type, merged, params) : null,
+    [needsHistory, widget.type, merged, params]);
+
   // Subscribe to the store; the snapshot is a version string of exactly the parts this widget reads,
   // so React re-renders the widget only when one of them changed.
   const resolveKeys = useMemo(() => widget.bindings.map((b) => sourceKey(b.source)), [widget.bindings]);
@@ -226,9 +257,12 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
     const resolvedList = widget.bindings.map((b) => store.getResolved(b.source));
     const tokens = resolvedList.map(tokenOf);
     const historyCapable = resolvedList.map((r) => !!(r?.ok && r.token && r.capabilities?.historical !== false));
-    const historyKey = needsHistory ? tokens.map((t, i) => (t && historyCapable[i] ? entryKeyOf(t, params) : '')).join('\u0002') : '';
-    return { resolvedList, tokens, tokenKey: tokens.map((t) => t ?? '').join(','), historyKey };
-  }, [store, widget.bindings, needsHistory, params]);
+    // The first block remains aligned with the bindings. Include the optional
+    // second block so a late comparison response wakes only opted-in widgets.
+    const block = (p: HistoryParams) => tokens.map((t, i) => (t && historyCapable[i] ? entryKeyOf(t, p) : ''));
+    const historyKey = needsHistory ? block(params).concat(previous ? block(previous) : []).join('\u0002') : '';
+    return { resolvedList, tokens, tokenKey: JSON.stringify(tokens.map((t) => t ?? '')), historyKey };
+  }, [store, widget.bindings, needsHistory, params, previous]);
   const getSignature = useCallback(() => {
     const k = keysOf();
     return store.signature(resolveKeys, k.tokens.filter(Boolean) as string[], k.historyKey ? k.historyKey.split('\u0002').filter(Boolean) : []);
@@ -284,32 +318,19 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
   const { resolvedList, tokens, tokenKey, historyKey } = keysOf();
 
   // Ref-counted retain/release of live subscriptions and history entries.
-  useEffect(() => {
-    const ts = tokenKey.split(',').filter(Boolean);
-    const unique = Array.from(new Set(ts));
-    const models = new Set<string>();
-    for (const t of unique) {
-      const m = parseModelToken(t);
-      if (m) models.add(m.modelId);
-      else store.retainSignal(t);
-    }
-    models.forEach((id) => store.retainModel(id));
-    return () => {
-      for (const t of unique) if (!parseModelToken(t)) store.releaseSignal(t);
-      models.forEach((id) => store.releaseModel(id));
-    };
-  }, [store, tokenKey]);
+  useEffect(() => retainSources(store, tokenKey), [store, tokenKey]);
 
   useEffect(() => {
     if (!historyKey) return;
     const keys: string[] = [];
-    const ts = tokenKey.split(',');
+    const ts = JSON.parse(tokenKey) as string[];
     const capable = historyKey.split('\u0002');
     const seen = new Set<string>();
     ts.forEach((t, i) => {
       if (!t || !capable[i] || seen.has(t)) return;
       seen.add(t);
       keys.push(store.retainHistory(t, params));
+      if (previous) keys.push(store.retainHistory(t, previous));
     });
     return () => keys.forEach((k) => store.releaseHistory(k));
     // params identity is captured by historyKey (it embeds the group key)
@@ -385,18 +406,25 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
           }
         } else {
           const h = store.getHistory(entryKeyOf(token, params));
-          base.history = toHistory(h?.data ?? null, h?.error ?? null, b);
+          // A failed reference refresh cannot justify a new derived deviation.
+          const failedInput = widget.type === 'deviation_chart' && h?.error;
+          base.history = toHistory(failedInput ? null : h?.data ?? null, h?.error ?? null, b);
+          if (previous) {
+            const prior = store.getHistory(entryKeyOf(token, previous));
+            base.previous = toHistory(prior?.error ? null : prior?.data ?? null, prior?.error ?? null, b);
+          }
           if (!h || (!h.data && !h.error)) waiting = true;
           if (h?.error) {
             warnings.push(`${label}: ${h.error}`);
           } else if (h?.data?.status === 'ERROR' || h?.data?.status === 'UNAVAILABLE') {
             warnings.push(`${label}: history is ${h.data.status.toLowerCase()}.`);
           }
+          if (h?.data?.fidelity === 'model_snapshots') notes.push(`${label}: recent model snapshots only.`);
           if (h?.data?.downsampled) notes.push(`${label}: downsampled to ${h.data.bucket_ms ? `${Math.round(h.data.bucket_ms / 1000)} s` : 'bucket'} averages.`);
           if (h?.data?.truncated) notes.push(`${label}: the point limit was reached; older points are not shown.`);
           for (const n of h?.data?.notes || []) {
             if (/failed|not configured|unavailable|error/i.test(n)) warnings.push(`${label}: ${n}`);
-            else notes.push(`${label}: ${n}`);
+            else notes.push(`${label}: ${operatorNote(n)}`);
           }
           if (params.mode === 'recorded' && resolved.capabilities && !resolved.capabilities.history_modes.includes('recorded')) {
             warnings.push(`${label}: this source is not recorded; the Recorded history may be empty.`);
@@ -421,7 +449,7 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
     return { status: waiting ? 'loading' : 'ready', error: null, series, warnings: Array.from(new Set(warnings)), notes: Array.from(new Set(notes)), resource };
     // signature captures every store value read above
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, signature, def, widget, merged, theme, variables, resources, needsHistory, params]);
+  }, [store, signature, def, widget, merged, theme, variables, resources, needsHistory, params, previous]);
 }
 
 function equipmentResource(
@@ -454,7 +482,7 @@ export function useCanvasObjectData(obj: CanvasObject): SeriesData[] {
   const keysOf = useCallback(() => {
     const resolvedList = bindings.map((b) => store.getResolved(b.source));
     const tokens = resolvedList.map(tokenOf);
-    return { resolvedList, tokens, tokenKey: tokens.map((t) => t ?? '').join(',') };
+    return { resolvedList, tokens, tokenKey: JSON.stringify(tokens.map((t) => t ?? '')) };
   }, [store, bindings]);
 
   const getSignature = useCallback(() => {
@@ -465,21 +493,7 @@ export function useCanvasObjectData(obj: CanvasObject): SeriesData[] {
   const signature = useSyncExternalStore(store.subscribe, getSignature);
   const { resolvedList, tokens, tokenKey } = keysOf();
 
-  useEffect(() => {
-    const ts = tokenKey.split(',').filter(Boolean);
-    const unique = Array.from(new Set(ts));
-    const models = new Set<string>();
-    for (const t of unique) {
-      const m = parseModelToken(t);
-      if (m) models.add(m.modelId);
-      else store.retainSignal(t);
-    }
-    models.forEach((id) => store.retainModel(id));
-    return () => {
-      for (const t of unique) if (!parseModelToken(t)) store.releaseSignal(t);
-      models.forEach((id) => store.releaseModel(id));
-    };
-  }, [store, tokenKey]);
+  useEffect(() => retainSources(store, tokenKey), [store, tokenKey]);
 
   return useMemo<SeriesData[]>(() => {
     if (!bindings.length) return [];

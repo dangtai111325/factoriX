@@ -127,17 +127,22 @@ def rezip(
 # --- X-001: package payload shape -------------------------------------------------
 
 
-def test_verified_package_round_trips_and_extracts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mask", [0o002, 0o022, 0o077])
+def test_verified_package_round_trips_and_extracts(tmp_path: Path, mask: int) -> None:
     archive, meta = package(tmp_path)
     assert packaging.verify(archive) == meta
 
-    written = packaging.extract(archive, tmp_path / "extract")
+    previous = os.umask(mask)
+    try:
+        written = packaging.extract(archive, tmp_path / "extract")
+    finally:
+        os.umask(previous)
     assert written == (tmp_path / "extract").resolve() / f"FactoriX-{VERSION}"
     for rel in payload_files():
         assert (written / rel).is_file(), rel
-    for rel in EXECUTABLES:
-        assert (written / rel).stat().st_mode & 0o777 == 0o755, rel
-    assert (written / "README.md").stat().st_mode & 0o777 == 0o644
+        expected_mode = 0o755 if rel in EXECUTABLES else 0o644
+        assert (written / rel).stat().st_mode & 0o777 == expected_mode, rel
+    assert written.stat().st_mode & 0o777 == 0o700
 
     with pytest.raises(FileExistsError):
         packaging.extract(archive, tmp_path / "extract")

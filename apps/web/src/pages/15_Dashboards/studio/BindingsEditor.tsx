@@ -4,10 +4,11 @@
  * (signal → signal_key with a key that exists on the variable's selectable resources), and the registry
  * rules (min/max bindings, required roles, value kinds) as clear messages.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, ChevronRight, Database, Link2, Lock, Plus, Trash2, Unlink, Variable } from 'lucide-react';
 import { CapabilityChip } from '../../../features/dashboard/components/SourcePicker';
 import { diagnosticFromResolved, sourceErrorDetail } from '../../../features/dashboard/diagnostics';
+import { markerSpace, parsePosition } from '../../../features/dashboard/markers';
 import { bindingIssues } from '../../../features/dashboard/document';
 import { useRuntime, useRuntimeVersion } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { kindAccepted, valueKindOf, type CatalogState } from '../../../features/dashboard/sources';
@@ -20,16 +21,21 @@ const smallBtn = 'inline-flex items-center justify-center w-7 h-7 rounded-md tex
 
 export const BindingsEditor: React.FC<{
   widget: DashboardWidget;
+  focusBindingId?: string;
   def: WidgetTypeDef;
   variables: DashboardVariable[];
   catalog: CatalogState;
   onChange: (bindings: Binding[], coalesce?: string) => void;
   onAddSource: () => void;
-}> = ({ widget, def, variables, catalog, onChange, onAddSource }) => {
+}> = ({ widget, focusBindingId, def, variables, catalog, onChange, onAddSource }) => {
   const { store, theme } = useRuntime();
   useRuntimeVersion();
   const [open, setOpen] = useState<string | null>(widget.bindings[0]?.id ?? null);
+  useEffect(() => {
+    if (focusBindingId) setOpen(focusBindingId);
+  }, [focusBindingId]);
   const issues = bindingIssues(widget, def);
+  const space = markerSpace(widget.type, widget.options);
   const max = def.data.max_bindings;
   const roles = def.data.roles;
   const set = (i: number, patch: Partial<Binding>, coalesce?: string) => onChange(widget.bindings.map((b, k) => (k === i ? { ...b, ...patch } : b)), coalesce);
@@ -89,7 +95,7 @@ export const BindingsEditor: React.FC<{
           return (
             <li key={b.id} className="rounded-lg border border-[#E3EAF3] bg-white">
               <div className="flex items-center gap-1 px-1.5 py-1">
-                <button type="button" onClick={() => setOpen(isOpen ? null : b.id)} aria-expanded={isOpen} className="min-w-0 flex-1 flex items-center gap-1.5 text-left focus:outline-none">
+                <button type="button" data-studio-binding={b.id} onClick={() => setOpen(isOpen ? null : b.id)} aria-expanded={isOpen} className="min-w-0 flex-1 flex items-center gap-1.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
                   {isOpen ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
                   <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: b.color || paletteColor(theme, i) }} aria-hidden="true" />
                   <span className="min-w-0">
@@ -236,6 +242,9 @@ export const BindingsEditor: React.FC<{
                     <span className="block text-[11px] font-semibold text-[#334568] mb-0.5">Color</span>
                     <ColorEditor value={b.color} onChange={(c) => set(i, { color: c })} nullable nullLabel="Auto" ctx={{ theme }} />
                   </div>
+                  {space && <PositionFields key={b.id + space} binding={b} space={space}
+                    manual={widget.type === 'node_graph' && widget.options.layout !== 'manual'}
+                    onChange={position => set(i, { position }, b.id + '-position')} />}
                   <VariableBinding binding={b} item={item} variables={variables} catalog={catalog} resolvedSignalId={resolved?.ok ? resolved.signal_id || (resolved.kind === 'signal' ? resolved.token : undefined) : undefined} onSource={(source) => set(i, { source })} />
                 </div>
               )}
@@ -246,6 +255,56 @@ export const BindingsEditor: React.FC<{
     </div>
   );
 };
+
+function PositionFields({ binding, space, manual, onChange }: {
+  binding: Binding;
+  space: 'normalized' | 'pixels';
+  manual: boolean;
+  onChange: (value: Binding['position']) => void;
+}) {
+  const saved = binding.position;
+  const [x, setX] = useState('');
+  const [y, setY] = useState('');
+  useEffect(() => {
+    setX(saved?.space === space ? String(saved.x) : '');
+    setY(saved?.space === space ? String(saved.y) : '');
+  }, [saved?.x, saved?.y, saved?.space, space]);
+  const next = parsePosition(x, y, space);
+  const dirty = next?.x !== saved?.x || next?.y !== saved?.y || next?.space !== saved?.space;
+  const unit = space === 'pixels' ? 'px' : '%';
+  const limit = space === 'pixels' ? 8192 : 100;
+  const clear = () => { setX(''); setY(''); onChange(undefined); };
+  return (
+    <fieldset className="space-y-1 rounded-md border border-slate-200 p-2 text-[11px] text-slate-700">
+      <legend className="px-1 font-semibold">Local position</legend>
+      <p>X goes right and Y goes down from the top left. Use 0–{limit} {unit}.</p>
+      {manual && <p className="text-amber-800">Choose Manual layout to use these coordinates.</p>}
+      {saved && saved.space !== space && <p role="status" className="text-amber-800">
+        Saved in {saved.space === 'pixels' ? 'pixels' : 'percent'}. Re-enter both coordinates or switch back to the previous units.
+      </p>}
+      <div className="grid grid-cols-2 gap-2">
+        {(['X', 'Y'] as const).map(axis => (
+          <label key={axis}>{axis} ({unit})
+            <input className={inputCls} type="number" step="any" min={0} max={limit} placeholder="Unset"
+              value={axis === 'X' ? x : y} onChange={e => (axis === 'X' ? setX : setY)(e.target.value)} />
+          </label>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <button type="button" disabled={!next || !dirty} onClick={() => next && onChange(next)}
+          className="rounded bg-blue-600 px-2 py-1 text-white disabled:opacity-50">Apply position</button>
+        <button type="button" disabled={!saved && !x && !y} className="rounded px-2 py-1 hover:bg-slate-100 disabled:opacity-50"
+          onClick={clear}>Clear</button>
+      </div>
+      <p aria-live="polite" className={dirty ? 'text-amber-800' : 'text-slate-600'}>
+        {next && dirty ? 'Apply position before saving the panel.'
+          : !next && (x || y) ? 'Enter both coordinates within range.'
+          : saved ? `Saved in panel · ${saved.x}, ${saved.y} ${saved.space === 'pixels' ? 'px' : '%'}`
+          : 'Unplaced · listed separately'}
+      </p>
+    </fieldset>
+  );
+}
 
 function sourceText(s: SourceRef, item: SourceItem | undefined): string {
   if (item) return item.kind === 'model_field' ? `${item.model_name} · ${item.field_path}` : item.key || item.label;

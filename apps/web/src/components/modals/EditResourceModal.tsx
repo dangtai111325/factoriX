@@ -649,7 +649,7 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
                               type="text"
                               disabled={locked || inheritedOnly}
                               aria-label={`Attribute ${idx + 1} enum options`}
-                              placeholder="e.g. grinding, milling"
+                              placeholder="e.g. manual, automatic"
                               value={row.optionsText}
                               onChange={(event) => updateAttribute(idx, { optionsText: event.target.value })}
                               className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
