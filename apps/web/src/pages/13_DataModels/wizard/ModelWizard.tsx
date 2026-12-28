@@ -8,6 +8,7 @@ import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { formatValue } from '../../../lib/format';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
 import { createModel, errorText, getModel, isDuplicateName, isVersionConflict, specErrorsOf, updateModel } from '../api';
+import { validateBasics } from './validateBasics';
 import { useCatalog, usePreviewLoop, useValidation } from '../hooks';
 import { nodeAt, nodeText, tryParse } from '../json';
 import { outputSchema } from '../previewOutput';
@@ -51,8 +52,6 @@ import {
   ModelDetail,
   ModelListItem,
   SAMPLE_MS_DEFAULT,
-  SAMPLE_MS_MAX,
-  SAMPLE_MS_MIN,
   SAMPLE_PRESETS,
   StrictSpec,
   ValueType,
@@ -216,6 +215,8 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   const [treeWidth, setTreeWidth] = useState<number>(initialTreeWidth);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shownStep = useRef(1);
+  const basicsRef = useRef<HTMLElement>(null);
+  const [focusBasicsError, setFocusBasicsError] = useState(false);
 
   useEffect(() => setPreviewOpen(wide || !lg), [wide, lg]);
 
@@ -255,12 +256,17 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   }, [load]);
 
   useEffect(() => {
-    // R4-DM-10: on first render the name input keeps its autofocus. Moving focus to the heading
-    // blurred it, which marked the form as touched and showed "Name is required." before any input.
-    if (shownStep.current === step) return;
+    const changed = shownStep.current !== step;
     shownStep.current = step;
-    headingRef.current?.focus();
-  }, [step]);
+    if (focusBasicsError && step === 1) {
+      // Wait for the error text and aria-invalid to be committed before moving focus.
+      const field = basicsRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)');
+      (field ?? headingRef.current)?.focus();
+      setFocusBasicsError(false);
+    } else if (changed) {
+      headingRef.current?.focus();
+    }
+  }, [step, focusBasicsError]);
 
   useEffect(() => {
     if (!notice) return;
@@ -604,14 +610,12 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   // ------------------------------------------------------------ step 1 validation
   const trimmedName = name.trim();
   const nameTaken = models.some((m) => m.id !== modelId && m.name.trim().toLowerCase() === trimmedName.toLowerCase());
-  const nameError = !trimmedName ? 'Name is required.' : trimmedName.length > 200 ? 'At most 200 characters.' : nameTaken ? 'Another data model already uses this name.' : nameConflict;
-  const sampleError =
-    !Number.isFinite(sampleMs) || sampleMs < SAMPLE_MS_MIN
-      ? `At least ${SAMPLE_MS_MIN} ms (0.2 s).`
-      : sampleMs > SAMPLE_MS_MAX
-      ? 'At most 1 hour (3600 s).'
-      : null;
-  const basicsValid = !nameError && !sampleError;
+  const { nameError, sampleError } = validateBasics(name, nameTaken, nameConflict, sampleMs);
+  const showBasicsErrors = () => {
+    setTouched(true);
+    setFocusBasicsError(true);
+    setStep(1);
+  };
 
   // ------------------------------------------------------------ save
   const save = useSubmit(async (run: boolean) => {
@@ -647,7 +651,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
       }
       if (isDuplicateName(err)) {
         setNameConflict('Another data model already uses this name.');
-        setStep(1);
+        showBasicsErrors();
         return;
       }
       if (isVersionConflict(err)) {
@@ -691,9 +695,8 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
   }, [step, dialogOpen, guard.pending, saving, save.pending, dirty, onCancel]);
 
   const goStep = (n: number) => {
-    setTouched(true);
-    if (n > 1 && (!basicsValid || strictBlocking)) {
-      setStep(1);
+    if (n > 1 && (nameError || sampleError || strictBlocking)) {
+      showBasicsErrors();
       return;
     }
     setStep(n);
@@ -829,7 +832,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
 
       {/* ---------------------------------------------------------------- Step 1 */}
       {step === 1 && (
-        <section aria-label="Basics" className="w-full min-w-0 space-y-5 rounded-xl border border-[#CBD5E1] bg-white p-4 sm:p-5">
+        <section ref={basicsRef} aria-label="Basics" className="w-full min-w-0 space-y-5 rounded-xl border border-[#CBD5E1] bg-white p-4 sm:p-5">
           <div className="grid min-w-0 gap-5 xl:grid-cols-2 xl:gap-6">
             <div className="min-w-0 space-y-2">
               <div>
@@ -841,6 +844,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                   value={name}
                   maxLength={200}
                   autoFocus
+                  aria-required="true"
                   aria-invalid={touched && Boolean(nameError)}
                   aria-describedby="dm-name-err"
                   onChange={(e) => {
@@ -916,6 +920,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
                     disabled={strictSamplingLocked}
                     aria-label="Custom sampling rate in seconds"
                     aria-invalid={Boolean(sampleError)}
+                    aria-describedby={sampleError ? 'dm-sample-err' : undefined}
                     onChange={(e) => {
                       setSampleText(e.target.value);
                       const seconds = Number(e.target.value);
@@ -928,7 +933,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               )}
               {sampleError ? (
                 // R4-DM-19: an invalid value shows only the error, never "Every 100 ms …" next to it.
-                <p className="mt-1 text-[11px] text-red-700" role="alert">
+                <p id="dm-sample-err" className="mt-1 text-[11px] text-red-700" role="alert">
                   {sampleError}
                 </p>
               ) : strictSamplingLocked ? (
@@ -954,7 +959,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             <Button variant="outline" size="sm" onClick={requestCancel}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={() => goStep(2)} disabled={strictBlocking || (touched && !basicsValid)}>
+            <Button variant="primary" size="sm" onClick={() => goStep(2)} disabled={strictBlocking}>
               Next: Body <ArrowRight className="w-3.5 h-3.5" />
             </Button>
           </div>

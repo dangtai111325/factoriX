@@ -6,7 +6,7 @@ Một Data Model tập hợp những giá trị mới nhất từ một hoặc n
 
 Khi danh sách trống, người có quyền tạo thấy **Create model** và hướng dẫn ba bước. Nếu đã có mô hình nhưng tìm kiếm không cho kết quả, bấm **Clear** trước khi tạo mới. Tài khoản chỉ đọc cần người có quyền tạo giúp.
 
-1. **Basics** đặt tên, mô tả và chu kỳ đọc. Trên màn hình rộng, thiết lập chu kỳ nằm cạnh phần tên. Màn hình nhỏ xếp chúng theo thứ tự dọc. Đọc nhanh hơn tín hiệu đầu vào có thể lặp giá trị. Đọc chậm hơn có thể bỏ qua biến động ngắn.
+1. **Basics** đặt tên, mô tả và chu kỳ đọc. Nếu tên hoặc chu kỳ chưa hợp lệ, chọn **Next: Body** để chuyển về ô đầu tiên cần sửa. Nếu tên vừa được sử dụng trong lúc bạn soạn, bước lưu sẽ đưa bạn về ô tên và giữ bản nháp. Trên màn hình rộng, thiết lập chu kỳ nằm cạnh phần tên. Màn hình nhỏ xếp chúng theo thứ tự dọc. Đọc nhanh hơn tín hiệu đầu vào có thể lặp giá trị. Đọc chậm hơn có thể bỏ qua biến động ngắn.
 2. **Body** chọn hoặc kéo tín hiệu, dùng **Map all** khi cần nhiều trường. Có thể dùng **Paste JSON** để tạo cấu trúc trước, sau đó nối nguồn. Khi có trường, mở **Keyboard shortcuts** để xem phím tắt.
 3. **Review** kiểm tra giá trị, nguồn và phép tính. Dùng **Save paused** để lưu mà chưa chạy. Nút **Save & run** phụ thuộc quyền vận hành. Kiểm dữ liệu thực trước khi dùng cho báo cáo hoặc gửi ra ngoài.
 
