@@ -1684,7 +1684,11 @@ class TDengineHistoryRepository:
             result = await self._client.query_rows(
                 f"SELECT _WSTART AS bucket, AVG(val) AS mean_v, MIN(val) AS low_v, MAX(val) AS high_v, "
                 f"COUNT(val) AS num_v, FIRST(val) AS first_v, LAST(val) AS last_v, "
-                f"FIRST(ts) AS first_ts, LAST(ts) AS last_ts FROM {fq} "
+                # One typed subtable, ordered by its composite (ts, event_key)
+                # key as in the raw read. All selectors see the same non-null
+                # contributors, including when several keys share a timestamp.
+                f"FIRST(ts) AS first_ts, LAST(ts) AS last_ts, "
+                f"FIRST(raw_quality) AS first_quality, LAST(raw_quality) AS last_quality FROM {fq} "
                 f"WHERE origin_epoch {epoch_op} {max(1, int(active_epoch))} "
                 f"AND ts >= {to_td_timestamp_us(start_dt)} AND ts < {to_td_timestamp_us(end_dt)} "
                 f"AND raw_quality IN ('GOOD', 'UNCERTAIN') AND val IS NOT NULL "
@@ -1704,6 +1708,7 @@ class TDengineHistoryRepository:
                 "value": row["mean_v"], "min": row["low_v"], "max": row["high_v"],
                 "count": int(row["num_v"]), "first": row.get("first_v"), "last": row["last_v"],
                 "first_ts": _utc(row.get("first_ts")), "last_ts": _utc(row.get("last_ts")),
+                "first_quality": row.get("first_quality"), "last_quality": row.get("last_quality"),
             })
         return rows, len(result) > limit
 

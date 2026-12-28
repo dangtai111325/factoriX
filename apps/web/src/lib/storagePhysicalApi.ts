@@ -1066,6 +1066,8 @@ export interface HistorianSeriesPoint {
   first_ts?: string | null;
   last?: unknown;
   last_ts?: string | null;
+  first_quality?: string | null;
+  last_quality?: string | null;
   source_time?: string | null;
   acquired_at?: string | null;
   reason_code?: string | null;
@@ -1079,6 +1081,10 @@ export interface HistorianSeriesPoint {
 }
 
 export interface HistorianSeriesStats {
+  /** Absent on older servers. Only affects which rows supply First and Last. */
+  endpoint_policy?: 'numeric_contributors' | 'non_null' | 'selected_rows';
+  first_quality?: string | null;
+  last_quality?: string | null;
   verified_numeric_count?: number | null;
   verified_avg?: number | string | null;
   min: number | string | null;

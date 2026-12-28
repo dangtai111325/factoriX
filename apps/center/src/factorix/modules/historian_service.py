@@ -624,6 +624,9 @@ async def _read_table_series(
     numeric = base in HSRC.NUMERIC_TYPES
     meta: dict[str, Any] = {"column": value_col, "column_type": base, "downsampled": False,
                             "truncated": False, "bucket_ms": None, "next_cursor": None}
+    if numeric:
+        # Raw and auto use the same sample eligibility as TableSeriesReader.buckets.
+        meta["endpoint_policy"] = "numeric_contributors" if quality_col else "non_null"
 
     async def as_buckets() -> dict[str, Any]:
         bms = bucket_ms or HSRC.choose_bucket_ms(start_dt, end_dt, max_points)
@@ -635,6 +638,7 @@ async def _read_table_series(
             _point(src, ts, r["avg"], None, "AGGREGATE", {
                 "min": r["min"], "max": r["max"], "count": r["count"],
                 "first": r.get("first"), "last": r.get("last"),
+                "first_quality": r.get("first_quality"), "last_quality": r.get("last_quality"),
                 "first_ts": _iso(r["first_ts"]) if r.get("first_ts") else None,
                 "last_ts": _iso(r["last_ts"]) if r.get("last_ts") else None,
             })
@@ -1179,6 +1183,24 @@ def _average(values: list[int | float]) -> int | float | str | None:
     return round(sum(values) / len(values), 6)
 
 
+def _sample_endpoints(points: list[dict[str, Any]], policy: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Select boundary samples without dropping diagnostic readings from raw data or exports."""
+    if not points:
+        return {}, {}
+    if policy == "selected_rows":
+        return points[0], points[-1]
+
+    def eligible(point: dict[str, Any]) -> bool:
+        return point.get("value") is not None and (
+            policy == "non_null" or str(point.get("quality") or "").upper() in ("GOOD", "UNCERTAIN")
+        )
+
+    first = next(filter(eligible, points), None)
+    if first is None:
+        return {}, {}
+    return first, next(filter(eligible, reversed(points)))
+
+
 def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datetime, end_dt: datetime,
                    mode: str, quality_filter: Any) -> dict[str, Any]:
     status = info.get("status") or "OK"
@@ -1246,12 +1268,18 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         if actual_column or src.column:
             label = f"{label}.{actual_column or src.column}"
     # The chart value and timestamp of an aggregate identify its mean and window, never a sample.
-    first, last = (points[0], points[-1]) if points else ({}, {})
+    policy = info.get("endpoint_policy")
+    if filtered or policy not in ("numeric_contributors", "non_null"):
+        policy = "selected_rows"
+    first, last = _sample_endpoints(points, "selected_rows" if downsampled else policy)
     stats = {
         "signal_id": src.key, "series_key": src.key, "key": label, "display_name": label,
         "unit": unit, "value_type": value_type, "min": min_val, "max": max_val, "avg": avg_val,
         "verified_numeric_count": len(verified) if not downsampled else None,
         "verified_avg": _average(verified),
+        "endpoint_policy": policy,
+        "first_quality": first.get("first_quality" if downsampled else "quality"),
+        "last_quality": last.get("last_quality" if downsampled else "quality"),
         "last": last.get("last" if downsampled else "value"),
         "last_ts": last.get("last_ts" if downsampled else "ts"),
         "count": count, "total": total if total is not None else count, "good_count": good_count, "good_pct": good_pct,

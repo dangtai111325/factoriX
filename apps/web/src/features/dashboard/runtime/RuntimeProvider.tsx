@@ -191,8 +191,10 @@ function toHistory(raw: RawHistory | null, error: string | null, b: Binding): Hi
   const transform = b.scale !== 1 || b.offset !== 0;
   return {
     status: raw.status,
+    endpointPolicy: raw.endpointPolicy,
     qualitySegments: raw.qualitySegments,
-    points: raw.points.map((p) => transform ? scaleHistoryPoint(p, b.scale, b.offset) : { t: p.t, v: p.v, q: p.q, bucket: p.bucket }),
+    points: raw.points.map((p) => transform ? scaleHistoryPoint(p, b.scale, b.offset)
+      : { t: p.t, v: p.v, q: p.q, bucket: p.bucket, endpointPolicy: p.endpointPolicy }),
     downsampled: raw.downsampled,
     truncated: raw.truncated,
     fidelity: raw.fidelity,

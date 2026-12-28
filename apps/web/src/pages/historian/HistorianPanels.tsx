@@ -86,7 +86,7 @@ export const StatsTable: React.FC<{
         <thead>
           <tr>
             <th>Series</th>
-            <th className="text-right" title="Last sample in the displayed data. For averages, this is the final contributing sample, not the bucket mean.">Last</th>
+            <th className="text-right" title="Last eligible sample in the displayed range. For a bucket, this is the last contributor and its sample time.">Last</th>
             <th className="text-right">Min</th>
             <th className="text-right">Max</th>
             <th className="text-right" title="All numeric values shown. For raw readings the GOOD-only average is listed separately when it differs.">Average</th>
@@ -107,6 +107,15 @@ export const StatsTable: React.FC<{
     </div>
   );
 };
+
+function endpointHint(s: Series): string {
+  if (s.downsampled) return 'First and Last use the samples that contributed to the bucket average.';
+  if (s.serverStats?.endpoint_policy === 'numeric_contributors') {
+    return 'First and Last use non-null GOOD or UNCERTAIN readings. Records and CSV retain all selected rows.';
+  }
+  if (s.serverStats?.endpoint_policy === 'non_null') return 'First and Last skip null values. This source has no quality column.';
+  return 'First and Last use the selected rows, including any null values.';
+}
 
 const StatsRow: React.FC<{
   s: Series;
@@ -139,9 +148,19 @@ const StatsRow: React.FC<{
         )}
       </div>
     </td>
-    <td className="text-right tabular-nums whitespace-nowrap">
-      <span className="font-semibold text-[#111B37]">{formatValue(st.last, s.unit)}</span>
-      {st.lastTs != null && <span className="block text-[10px] text-[#94A3B8]">{formatDateTime(st.lastTs)}</span>}
+    <td className="text-right tabular-nums whitespace-nowrap" title={endpointHint(s)}>
+      <span className="font-semibold text-[#111B37]">
+        {st.excludedTail && st.lastTs == null ? 'No eligible value' : formatValue(st.last, s.unit)}
+      </span>
+      {st.lastQuality && <span className="ml-1">{qualityBadge(st.lastQuality)}</span>}
+      {st.lastTs != null && <span className="block text-[10px] text-[#526382]">{formatDateTime(st.lastTs, true)}</span>}
+      {st.excludedTail && (
+        <span className="block text-[11px] text-amber-800">
+          Final row excluded · {st.excludedTail.raw == null ? 'Null value' : st.excludedTail.q || 'Unknown quality'}
+          {st.excludedTail.raw == null && st.excludedTail.q && st.excludedTail.q !== 'GOOD' && ` · ${st.excludedTail.q}`}
+          <span className="block">{formatDateTime(st.excludedTail.t, true)}</span>
+        </span>
+      )}
     </td>
     {s.discrete ? (
       <td colSpan={3} className="text-right text-[12px] text-[#657794]">
@@ -644,8 +663,11 @@ export const PointInspector: React.FC<{
     >
       <dl className="px-4 py-3">
         {row(p.kind === 'AGGREGATE' ? 'Average' : 'Value', <span className="font-semibold">{formatValue(p.raw, s.unit)}</span>)}
+        {p.kind === 'AGGREGATE' && p.first !== undefined && row('First sample', formatValue(p.first, s.unit))}
+        {p.kind === 'AGGREGATE' && p.firstQuality && row('First sample quality', qualityBadge(p.firstQuality))}
         {p.kind === 'AGGREGATE' && row('Last sample', formatValue(p.last, s.unit))}
-        {p.kind === 'AGGREGATE' && p.lastTs != null && row('Last sample time', formatDateTime(p.lastTs))}
+        {p.kind === 'AGGREGATE' && p.lastQuality && row('Last sample quality', qualityBadge(p.lastQuality))}
+        {p.kind === 'AGGREGATE' && p.lastTs != null && row('Last sample time', formatDateTime(p.lastTs, true))}
         {p.min != null && p.max != null && row('Bucket', `${p.count ?? '?'} rows · min ${formatNumber(p.min)} · max ${formatNumber(p.max)}`)}
         {row('Quality', p.q ? <span className="inline-flex items-center gap-2"><StatusBadge status={p.q} />{p.reason && <span className="font-mono text-[11px] text-[#657794]">{p.reason}</span>}</span> : 'Not stored for this row')}
         {row('Time (local)', formatDateTime(p.t, true))}

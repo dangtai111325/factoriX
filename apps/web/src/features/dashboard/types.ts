@@ -564,11 +564,19 @@ export interface HistoryBucket {
   max: number | null;
   count: number | null;
 }
-export interface HistoryPoint { t: number; v: unknown; q: string | null; bucket?: HistoryBucket }
+export type EndpointPolicy = 'numeric_contributors' | 'non_null' | 'selected_rows';
+export interface HistoryPoint {
+  t: number;
+  v: unknown;
+  q: string | null;
+  bucket?: HistoryBucket;
+  endpointPolicy?: EndpointPolicy;
+}
 
 export interface QualityWindow { start: number; end: number; quality: string }
 
 export interface HistoryData {
+  endpointPolicy?: EndpointPolicy;
   /** Historian half-open quality intervals in epoch milliseconds. */
   qualitySegments?: QualityWindow[];
   status: string;               // OK | NO_DATA | PARTIAL | ERROR … as returned by the Historian
@@ -803,6 +811,7 @@ export interface HistorianPointRaw {
 }
 
 export interface HistorianSeriesRaw {
+  stats?: { endpoint_policy?: EndpointPolicy };
   quality_segments?: Array<{ start: string; end: string; quality: string }>;
   integer_precision_limited?: boolean;
   series_key: string;

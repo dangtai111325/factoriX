@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { DashboardHeading, DashboardSampleTime } from '../src/features/dashboard/components/DashboardHeading';
 import { WidgetFrame, type WidgetFrameProps } from '../src/features/dashboard/components/WidgetFrame';
 import { HistoryTableWidget } from '../src/features/dashboard/widgets/HistoryTableWidget';
-import { SummaryTableWidget } from '../src/features/dashboard/widgets/ex/R1TableAndCompareWidgets';
+import { SparklineMatrixWidget, SummaryTableWidget } from '../src/features/dashboard/widgets/ex/R1TableAndCompareWidgets';
 import { trendCsv } from '../src/features/dashboard/runtime/trend';
 import { DividerWidget } from '../src/features/dashboard/widgets/DividerWidget';
 import { placeMenu } from '../src/components/common/controlGeometry';
@@ -125,6 +125,17 @@ test('full action menu fits beyond a clipped one-row widget at both ends of the 
       assert.ok(!top.upwards && top.maxHeight >= 160);
     }
   }
+});
+
+test('a missing last historical contributor never falls back to a live value in the sparkline matrix', () => {
+  const series = [{ label: 'Flow', binding: { id: 'flow' }, latest: { value: 777 }, history: {
+    points: [{ t: 100, v: 321, q: 'BAD', endpointPolicy: 'numeric_contributors' }], status: 'OK',
+  } }];
+  const props = { theme, size: { width: 250, height: 120 }, mode: 'view', data: { series },
+    options: { columns: ['latest'] } } as unknown as WidgetRendererProps;
+  const html = render(<SparklineMatrixWidget {...props} />);
+  assert.match(html, />—</);
+  assert.doesNotMatch(html, />777|>321/);
 });
 
 test('narrow history keeps source and quality, while counts follow the profile without changing CSV', () => {

@@ -57,10 +57,13 @@ test('an Edge epoch reset detaches only that origin from a pending mixed history
   assert.deepEqual(calls[1].sources, ['a', 'c']);
   calls[0].finish(Response.json({ series_list: calls[0].sources.map((series_key) => ({
     series_key, points: [{ ts: params.range.kind === 'absolute' ? params.range.start : '', value: 42 }],
+    stats: { endpoint_policy: 'numeric_contributors' },
     quality_segments: [{ start: '2026-01-01T00:00:00Z', end: '2026-01-01T00:00:23Z', quality: 'STALE' }],
   })) }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(store.getHistory(b)?.data?.points[0]?.v, 42);
+  assert.equal(store.getHistory(b)?.data?.endpointPolicy, 'numeric_contributors');
+  assert.equal(store.getHistory(b)?.data?.points[0]?.endpointPolicy, 'numeric_contributors');
   assert.deepEqual(store.getHistory(b)?.data?.qualitySegments, [{
     start: Date.parse('2026-01-01T00:00:00Z'), end: Date.parse('2026-01-01T00:00:23Z'), quality: 'STALE',
   }]);

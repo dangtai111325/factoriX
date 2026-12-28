@@ -355,7 +355,7 @@ export function SparklineMatrixWidget({ options: o, data, theme, size, mode, onP
                   }
                   const val =
                     c === 'latest'
-                      ? formatValue(st.last ?? s.latest?.value ?? null, { decimals, unit: s.unit, showUnit: true })
+                      ? formatValue(st.last, { decimals, unit: s.unit, showUnit: true })
                       : c === 'min'
                         ? formatValue(st.min, { decimals })
                         : c === 'max'

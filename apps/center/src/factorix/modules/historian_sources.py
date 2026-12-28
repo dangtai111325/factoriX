@@ -260,10 +260,14 @@ class TableSeriesReader:
         check_buckets(start, end, bucket_ms)
         v = _q(value_col)
         good = f" AND {_q(quality_col)} IN ('GOOD', 'UNCERTAIN')" if quality_col else ""
+        qualities = (
+            f", FIRST({_q(quality_col)}) AS `first_quality`, LAST({_q(quality_col)}) AS `last_quality`"
+            if quality_col else ""
+        )
         rows = await self.client.query_rows(
             f"SELECT _WSTART AS `bucket`, AVG({v}) AS `avg`, MIN({v}) AS `min`, MAX({v}) AS `max`, "
             f"COUNT({v}) AS `count`, FIRST({v}) AS `first`, LAST({v}) AS `last`, "
-            f"FIRST({_q(ts_col)}) AS `first_ts`, LAST({_q(ts_col)}) AS `last_ts` FROM {_q(db)}.{_q(table)} "
+            f"FIRST({_q(ts_col)}) AS `first_ts`, LAST({_q(ts_col)}) AS `last_ts`{qualities} FROM {_q(db)}.{_q(table)} "
             f"WHERE {self._where(ts_col, start, end, epoch_col, epoch, good)} AND {v} IS NOT NULL "
             f"INTERVAL({int(bucket_ms)}a) FILL(NONE) ORDER BY `bucket` ASC LIMIT {MAX_ROWS + 1}"
         )
@@ -288,6 +292,7 @@ class TableSeriesReader:
 
             out.append({"ts": b, "avg": num(r.get("avg")), "min": num(r.get("min")), "max": num(r.get("max")),
                         "count": int(r.get("count") or 0), "first": num(r.get("first")), "last": num(r.get("last")),
+                        "first_quality": r.get("first_quality"), "last_quality": r.get("last_quality"),
                         "first_ts": _utc(r.get("first_ts")), "last_ts": _utc(r.get("last_ts"))})
         return out
 

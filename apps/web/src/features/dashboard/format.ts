@@ -194,12 +194,20 @@ export function scaleHistoryPoint(p: HistoryPoint, scale: number, offset: number
   const convert = (n: number | null) => toNumber(applyTransform(n, scale, offset));
   const bucket = p.bucket;
   return {
-    t: p.t, v: applyTransform(p.v, scale, offset), q: p.q,
+    t: p.t, v: applyTransform(p.v, scale, offset), q: p.q, endpointPolicy: p.endpointPolicy,
     bucket: bucket && {
       ...bucket, first: convert(bucket.first), last: convert(bucket.last),
       min: convert(scale < 0 ? bucket.max : bucket.min), max: convert(scale < 0 ? bucket.min : bucket.max),
     },
   };
+}
+
+/** Bucket endpoints are already selected by the Historian. Raw diagnostic readings remain plotted. */
+export function numericEndpoint(p: HistoryPoint): boolean {
+  if (!isNumber(p.v)) return false;
+  if (p.bucket || p.endpointPolicy !== 'numeric_contributors') return true;
+  const quality = p.q?.toUpperCase();
+  return quality === 'GOOD' || quality === 'UNCERTAIN';
 }
 
 /** An aggregate with missing metadata must not silently substitute its average for an endpoint. */
@@ -210,10 +218,15 @@ export function numericSummary(points: HistoryPoint[]) {
   let max: number | null = -Infinity;
   let first: number | null = null;
   let last: number | null = null;
-  for (const { v, bucket } of points) {
+  let started = false;
+  for (const point of points) {
+    const { v, bucket } = point;
     if (!isNumber(v)) continue;
-    if (!count) first = bucket ? bucket.first : v;
-    last = bucket ? bucket.last : v;
+    if (numericEndpoint(point)) {
+      if (!started) first = bucket ? bucket.first : v;
+      started = true;
+      last = bucket ? bucket.last : v;
+    }
     const lo = bucket ? bucket.min : v;
     const hi = bucket ? bucket.max : v;
     min = lo === null || min === null ? null : Math.min(min, lo);

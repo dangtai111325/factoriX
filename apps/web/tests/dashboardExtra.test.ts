@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reduce, scaleHistoryPoint } from '../src/features/dashboard/format';
-import { numericPoints, pairByTime, stats } from '../src/features/dashboard/widgets/data';
+import { modeValue, numericPoints, pairByTime, stats } from '../src/features/dashboard/widgets/data';
 
 import { evaluatePropertyBinding, matchRuleWhen, sanitizeText } from '../src/features/dashboard/properties';
 import { rangeStatsBetween, sampleAtTime, TimeSyncStore } from '../src/features/dashboard/runtime/timeSync';
@@ -473,6 +473,44 @@ test('Dashboard Last, First and Delta use sample endpoints even after transforms
   assert.equal(reduce(withPush, 'latest'), 0);
   assert.equal(reduce(withPush, 'avg'), 100 / 3);
   assert.equal(reduce([{...point, bucket: {...point.bucket, last: null}}], 'latest'), null);
+});
+
+test('Historian contributor policy changes only raw endpoints and delta, including after scaling', () => {
+  const points = [
+    { t: 1, v: 10, q: 'BAD' }, { t: 2, v: null, q: 'GOOD' }, { t: 3, v: 0, q: 'GOOD' },
+    { t: 4, v: 3, q: 'UNCERTAIN' }, { t: 5, v: 9, q: null }, { t: 6, v: 8, q: 'BAD' },
+  ];
+  const selected = points.map(p => ({ ...p, endpointPolicy: 'numeric_contributors' as const }));
+  const plotted = numericPoints(selected.map(p => scaleHistoryPoint(p, -2, 10)));
+  assert.deepEqual(plotted.map(p => p.v), [-10, null, 10, 4, -8, -6]);
+  assert.deepEqual(stats(plotted), { count: 5, sum: -10, min: -10, max: 10, avg: -2, first: 10, last: 4, delta: -6 });
+  for (const endpointPolicy of [undefined, 'selected_rows', 'non_null'] as const) {
+    const previous = stats(numericPoints(points.map(p => ({ ...p, endpointPolicy }))));
+    assert.deepEqual([previous.first, previous.last, previous.delta], [10, 8, -2]);
+  }
+  const s = fakeSeries(99);
+  s.history = { status: 'OK', points: selected, downsampled: false, truncated: false, fidelity: '',
+    notes: [], bucket_ms: null, next_cursor: null };
+  const range = { start: 0, end: 10 };
+  const first = modeValue(s, 'first', range);
+  assert.deepEqual([first.value, first.ts], [0, 3]);
+  s.history.points = selected.slice(4);
+  const absent = modeValue(s, 'first', range);
+  assert.deepEqual([absent.value, absent.ts], [null, null]);
+  assert.equal(reduce(s.history.points, 'latest'), null);
+  assert.equal(reduce(s.history.points, 'delta'), null);
+  assert.equal(modeValue(s, 'latest', range).value, 99);
+});
+
+test('A bucket keeps its own endpoints when subsequent diagnostic pushes are excluded', () => {
+  const endpointPolicy = 'numeric_contributors' as const;
+  const bucket = { t: 100, v: 5, q: null, endpointPolicy, bucket: {
+    first: 0, firstTs: 110, last: 10, lastTs: 180, min: 0, max: 10, count: 2,
+  }};
+  const bad = { t: 200, v: 50, q: 'BAD', endpointPolicy };
+  assert.deepEqual(stats(numericPoints([bucket, bad])),
+    { count: 3, sum: 60, min: 0, max: 50, avg: 20, first: 0, last: 10, delta: 10 });
+  assert.equal(reduce([{ ...bucket, bucket: { ...bucket.bucket, last: null } }, bad], 'latest'), null);
 });
 
 test('SPC uses the displayed bounds, including a one-sided UCL, without shifting the measured process', () => {

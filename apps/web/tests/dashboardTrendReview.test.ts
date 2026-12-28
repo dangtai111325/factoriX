@@ -71,13 +71,14 @@ test('Live point evictions flag truncation and retry targets only failed retaine
   };
   const key = store.retainHistory('S', params), other = store.retainHistory('T', params);
   const ok = store['entries'].get(key)!, failed = store['entries'].get(other)!;
-  ok.data = raw([]);
+  ok.data = { ...raw([]), endpointPolicy: 'numeric_contributors' };
   ok.stale = false;
   failed.error = 'failed';
   failed.stale = false;
   const now = Date.now();
   for (let i = 13; i > 0; i--) store['appendTo'](ok, now - i, 2, 'GOOD', 1);
   assert.equal(ok.data!.points.length, 12);
+  assert.ok(ok.data!.points.every(p => p.endpointPolicy === 'numeric_contributors'));
   assert.equal(ok.data!.truncated, true);
   store.retryHistory([key, other]);
   assert.equal(ok.stale, false);

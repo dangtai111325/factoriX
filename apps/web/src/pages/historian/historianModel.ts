@@ -426,6 +426,8 @@ export interface Pt {
   first?: unknown;
   last?: unknown;
   lastTs?: number | null;
+  firstQuality?: string | null;
+  lastQuality?: string | null;
   q: string; // upper-case quality, '' when the storage has none
   min?: number | null;
   max?: number | null;
@@ -549,6 +551,8 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
         raw: p.value,
         first: p.first,
         last: p.last,
+        firstQuality: p.first_quality?.toUpperCase() || null,
+        lastQuality: p.last_quality?.toUpperCase() || null,
         lastTs: p.last_ts && Number.isFinite(Date.parse(p.last_ts)) ? Date.parse(p.last_ts) : null,
         q: String(p.quality || '').toUpperCase(),
         min: integerPrecisionLimited ? null : toNumber(p.min),
@@ -703,6 +707,10 @@ export interface SeriesStats {
   first: unknown;
   last: unknown;
   lastTs: number | null;
+  firstQuality: string | null;
+  lastQuality: string | null;
+  /** Final visible raw row when the endpoint policy skipped it. */
+  excludedTail: Pt | null;
   goodPct: number | null;
   qualityRows: number | null;
   gaps: number | null;
@@ -769,7 +777,25 @@ export function computeStats(s: Series, _mode: HistorianMode, startMs: number, e
     changes = vals.reduce((a, v, i) => a + (i > 0 && v !== vals[i - 1] ? 1 : 0), 0);
   }
   const count = s.downsampled ? pts.reduce((a, p) => a + (p.count ?? 0), 0) : inWindow ? s.total || pts.length : pts.length;
-  const tail = pts[pts.length - 1];
+  // Re-evaluate the endpoints inside the zoom window. Keep raw samples,
+  // quality counts and averages intact, including exact integer strings.
+  const rawTail = pts[pts.length - 1];
+  const policy = s.serverStats?.endpoint_policy;
+  let head: Pt | undefined = pts[0];
+  let tail: Pt | undefined = rawTail;
+  if (!s.downsampled && (policy === 'numeric_contributors' || policy === 'non_null')) {
+    const eligible = (p: Pt) => p.raw != null && (policy === 'non_null' || p.q === 'GOOD' || p.q === 'UNCERTAIN');
+    head = pts.find(eligible);
+    tail = undefined;
+    if (head) {
+      for (let i = pts.length - 1; i >= 0; i--) {
+        if (eligible(pts[i])) {
+          tail = pts[i];
+          break;
+        }
+      }
+    }
+  }
   const lastInRange = s.compare || tail?.lastTs == null || (tail.lastTs >= startMs && tail.lastTs < endMs);
   return {
     count,
@@ -779,7 +805,10 @@ export function computeStats(s: Series, _mode: HistorianMode, startMs: number, e
     min: min === Infinity ? null : min,
     max: max === -Infinity ? null : max,
     avg,
-    first: s.downsampled ? pts[0]?.first ?? null : pts[0]?.raw ?? null,
+    first: s.downsampled ? head?.first ?? null : head?.raw ?? null,
+    firstQuality: s.downsampled ? head?.firstQuality ?? null : head?.q || null,
+    lastQuality: !lastInRange ? null : s.downsampled ? tail?.lastQuality ?? null : tail?.q || null,
+    excludedTail: !s.downsampled && rawTail && rawTail !== tail ? rawTail : null,
     last: !lastInRange ? null : s.downsampled ? tail?.last ?? null : tail?.raw ?? null,
     lastTs: !lastInRange ? null : s.downsampled ? tail?.lastTs ?? null : tail?.t ?? null,
     goodPct,

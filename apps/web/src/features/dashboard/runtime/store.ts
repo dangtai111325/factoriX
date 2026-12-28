@@ -76,6 +76,7 @@ export interface RawPoint extends HistoryPoint {
 }
 
 export interface RawHistory {
+  endpointPolicy?: HistoryPoint['endpointPolicy'];
   qualitySegments?: QualityWindow[];
   status: string;
   points: RawPoint[];
@@ -1105,6 +1106,7 @@ export class DashboardRuntimeStore {
         return;
       }
       const sr = series?.get(e.token);
+      const endpointPolicy = sr?.stats?.endpoint_policy;
       e.error = null;
       e.appended = 0;
       e.data = sr
@@ -1113,9 +1115,11 @@ export class DashboardRuntimeStore {
               start: Date.parse(seg.start), end: Date.parse(seg.end), quality: String(seg.quality ?? '').toUpperCase(),
             })),
             status: sr.integer_precision_limited ? 'UNAVAILABLE' : String(sr.status || 'OK'),
+            endpointPolicy,
             points: (sr.integer_precision_limited ? [] : sr.points || [])
               .map((p) => ({
                 t: Date.parse(p.ts), v: p.value ?? null, q: p.quality ?? null, epoch: numOrNull(p.data_epoch),
+                endpointPolicy,
                 bucket: sr.downsampled || p.record_kind === 'AGGREGATE' ? {
                   first: numOrNull(p.first), last: numOrNull(p.last),
                   firstTs: parseTs(p.first_ts), lastTs: parseTs(p.last_ts),
@@ -1192,7 +1196,7 @@ export class DashboardRuntimeStore {
     let firstKept = 0;
     while (firstKept < pts.length && pts[firstKept].t < start) firstKept++;
     const next = firstKept > 0 ? pts.slice(firstKept) : pts.slice();
-    next.push({ t, v, q, epoch });
+    next.push({ t, v, q, epoch, endpointPolicy: e.data.endpointPolicy });
     const cap = Math.max(10, Math.round(e.params.maxPoints * 1.2));
     e.data = {
       ...e.data, points: next.length > cap ? next.slice(next.length - cap) : next,

@@ -351,7 +351,8 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     raw = [{"event_time": start, "value": 2, "stream_kind": stream, "source_quality": "GOOD"}]
     result = [
         {"bucket": stamp, "mean_v": 2, "low_v": 1, "high_v": 3, "last_v": 3, "num_v": 59,
-         "first_v": 1, "first_ts": max(start, stamp) + timedelta(microseconds=7),
+         "first_v": 1, "first_quality": "GOOD", "last_quality": "UNCERTAIN",
+         "first_ts": max(start, stamp) + timedelta(microseconds=7),
          "last_ts": stamp + timedelta(seconds=4, microseconds=12345)}
         for stamp in (start - timedelta(seconds=5), end - timedelta(seconds=5))
     ]
@@ -380,7 +381,10 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     assert data["points"][0]["first_ts"] == "2026-12-21T10:00:05.000007Z"
     assert data["points"][-1]["last_ts"] == "2026-12-21T16:00:04.012345Z"
     assert data["points"][0]["quality"] is None
+    assert data["points"][0]["first_quality"] == "GOOD"
+    assert data["points"][-1]["last_quality"] == "UNCERTAIN"
     sql = client.query_rows.await_args.args[0]
+    assert "FIRST(raw_quality) AS first_quality" in sql and "LAST(raw_quality) AS last_quality" in sql
     assert "origin_epoch = 3" in sql and "INTERVAL(60000a) FILL(NONE)" in sql
     assert repo.query_replica_history.await_args.kwargs["strict_epoch"] is True
     assert data["coverage"] == "PARTIAL" and "unverified" in data["notes"][0]
@@ -388,4 +392,60 @@ async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_event
     export = await adapters.query_replica_history(*args, mode=mode, resolution="raw")
     assert not export["downsampled"] and export["truncated"]
     assert export["points"][0]["quality"] == "GOOD"
+    assert data["endpoint_policy"] == export["endpoint_policy"] == "numeric_contributors"
+    if mode == "recorded":
+        wrapped = [{**raw[0], "value": {"column": 2}, "source_quality": "BAD"}]
+        monkeypatch.setattr(adapters, "read_wrapped_recordings", AsyncMock(return_value=(wrapped, False)))
+        mixed = await adapters.query_replica_history(*args, mode=mode, resolution="bucket")
+        assert not mixed["downsampled"] and "endpoint_policy" not in mixed
+        assert mixed["points"][0]["quality"] == "BAD" and mixed["points"][0]["value"] == 2
     client.query_rows.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_replica_endpoints_follow_composite_order_without_hiding_raw_diagnostics(monkeypatch):
+    from types import SimpleNamespace
+    from factorix.modules import historian_service, historian_sources, history_repository
+
+    tenant, source, origin = uuid4(), uuid4(), uuid4()
+    start = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    stamp, end = start + timedelta(microseconds=7), start + timedelta(minutes=1)
+    stream = "signal_operational"
+
+    async def query(sql):
+        if "INTERVAL(" in sql:
+            assert "val IS NOT NULL" in sql and "raw_quality IN ('GOOD', 'UNCERTAIN')" in sql
+            return [{"bucket": start, "mean_v": 50, "low_v": 10, "high_v": 90, "num_v": 2,
+                     "first_v": 10, "last_v": 90, "first_ts": stamp, "last_ts": stamp,
+                     "first_quality": "UNCERTAIN", "last_quality": "GOOD"}]
+        assert "ORDER BY `ts` ASC, `event_key` ASC" in sql
+        # Deliberately shuffled to exercise the repository merge by (time, key).
+        return [{"ts": stamp, "event_key": k, "val": val, "raw_quality": quality}
+                for k, val, quality in [("c", 90, "GOOD"), ("b", 10, "UNCERTAIN"),
+                                        ("a", None, "GOOD"), ("d", 200, "BAD")]]
+
+    client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx"), query_rows=query)
+    repo = history_repository.TDengineHistoryRepository(client)
+    monkeypatch.setattr(history_repository, "get_history_provider", lambda: repo)
+    monkeypatch.setattr(adapters, "_safe_one", AsyncMock(return_value={
+        "current_epoch": 1, "effective_mode": "FULL_HISTORY",
+    }))
+    monkeypatch.setattr(adapters, "_optional_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={source: ReadGrant(origin, "signal")}))
+    meta = {"kind": "signal", "mapped_source_id": source, "origin_installation_id": origin, "provenance": {}}
+    src = historian_sources.SeriesSource("signal", "intake", signal_id=source, value_type="int64")
+    args = (_DummySession(), tenant, src, meta, start, end, 10)
+    raw = await adapters.query_replica_history(*args, mode="operational", resolution="raw")
+    grouped = await adapters.query_replica_history(*args, mode="operational", resolution="bucket")
+    assert [p["value"] for p in raw["points"]] == [None, 10, 90, 200]
+    assert all(p["stream_kind"] == stream for p in raw["points"])
+    assert grouped["points"][0]["quality"] is None
+    assert grouped["points"][0]["value"] == 50
+    for info in (raw, grouped):
+        stats = historian_service._series_result(src, info, start, end, "operational", None)["stats"]
+        assert (stats["first"], stats["first_quality"], stats["last"], stats["last_quality"]) == (
+            10, "UNCERTAIN", 90, "GOOD",
+        )
+        assert stats["first_ts"] == stats["last_ts"] == "2026-12-21T00:00:00.000007Z"
+    selected = historian_service._series_result(src, raw, start, end, "operational", "BAD")["stats"]
+    assert selected["endpoint_policy"] == "selected_rows" and selected["last"] == 200

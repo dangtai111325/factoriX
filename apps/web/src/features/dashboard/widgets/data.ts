@@ -9,7 +9,7 @@
  */
 import { displayNumber, displayTimestamp, offsetLabel } from '../../../lib/displayFormat';
 import type { DataState, HistoryData, HistoryPoint, SeriesData } from '../types';
-import { edgeDisplayName, isNumber, numericSummary, reduce, type ValueMode } from '../format';
+import { edgeDisplayName, isNumber, numericEndpoint, numericSummary, reduce, type ValueMode } from '../format';
 
 export interface NumPoint extends HistoryPoint {
   v: number | null;
@@ -21,7 +21,7 @@ export function numericPoints(points: HistoryPoint[] | undefined | null): NumPoi
   const out: NumPoint[] = [];
   for (const p of points) {
     if (!isNumber(p.t)) continue;
-    out.push({ t: p.t, v: isNumber(p.v) ? p.v : null, q: p.q ?? null, bucket: p.bucket });
+    out.push({ t: p.t, v: isNumber(p.v) ? p.v : null, q: p.q ?? null, bucket: p.bucket, endpointPolicy: p.endpointPolicy });
   }
   return out;
 }
@@ -226,7 +226,7 @@ export function modeValue(s: SeriesData | undefined, mode: ValueMode, range: { s
   if (h.downsampled) notes.push('Downsampled: computed from contributing sample counts, endpoints and bucket summaries');
   if (h.truncated) notes.push(`Truncated at ${displayNumber(pts.length)} points`);
   for (const n of h.notes || []) if (n) notes.push(n);
-  const point = mode === 'first' ? pts[0] : pts[pts.length - 1];
+  const point = mode === 'first' ? pts.find(numericEndpoint) : pts[pts.length - 1];
   const last = point?.bucket ? (mode === 'first' ? point.bucket.firstTs : point.bucket.lastTs) : point?.t ?? null;
   const st = (h.status || '').toUpperCase();
   const state: DataState = st === 'ERROR' ? 'bad' : pointsState(pts);

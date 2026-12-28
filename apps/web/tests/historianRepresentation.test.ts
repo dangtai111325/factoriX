@@ -222,3 +222,71 @@ test('unsafe integer text remains exact in Records and cannot be charted or aver
     assert.match(s.notes.join(' '), /large integers/);
   }
 });
+
+type EndpointPolicy = 'numeric_contributors' | 'non_null' | 'selected_rows';
+function endpointSeries(rows: [unknown, string | null][], policy?: EndpointPolicy) {
+  return normalizeSeries({
+    series_key: SIGNAL, display_name: 'Flow', source_kind: 'signal', status: 'OK', fidelity: 'operational_full',
+    value_type: 'float64', total: rows.length, truncated: false, downsampled: false, coverage_notes: [],
+    points: rows.map(([value, quality], i) => ({
+      ts: new Date(i * 1000).toISOString(), value, quality, record_kind: 'RAW_OPERATIONAL',
+    })),
+    stats: { endpoint_policy: policy, min: null, max: null, avg: null, last: 999, last_ts: null,
+      count: rows.length, total: rows.length, good_pct: null, first_quality: 'BAD', last_quality: 'BAD' },
+  }, '#123456', 'Flow');
+}
+
+test('numeric endpoints use contributing rows while raw values and the final BAD row remain visible', () => {
+  const series = endpointSeries([[1, 'BAD'], [10, 'GOOD'], [0, 'uncertain'], [900, 'BAD']], 'numeric_contributors');
+  const st = computeStats(series, 'operational', 0, 4000);
+  assert.deepEqual([st.first, st.firstQuality, st.last, st.lastTs, st.lastQuality], [10, 'GOOD', 0, 2000, 'UNCERTAIN']);
+  assert.equal(st.excludedTail, series.points[3]);
+  assert.deepEqual([st.excludedTail?.raw, st.excludedTail?.q, st.excludedTail?.t], [900, 'BAD', 3000]);
+  assert.deepEqual([st.shown, st.count, st.max, st.qualityRows], [4, 4, 900, 4]);
+  assert.deepEqual(series.points.map(p => p.raw), [1, 10, 0, 900]);
+  const zoom = computeStats(series, 'operational', 1000, 2000);
+  assert.deepEqual([zoom.first, zoom.last, zoom.lastTs, zoom.lastQuality, zoom.excludedTail], [10, 10, 1000, 'GOOD', null]);
+  const empty = computeStats(series, 'operational', 4000, 5000);
+  assert.deepEqual([empty.first, empty.last, empty.lastTs, empty.lastQuality, empty.excludedTail], [null, null, null, null, null]);
+});
+
+test('all BAD, missing quality and null tails cannot borrow a numeric endpoint outside the view', () => {
+  const series = endpointSeries([[90, 'GOOD'], [null, 'GOOD'], [5, 'BAD'], [2, 'BAD'], [9, null]], 'numeric_contributors');
+  const st = computeStats(series, 'operational', 0, 2000);
+  assert.deepEqual([st.last, st.lastTs, st.lastQuality, st.excludedTail?.raw, st.excludedTail?.t], [90, 0, 'GOOD', null, 1000]);
+  for (const [start, end] of [[2000, 4000], [4000, 5000], [1000, 2000]]) {
+    const only = computeStats(series, 'operational', start, end);
+    assert.deepEqual([only.first, only.last, only.firstQuality, only.lastQuality, only.lastTs], [null, null, null, null, null]);
+    assert.equal(only.excludedTail?.t, end - 1000);
+  }
+});
+
+test('non_null admits readings without recorded quality and preserves zero and exact integer strings', () => {
+  const series = endpointSeries([[null, null], ['9007199254740993', null], [0, null], [null, null]], 'non_null');
+  const st = computeStats(series, 'recorded', 0, 4000);
+  assert.deepEqual([st.first, st.last, st.lastTs, st.lastQuality, st.excludedTail?.t], ['9007199254740993', 0, 2000, null, 3000]);
+});
+
+test('explicit quality selections and legacy responses keep BAD and null endpoints', () => {
+  for (const policy of ['selected_rows', undefined] as const) {
+    const series = endpointSeries([[1, 'BAD'], [2, 'BAD'], [null, 'BAD']], policy);
+    const st = computeStats(series, 'operational', 0, 3000);
+    assert.deepEqual([st.first, st.last, st.lastQuality, st.lastTs, st.excludedTail], [1, null, 'BAD', 2000, null]);
+    assert.equal(computeStats(series, 'operational', 0, 2000).last, 2);
+  }
+});
+
+test('aggregate endpoints keep actual sample times and qualities regardless of bucket quality or mean', () => {
+  const series = normalizeSeries({
+    series_key: SIGNAL, display_name: 'Flow', source_kind: 'signal', status: 'OK', fidelity: 'operational_full',
+    total: 2, truncated: false, downsampled: true, bucket_ms: 1000, coverage_notes: [],
+    points: [{ ts: new Date(0).toISOString(), value: 50, quality: null, record_kind: 'AGGREGATE', count: 2,
+      first: 10, first_quality: 'GOOD', last: 90, last_quality: 'UNCERTAIN', last_ts: new Date(700).toISOString() }],
+    stats: { endpoint_policy: 'numeric_contributors', min: 10, max: 90, avg: 50, last: 90, last_ts: null, count: 2, total: 2, good_pct: null },
+  }, '#123456', 'Flow');
+  const st = computeStats(series, 'operational', 0, 1000);
+  assert.deepEqual([st.first, st.firstQuality, st.avg, st.last, st.lastTs, st.lastQuality, st.excludedTail],
+    [10, 'GOOD', 50, 90, 700, 'UNCERTAIN', null]);
+  const clipped = computeStats(series, 'operational', 0, 700);
+  assert.deepEqual([clipped.last, clipped.lastTs, clipped.lastQuality, clipped.excludedTail], [null, null, null, null]);
+});

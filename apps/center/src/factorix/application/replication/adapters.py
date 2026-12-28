@@ -1053,6 +1053,7 @@ async def query_replica_history(
         "float64", "int64", "bool", "string", "enum",
     }
     mixed_page = None
+    can_bucket = False
     hp = get_history_provider()
     if hp is not None and hasattr(hp, "query_replica_history"):
         if scalar_recorded:
@@ -1241,7 +1242,8 @@ async def query_replica_history(
         }
         if interval is not None:
             pt.update(record_kind="AGGREGATE", quality=None, min=r["min"], max=r["max"],
-                      count=r["count"], first=r.get("first"), last=r["last"])
+                      count=r["count"], first=r.get("first"), last=r["last"],
+                      first_quality=r.get("first_quality"), last_quality=r.get("last_quality"))
             for key in ("first_ts", "last_ts"):
                 if r.get(key) is not None:
                     pt[key] = sample_timestamp(r[key])
@@ -1309,6 +1311,9 @@ async def query_replica_history(
         "times": times,
         "total": sum(p["count"] for p in points) if interval is not None else len(points),
         "scanned": len(rows),
+        # Use the same endpoint population for raw and grouped reads. Wrapped
+        # recordings, PostgreSQL fallback and untyped streams remain raw-only.
+        **({"endpoint_policy": "numeric_contributors"} if can_bucket else {}),
         "downsampled": interval is not None,
         "bucket_ms": interval,
         "truncated": truncated,
