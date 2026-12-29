@@ -439,7 +439,8 @@ def test_kpi_icon_options_and_symbol_label() -> None:
     icons = next(option for option in R.WIDGET_TYPES["kpi"].options if option.key == "icon")
     assert {"building", "layers", "box", "globe", "flame", "sun", "shield", "truck", "factory"} <= set(icons.choices)
     workstation = SY.SYMBOL_TYPES["workstation"]
-    assert workstation.display_name == "Workstation / Station" and workstation.tags == ("station", "assembly", "bench", "trạm làm việc")
+    assert workstation.display_name == "Workstation"
+    assert workstation.tags == ("workstation / station", "station", "assembly", "bench", "trạm làm việc")
 
 
 # ---------------------------------------------------------------------------------------------
