@@ -340,7 +340,11 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 
 ### Nối thiết bị, symbol tự nhập và dữ liệu trên sơ đồ
 
-- **16 điểm nối trên hộp bao:** khi chọn hoặc rê chuột một symbol, shape, label hay ảnh trong Studio, hộp bao hiện 16 điểm neo `bbox_00`–`bbox_15` — 4 góc và 3 điểm chia đều (1/4, 1/2, 3/4) trên mỗi cạnh, đánh số theo chiều kim đồng hồ từ góc trên trái. Kéo từ một điểm sang điểm của đối tượng khác để tạo connector trong **một** bước Undo; thả vào khoảng trống, bấm `Esc` hoặc mất pointer capture sẽ hủy và không đổi document. Điểm neo xoay cùng đối tượng; connector bám theo khi di chuyển, đổi kích thước hoặc xoay, và đổi `Straight`/vuông góc trong Inspector. Điểm neo chỉ có ở chế độ chỉnh sửa (không hiện ở Preview/View); cổng native của symbol hiện khi bật toggle `Ports`. Đối tượng ẩn không nhận nối; đối tượng khóa vẫn nhận nối nhưng không di chuyển/resize.
+Dùng đường nối giữa hai cổng hoặc điểm neo để liên kết đối tượng. Đường mới có tên mặc định `Connection`. Trong `Shapes`, `Annotation line` và `Annotation arrow` chỉ dùng để chú thích. Vẽ chúng giữa hai thiết bị không tạo liên kết. Trong Inspector, `Stroke color (#RRGGBB)` đổi màu nét. Studio chưa có bộ chọn độ dày nét.
+
+Khi tạo ba sơ đồ mẫu, Studio dùng nét liền cho cả 10 đường nối. Hai nhánh lấy áp cao và thấp từ tấm lỗ đến `PDT-101` trong `Differential pressure` có độ dày 1. Tám đường công nghệ còn lại có độ dày 4. Đây là đơn vị trên canvas, không phải mm. Bản vẽ đã lưu giữ tên, độ dày và kiểu nét cũ. [Xem cách đọc chuyển động của đường nối](thao-tac-web-console.md#tìm-và-dùng-ký-hiệu-trong-studio).
+
+- **16 điểm nối trên hộp bao:** khi chọn hoặc rê chuột một symbol, shape, label hay ảnh trong Studio, hộp bao hiện 16 điểm neo `bbox_00`–`bbox_15` — 4 góc và 3 điểm chia đều (1/4, 1/2, 3/4) trên mỗi cạnh, đánh số theo chiều kim đồng hồ từ góc trên trái. Kéo từ một điểm sang điểm của đối tượng khác để tạo connector trong **một** bước Undo; thả vào khoảng trống, bấm `Esc` hoặc mất pointer capture sẽ hủy và không đổi document. Điểm neo xoay cùng đối tượng; connector bám theo khi di chuyển, đổi kích thước hoặc xoay, và chọn `Straight` hoặc `Orthogonal` trong `Routing` ở Inspector. Điểm neo chỉ có ở chế độ chỉnh sửa (không hiện ở Preview/View); bật `Symbol ports` để hiện thêm các cổng của ký hiệu. Đối tượng ẩn không nhận nối; đối tượng khóa vẫn nhận nối nhưng không di chuyển/resize.
 - **Symbol tự nhập:** `Symbols` → `Custom` → `Import symbol` nhận PNG (khuyến nghị nền trong suốt) hoặc SVG tĩnh. SVG được kiểm tra theo allowlist và chuyển thành PNG ngay trên trình duyệt — backend chỉ nhận data URL PNG. Định nghĩa thuộc riêng dashboard đang mở và dùng lại được nhiều lần; tối đa 24 định nghĩa, cạnh dài ≤512 px, ảnh ≤400.000 ký tự, cả document v2 ≤2 MB. Đợt này không có thư viện dùng chung giữa dashboard hay tenant.
 - **Dữ liệu trên symbol:** mỗi symbol native hoặc symbol tự nhập nhận tối đa 20 nguồn; tick tối đa 3 nguồn để hiện readout cạnh hình (giá trị mới nhất, đơn vị và chất lượng). Không tick nguồn nào (`[]`) nghĩa là không có readout; symbol cũ chưa cấu hình vẫn giữ badge mặc định như trước. Đặt `Click Action` = `Show live data` để bấm vào symbol ở chế độ View mở bảng tất cả nguồn của object đó; bảng và readout hiển thị giá trị mới nhất đang subscribe, không phát lại lịch sử.
 
@@ -418,21 +422,21 @@ Trong **Validate**, chọn một cảnh báo để mở đúng nguồn của bi�
 | | `link` | Link | Nút/thẻ liên kết sang dashboard hoặc trang FactoriX khác |
 | | `dashboard_list` | Dashboard list | Danh sách dashboard có tìm kiếm để điều hướng nhanh |
 
-### Thư viện đầy đủ 61 Industrial SVG Symbols (11 nhóm)
+### Thư viện 96 ký hiệu SVG công nghiệp (11 nhóm)
 
 | Nhóm (11) | Số lượng | Danh sách Symbol ID |
 | :--- | :---: | :--- |
-| **Vessels** | 8 | `vessel_vertical`, `vessel_horizontal`, `tank_rectangular`, `silo`, `hopper`, `reactor`, `mixing_tank`, `boiler` |
-| **Rotating** | 8 | `motor`, `pump_centrifugal`, `pump_pd`, `compressor`, `fan`, `blower`, `turbine`, `agitator` |
-| **Valves** | 6 | `valve_gate`, `valve_ball`, `valve_butterfly`, `valve_control`, `valve_check`, `valve_solenoid` |
-| **Piping** | 5 | `pipe_straight`, `pipe_elbow`, `pipe_tee`, `pipe_reducer`, `flow_arrow` |
-| **Instruments** | 6 | `sensor_generic`, `transmitter`, `meter_pressure`, `meter_temperature`, `meter_flow`, `meter_level` |
-| **Electrical** | 7 | `transformer`, `circuit_breaker`, `switch_disconnector`, `generator`, `busbar`, `vfd_inverter`, `battery_bank` |
-| **Material Handling** | 4 | `conveyor_belt`, `roller_conveyor`, `elevator_hoist`, `agv_unit` |
-| **Manufacturing** | 4 | `machine_enclosure`, `robot_arm`, `press_unit`, `workstation` |
-| **Thermal** | 5 | `heat_exchanger`, `furnace_oven`, `cooling_tower`, `filter_unit`, `separator_unit` |
-| **Safety & Utility** | 4 | `status_lamp`, `warning_marker`, `ventilation_unit`, `utility_door` |
-| **Shapes** | 4 | `shape_rect`, `shape_ellipse`, `shape_diamond`, `shape_label_box` |
+| **Vessels & Storage** | 9 | `vessel_vertical`, `vessel_horizontal`, `tank_rectangular`, `silo`, `hopper`, `reactor`, `mixing_tank`, `boiler`, `stockpile_covered` |
+| **Rotating Equipment** | 11 | `motor`, `pump_centrifugal`, `pump_pd`, `compressor`, `fan`, `blower`, `turbine`, `agitator`, `crusher_rotor`, `mill_grinding`, `dynamic_classifier` |
+| **Valves & Actuators** | 12 | `valve_globe`, `valve_motorized`, `valve_three_way`, `valve_reducing`, `valve_safety_relief`, `valve_gate`, `valve_ball`, `valve_butterfly`, `valve_control`, `valve_check`, `valve_solenoid`, `rotary_airlock` |
+| **Piping & Flow** | 10 | `strainer_y`, `steam_trap`, `orifice_plate`, `sight_glass`, `sample_point`, `pipe_straight`, `pipe_elbow`, `pipe_tee`, `pipe_reducer`, `flow_arrow` |
+| **Instruments & Sensors** | 10 | `transmitter_dp`, `level_switch`, `loop_controller`, `sensor_generic`, `transmitter`, `meter_pressure`, `meter_temperature`, `meter_flow`, `meter_level`, `truck_scale` |
+| **Electrical & Power** | 7 | `transformer`, `circuit_breaker`, `switch_disconnector`, `generator`, `busbar`, `vfd_inverter`, `battery_bank` |
+| **Material Handling** | 12 | `conveyor_belt`, `roller_conveyor`, `elevator_hoist`, `agv_unit`, `reclaimer_bridge`, `belt_weigh_feeder`, `bag_loader_station`, `bulk_loading_spout`, `screw_conveyor`, `bucket_elevator`, `boom_stacker`, `vibrating_screen` |
+| **Discrete Equipment** | 5 | `machine_enclosure`, `robot_arm`, `press_unit`, `workstation`, `bag_packer_rotary` |
+| **Thermal & Process** | 11 | `heat_exchanger`, `furnace_oven`, `cooling_tower`, `filter_unit`, `separator_unit`, `cyclone_preheater`, `precalciner`, `kiln_rotary`, `cooler_grate`, `baghouse`, `electrostatic_precipitator` |
+| **Safety & Utility** | 5 | `rupture_disc`, `status_lamp`, `warning_marker`, `ventilation_unit`, `utility_door` |
+| **Shapes & Annotation** | 4 | `shape_rect`, `shape_ellipse`, `shape_diamond`, `shape_label_box` |
 
 ## 7. Edge và Center
 

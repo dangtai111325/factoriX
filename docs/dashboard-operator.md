@@ -71,6 +71,14 @@ With profile zone America/New_York, use meter readings of 1, 3, 10 and 30 at 05:
 5. For a process canvas, choose **Symbols**. If filters hide the item, select **Clear filters and show all** or a suggested query. The symbol library has its own Retry action.
 6. Inspect **Preview**, save the draft, validate and publish when ready. Preserve the previous published revision until the changes have been reviewed.
 
+### Read a process drawing
+
+On an empty Process Canvas at least 840 × 420, choose **Differential pressure**, **Water transfer** or **Condensate return**. Each sketch starts without data bindings. Turn on **Symbol ports** to show equipment ports alongside the 16 bounding-box anchors. Connect two endpoints to create a **Connection**. Use **Annotation line** or **Annotation arrow** for visual notes. In the inspector, **Routing** changes the path and **Stroke color (#RRGGBB)** changes its color. Studio has no manual width picker.
+
+In the three new sketches, the two pressure taps to PDT-101 use solid strokes of width 1. The eight process lines use solid strokes of width 4. These are canvas units. Check the widths in **Preview** because selecting a connection adds one unit to its displayed stroke. Saved drawings retain their labels and styles. Built-in equipment uses the current library artwork, including when you reopen a published drawing. Check existing connections in Preview after a library update.
+
+A flow effect displays moving dashes over the saved style. A flow rule or a first binding with a latest value of true or a positive number can trigger it. Reduced motion suppresses this effect. Check the source value, quality and timestamp before interpreting the animation.
+
 ### If another editor changed the draft
 
 Choose **Keep editing** to preserve local edits while comparing the latest draft in another tab. **Reload latest** discards unsaved changes. **Overwrite with mine** replaces the other editor’s draft, so agree on which changes to keep first. If saving was interrupted, verify what the server received before retrying. Saving a draft and publishing it are separate actions.
