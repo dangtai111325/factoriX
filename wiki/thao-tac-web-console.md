@@ -101,7 +101,7 @@ Trong Dashboard Studio, chọn **Process Canvas** rồi mở **Symbols**. Danh m
 
 Trên canvas trống đủ rộng có thể chọn **Differential pressure**, **Water transfer** hoặc **Condensate return**. Mỗi sơ đồ tạo một nhóm thay đổi duy nhất trong lịch sử chỉnh sửa. Bấm **Undo** để hoàn tác. Các sơ đồ chỉ minh họa bố cục giám sát. Gắn nguồn trong Inspector, kiểm đơn vị và dữ liệu rồi xem trước. Khi một cổng không còn tồn tại, nối lại đầu bị cảnh báo trước khi xuất bản. Xem thêm [hướng dẫn phân tích và cấu hình bảng](../docs/dashboard-operator.md).
 
-Sơ đồ đã lưu giữ nhãn và kiểu nét. Khi mở lại bản đã xuất bản, hệ thống lấy hình thiết bị theo mã từ thư viện hiện hành. Sau khi cập nhật thư viện, hãy kiểm tra lại vị trí nối trong **Preview**.
+Sơ đồ giữ nguyên nhãn và kiểu nét đã lưu. Ký hiệu ưu tiên tiêu đề động có nội dung, sau đó đến nhãn đã lưu. Nếu cả hai đều trống, ký hiệu dùng tên hiện tại trong thư viện. Khi mở lại bản đã xuất bản, hệ thống lấy hình thiết bị theo mã từ thư viện hiện hành. Sau khi cập nhật thư viện, hãy kiểm tra lại vị trí nối trong **Preview**.
 
 Bấm ngôi sao để ghim. Chọn **Favorites** để dùng lại hoặc **Recently used** để xem tối đa 12 ký hiệu vừa thêm. Các lựa chọn lưu theo tài khoản trong trình duyệt tại từng địa chỉ ứng dụng. Khi trình duyệt chặn lưu cục bộ, lựa chọn chỉ giữ trong lần mở Studio này. Bộ lọc áp dụng cho thư viện chuẩn. Ảnh riêng trong dashboard vẫn thuộc dashboard đó và không tự đổi sang ký hiệu mới.
 
