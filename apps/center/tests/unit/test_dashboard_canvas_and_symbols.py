@@ -70,6 +70,33 @@ def test_vertical_vessel_level_overlays_shell_without_changing_fill_bounds() -> 
     assert any(p["kind"] == "path" and p["role"] == "body" for p in layers[:layers.index(level)])
 
 
+@pytest.mark.parametrize("symbol_id", [
+    "valve_motorized", "valve_gate", "valve_ball", "valve_butterfly", "valve_control",
+    "valve_check", "valve_solenoid", "pipe_reducer", "steam_trap", "orifice_plate",
+    "vessel_vertical", "vessel_horizontal", "silo", "hopper", "reactor", "boiler",
+    "pump_centrifugal", "pump_pd", "compressor", "fan", "blower", "turbine",
+    "sensor_generic", "transmitter", "meter_pressure", "meter_flow", "rupture_disc",
+    "heat_exchanger", "cooling_tower", "filter_unit", "separator_unit",
+])
+def test_process_connection_strokes_reach_native_ports(symbol_id: str) -> None:
+    symbol = SY.SYMBOL_TYPES[symbol_id]
+    endpoints = {
+        (p[f"x{end}"], p[f"y{end}"])
+        for p in symbol.primitives if p["kind"] == "line"
+        for end in (1, 2)
+    }
+    for port in symbol.ports:
+        if (symbol_id, port["id"]) == ("blower", "outlet"):
+            # The blower discharges directly through the upper face of its nozzle.
+            assert any(
+                p["kind"] == "rect" and p["y"] == port["y"]
+                and p["x"] <= port["x"] <= p["x"] + p["w"]
+                for p in symbol.primitives
+            )
+        else:
+            assert (port["x"], port["y"]) in endpoints, port["id"]
+
+
 def test_v2_canvas_document_validation_and_cycles() -> None:
     valid_v2 = {
         "schema_version": 2,
