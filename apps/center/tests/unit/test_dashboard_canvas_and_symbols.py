@@ -96,6 +96,14 @@ def test_inline_fittings_have_distinct_marks_and_flow_direction() -> None:
     assert len(reducer["points"]) == 3 and max(reducer["points"])[1] == 30
 
 
+def test_pump_discharge_reaches_top_port_without_retracing_horizontal_pipe() -> None:
+    pump = SY.SYMBOL_TYPES["pump_centrifugal"]
+    outlet = next(p for p in pump.ports if p["id"] == "outlet")
+    leads = [p for p in pump.primitives if p["kind"] == "line" and outlet["y"] in (p["y1"], p["y2"])]
+    assert len(leads) == 1
+    assert leads[0]["x1"] == leads[0]["x2"] == outlet["x"]
+
+
 def test_vertical_vessel_level_overlays_shell_without_changing_fill_bounds() -> None:
     layers = SY.SYMBOL_TYPES["vessel_vertical"].primitives
     level, = [p for p in layers if p["kind"] == "fill_clip"]
