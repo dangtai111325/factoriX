@@ -39,6 +39,107 @@ def test_all_symbol_manifests_valid_safe_and_complete() -> None:
             assert bad not in raw
 
 
+def test_measurement_and_actuator_marks_have_unambiguous_geometry() -> None:
+    def marks(name: str, kind: str) -> list[dict]:
+        return [p for p in SY.SYMBOL_TYPES[name].primitives if p["kind"] == kind]
+
+    # A field instrument must not acquire the horizontal panel-location bar.
+    assert not any(p["y1"] == p["y2"] for p in marks("sensor_generic", "line"))
+    assert marks("valve_motorized", "circle")
+    assert not marks("valve_butterfly", "circle")
+    assert marks("valve_ball", "circle")
+    box, = marks("valve_solenoid", "rect")
+    assert box["w"] == box["h"]
+    assert marks("valve_solenoid", "path")
+    feedback, = marks("valve_reducing", "polyline")
+    assert feedback["points"][-1][0] > 50
+    assert not feedback.get("dash")
+    assert feedback["stroke_width"] < marks("valve_reducing", "line")[0]["stroke_width"]
+    plate = SY.SYMBOL_TYPES["orifice_plate"]
+    for tap in (p for p in plate.ports if p["id"] in ("upstream", "downstream")):
+        branch, = [p for p in marks(plate.id, "line") if (p["x1"], p["y1"]) == (tap["x"], tap["y"])]
+        assert branch["x2"] == tap["x"] and branch["y2"] == 48
+        assert not branch.get("dash")
+        assert branch["stroke_width"] == 1
+    for lead in marks("transmitter_dp", "line"):
+        if lead["y1"] == 96:
+            assert lead["stroke_width"] == 1 and not lead.get("dash")
+
+
+def test_inline_fittings_have_distinct_marks_and_flow_direction() -> None:
+    def primitives(name: str, kind: str) -> list[dict]:
+        return [p for p in SY.SYMBOL_TYPES[name].primitives if p["kind"] == kind]
+
+    # The horizontal steam trap, clear viewing window and hinged flap have
+    # distinct bodies even when their equipment labels are hidden.
+    trap, = primitives("steam_trap", "circle")
+    segment, = primitives("steam_trap", "path")
+    assert trap["cy"] == 32 and segment["role"] == "solid_accent"
+    frame, = primitives("sight_glass", "rect")
+    glass, = primitives("sight_glass", "circle")
+    assert 2 * glass["r"] == frame["h"] and glass["role"] == "stroke"
+    assert glass["cx"] == frame["x"] + frame["w"] / 2
+    assert glass["cy"] == frame["y"] + frame["h"] / 2
+    body, = primitives("valve_check", "rect")
+    hinge, = primitives("valve_check", "circle")
+    assert (hinge["cx"], hinge["cy"]) == (body["x"], body["y"])
+    assert any(
+        (p["x1"], p["y1"], p["x2"], p["y2"])
+        == (hinge["cx"], hinge["cy"], body["x"] + body["w"], body["y"] + body["h"])
+        for p in primitives("valve_check", "line")
+    )
+    arrow = SY.SYMBOL_TYPES["flow_arrow"]
+    head, = primitives(arrow.id, "polygon")
+    tip = next(port for port in arrow.ports if port["id"] == "head")
+    assert max(head["points"]) == [tip["x"], tip["y"]]
+    reducer, = primitives("pipe_reducer", "polygon")
+    assert len(reducer["points"]) == 3 and max(reducer["points"])[1] == 30
+
+
+def test_pump_discharge_reaches_top_port_without_retracing_horizontal_pipe() -> None:
+    pump = SY.SYMBOL_TYPES["pump_centrifugal"]
+    outlet = next(p for p in pump.ports if p["id"] == "outlet")
+    leads = [p for p in pump.primitives if p["kind"] == "line" and outlet["y"] in (p["y1"], p["y2"])]
+    assert len(leads) == 1
+    assert leads[0]["x1"] == leads[0]["x2"] == outlet["x"]
+
+
+def test_vertical_vessel_level_overlays_shell_without_changing_fill_bounds() -> None:
+    layers = SY.SYMBOL_TYPES["vessel_vertical"].primitives
+    level, = [p for p in layers if p["kind"] == "fill_clip"]
+    assert (level["x"], level["y"], level["w"], level["h"]) == (14, 24, 72, 112)
+    assert any(p["kind"] == "path" and p["role"] == "body" for p in layers[:layers.index(level)])
+
+
+@pytest.mark.parametrize("symbol_id", [
+    "valve_motorized", "valve_gate", "valve_ball", "valve_butterfly", "valve_control",
+    "valve_check", "valve_solenoid", "pipe_reducer", "steam_trap", "orifice_plate",
+    "vessel_vertical", "vessel_horizontal", "silo", "hopper", "reactor", "boiler",
+    "pump_centrifugal", "pump_pd", "compressor", "fan", "blower", "turbine",
+    "sensor_generic", "transmitter", "meter_pressure", "meter_flow", "rupture_disc",
+    "heat_exchanger", "cooling_tower", "filter_unit", "separator_unit",
+    "tank_rectangular", "mixing_tank", "furnace_oven", "conveyor_belt", "roller_conveyor",
+    "motor", "generator", "level_switch", "loop_controller", "transmitter_dp", "sight_glass",
+])
+def test_process_connection_strokes_reach_native_ports(symbol_id: str) -> None:
+    symbol = SY.SYMBOL_TYPES[symbol_id]
+    endpoints = {
+        (p[f"x{end}"], p[f"y{end}"])
+        for p in symbol.primitives if p["kind"] == "line"
+        for end in (1, 2)
+    }
+    for port in symbol.ports:
+        if (symbol_id, port["id"]) == ("blower", "outlet"):
+            # The blower discharges directly through the upper face of its nozzle.
+            assert any(
+                p["kind"] == "rect" and p["y"] == port["y"]
+                and p["x"] <= port["x"] <= p["x"] + p["w"]
+                for p in symbol.primitives
+            )
+        else:
+            assert (port["x"], port["y"]) in endpoints, port["id"]
+
+
 def test_v2_canvas_document_validation_and_cycles() -> None:
     valid_v2 = {
         "schema_version": 2,

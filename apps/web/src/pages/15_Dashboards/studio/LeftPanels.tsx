@@ -487,7 +487,7 @@ export const SettingsPanel: React.FC<{
       {settings.layout_mode !== 'canvas' && onConvertToCanvas && (
         <section className="pt-2 border-t border-[#E3EAF3]">
           <h3 className="text-[12px] font-bold text-[#111B37] mb-1">Process Canvas Mode (v2)</h3>
-          <p className="text-[11px] text-[#657794] mb-2">Upgrade this layout to a Schema v2 free-form Process Canvas to layer industrial symbols, flow pipes, and widgets.</p>
+          <p className="text-[11px] text-[#657794] mb-2">Use Process Canvas to arrange industrial symbols, connections and widgets.</p>
           <Button size="sm" variant="outline" onClick={onConvertToCanvas}>
             Upgrade to Process Canvas
           </Button>
@@ -647,8 +647,8 @@ const SHAPES: Array<{ id: CanvasShapeKind | 'label'; label: string }> = [
   { id: 'rounded_rect', label: 'Rounded Box' },
   { id: 'ellipse', label: 'Ellipse' },
   { id: 'diamond', label: 'Decision Diamond' },
-  { id: 'line', label: 'Line' },
-  { id: 'arrow', label: 'Arrow' },
+  { id: 'line', label: 'Annotation line' },
+  { id: 'arrow', label: 'Annotation arrow' },
   { id: 'label', label: 'Text Label' },
 ];
 

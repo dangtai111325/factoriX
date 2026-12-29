@@ -588,7 +588,7 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
           </span>
           {pendingPort && (
             <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold">
-              Click destination port to connect ·{' '}
+              Select a destination port or anchor ·{' '}
               <button type="button" onClick={() => setPendingPort(null)} className="underline">
                 Cancel
               </button>
@@ -642,10 +642,10 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
             <label
               className="flex items-center gap-1 px-1 text-[10.5px] cursor-pointer"
               style={{ color: theme.text_muted }}
-              title="Show the symbol's own inlet/outlet ports (in addition to the 16 connection points)"
+              title="Show the symbol’s ports alongside the 16 connection anchors."
             >
               <input type="checkbox" checked={showNativePorts} onChange={(e) => setShowNativePorts(e.target.checked)} />
-              Ports
+              Symbol ports
             </label>
           )}
           <button type="button" onClick={() => setZoomMode(Math.max(0.25, +(effScale - 0.1).toFixed(2)))} title="Zoom out" className="p-1 rounded hover:bg-slate-100">

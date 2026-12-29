@@ -128,7 +128,7 @@ export const CanvasObjectInspector: React.FC<{
               />
             </div>
             <div>
-              <span className="block text-[10px] text-[#657794]">Stroke (#RRGGBB)</span>
+              <span className="block text-[10px] text-[#657794]">Stroke color (#RRGGBB)</span>
               <input
                 className={inputCls}
                 value={s.stroke || ''}
@@ -159,7 +159,7 @@ export const CanvasObjectInspector: React.FC<{
           )}
           {object.kind === 'connector' && (
             <div>
-              <span className="block text-[10px] text-[#657794]">Route</span>
+              <span className="block text-[10px] text-[#657794]">Routing</span>
               <select
                 className={inputCls}
                 value={object.route}
