@@ -198,7 +198,7 @@ export const NewDashboardDialog: React.FC<{
                   }}
                   icon={<LayoutDashboard className="w-4 h-4" />}
                   title="Blank Process Canvas (v2)"
-                  description="Coordinate schematic canvas for P&ID mimics, symbols, pipes, and layered widgets."
+                  description="Create a P&ID monitoring diagram with symbols, connections and widgets."
                 />
                 {templates === null && <div className="text-[12px] text-[#657794] p-3">Loading templates…</div>}
               </div>

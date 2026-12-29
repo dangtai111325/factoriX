@@ -602,7 +602,7 @@ export function createCanvasConnectorObject(
   return normalizeCanvasObject({
     id: newCanvasObjectId(doc, 'conn'),
     kind: 'connector',
-    label: 'Pipe / Flow',
+    label: 'Connection',
     from,
     to,
     route,

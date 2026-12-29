@@ -17,6 +17,75 @@ function fixture() {
   return map;
 }
 
+test('starter descriptions, device labels and solid lines match their process roles', () => {
+  const map = fixture();
+  const samples = drawings.map((drawing) => {
+    const objects = startDrawing(emptyCanvasDocument(), map, drawing).objects!;
+    const devices = objects.filter(o => o.kind === 'symbol');
+    const symbols = new Map(devices.map(o => [o.id, o.symbol_ref!.id]));
+    const links = objects.filter(o => o.kind === 'connector');
+    assert.ok(devices.every(o => o.style.show_label));
+    assert.ok(links.every(o => o.style.dash === ''));
+    return {
+      title: drawing.title,
+      description: drawing.description,
+      devices: devices.map(o => [o.symbol_ref!.id, o.label]),
+      links: links.map(o => [
+        symbols.get(o.from!.object_id!), o.from!.port_id, symbols.get(o.to!.object_id!), o.to!.port_id,
+        o.label, o.style.stroke_width,
+      ]),
+    };
+  });
+  assert.deepEqual(samples, [
+    {
+      title: 'Differential pressure',
+      description: 'Follow the high- and low-pressure connections from the orifice plate to PDT-101.',
+      devices: [
+        ['transmitter_dp', 'PDT-101'],
+        ['orifice_plate', 'ORIFICE PLATE'],
+        ['valve_gate', 'ISOLATION VALVE'],
+        ['valve_control', 'CONTROL VALVE'],
+      ],
+      links: [
+        ['orifice_plate', 'upstream', 'transmitter_dp', 'high', 'HIGH-PRESSURE TAP', 1],
+        ['orifice_plate', 'downstream', 'transmitter_dp', 'low', 'LOW-PRESSURE TAP', 1],
+        ['valve_gate', 'out', 'orifice_plate', 'in', 'UPSTREAM', 4],
+        ['orifice_plate', 'out', 'valve_control', 'in', 'DOWNSTREAM', 4],
+      ],
+    },
+    {
+      title: 'Water transfer',
+      description: 'Trace water from TK-201 through P-201, the check valve and the flow meter.',
+      devices: [
+        ['pump_centrifugal', 'P-201'],
+        ['vessel_vertical', 'TK-201'],
+        ['valve_check', 'CHECK VALVE'],
+        ['meter_flow', 'FLOW METER'],
+      ],
+      links: [
+        ['vessel_vertical', 'right', 'pump_centrifugal', 'inlet', 'SUCTION', 4],
+        ['pump_centrifugal', 'outlet', 'valve_check', 'in', 'DISCHARGE', 4],
+        ['valve_check', 'out', 'meter_flow', 'in', 'DELIVERY', 4],
+      ],
+    },
+    {
+      title: 'Condensate return',
+      description: 'Follow condensate through the Y-strainer, steam trap, sight glass and check valve.',
+      devices: [
+        ['steam_trap', 'STEAM TRAP'],
+        ['strainer_y', 'Y-STRAINER'],
+        ['sight_glass', 'SIGHT GLASS'],
+        ['valve_check', 'CHECK VALVE'],
+      ],
+      links: [
+        ['strainer_y', 'out', 'steam_trap', 'in', 'TRAP INLET', 4],
+        ['steam_trap', 'out', 'sight_glass', 'in', 'CONDENSATE', 4],
+        ['sight_glass', 'out', 'valve_check', 'in', 'RETURN', 4],
+      ],
+    },
+  ]);
+});
+
 test('start process sketches as a single detached edit with no customer data', () => {
   const map = fixture();
   for (const sketch of drawings) {

@@ -39,6 +39,37 @@ def test_all_symbol_manifests_valid_safe_and_complete() -> None:
             assert bad not in raw
 
 
+def test_measurement_and_actuator_marks_have_unambiguous_geometry() -> None:
+    def marks(name: str, kind: str) -> list[dict]:
+        return [p for p in SY.SYMBOL_TYPES[name].primitives if p["kind"] == kind]
+
+    # A field instrument must not acquire the horizontal panel-location bar.
+    assert not any(p["y1"] == p["y2"] for p in marks("sensor_generic", "line"))
+    assert marks("valve_motorized", "circle")
+    assert not marks("valve_butterfly", "circle")
+    assert marks("valve_ball", "circle")
+    for name in ("valve_solenoid", "steam_trap"):
+        box, = marks(name, "rect")
+        assert box["w"] == box["h"]
+    assert marks("valve_solenoid", "path")
+    feedback, = marks("valve_reducing", "polyline")
+    assert feedback["points"][-1][0] > 50
+    assert not feedback.get("dash")
+    assert feedback["stroke_width"] < marks("valve_reducing", "line")[0]["stroke_width"]
+    plate = SY.SYMBOL_TYPES["orifice_plate"]
+    for tap in (p for p in plate.ports if p["id"] in ("upstream", "downstream")):
+        branch, = [p for p in marks(plate.id, "line") if (p["x1"], p["y1"]) == (tap["x"], tap["y"])]
+        assert branch["x2"] == tap["x"] and branch["y2"] == 48
+        assert not branch.get("dash")
+
+
+def test_vertical_vessel_level_overlays_shell_without_changing_fill_bounds() -> None:
+    layers = SY.SYMBOL_TYPES["vessel_vertical"].primitives
+    level, = [p for p in layers if p["kind"] == "fill_clip"]
+    assert (level["x"], level["y"], level["w"], level["h"]) == (14, 24, 72, 112)
+    assert any(p["kind"] == "path" and p["role"] == "body" for p in layers[:layers.index(level)])
+
+
 def test_v2_canvas_document_validation_and_cycles() -> None:
     valid_v2 = {
         "schema_version": 2,
