@@ -77,6 +77,8 @@ On an empty Process Canvas at least 840 × 420, choose **Differential pressure**
 
 In the three new sketches, the two pressure taps to PDT-101 use solid strokes of width 1. The eight process lines use solid strokes of width 4. These are canvas units. Check the widths in **Preview** because selecting a connection adds one unit to its displayed stroke. Saved labels and styles are preserved. A nonempty dynamic title takes precedence over the saved label. If both are empty, the symbol uses the current library name. Built-in equipment uses the current library artwork, including when you reopen a published drawing. Check existing connections in Preview after a library update.
 
+In **Water transfer**, the pump discharge turns up to the existing top port. In **Condensate return**, the diagonally divided circle represents a steam trap. The circle in a rectangular frame represents an in-line sight glass. The hinged diagonal inside a rectangle represents a swing check valve. Check the equipment label and live data when interpreting the diagram. The drawing alone does not indicate valve position or flow.
+
 A flow effect displays moving dashes over the saved style. A flow rule or a first binding with a latest value of true or a positive number can trigger it. Reduced motion suppresses this effect. Check the source value, quality and timestamp before interpreting the animation.
 
 ### If another editor changed the draft

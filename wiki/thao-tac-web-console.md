@@ -107,6 +107,8 @@ Bấm ngôi sao để ghim. Chọn **Favorites** để dùng lại hoặc **Rece
 
 Bật **Symbol ports** để chọn cổng thiết bị hoặc dùng một trong 16 điểm neo trên hộp bao. Khi thấy **Select a destination port or anchor**, chọn đầu còn lại. Trong Inspector, chọn **Routing** để đổi giữa **Orthogonal** và **Straight**. Dùng **Annotation line** và **Annotation arrow** để chú thích.
 
+Trong **Water transfer**, đường xả bơm ly tâm đi vòng lên cổng trên. Trong **Condensate return**, vòng tròn chia chéo là bẫy hơi, vòng tròn trong khung ngang là kính quan sát và đường chéo gắn chốt ở góc khung là van một chiều lá lật. Đọc nhãn và dữ liệu vận hành để xác định trạng thái thực tế.
+
 Khi đường nối mẫu đứng yên, nét liền mảnh chỉ nhánh lấy áp, nét liền dày chỉ đường công nghệ. Khi hiệu ứng dòng chảy hoạt động, nét đứt chuyển động trên đường nối. Chuyển động không đổi kiểu nét đã lưu và không xác nhận có dòng chảy thực tế. Kiểm tra giá trị và chất lượng nguồn.
 
 Kiểm tra đầu nối sau khi xoay hoặc thay đổi kích thước. Khi nguồn mất dữ liệu, BAD hoặc Stale, ký hiệu dừng chuyển động. Xem chất lượng và thời gian của nguồn trước khi diễn giải số đo. Ký hiệu dùng cho hiển thị và không gửi lệnh về thiết bị.
